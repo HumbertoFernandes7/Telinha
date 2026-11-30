@@ -232,6 +232,18 @@ describe("ler a sessao anterior", () => {
         ]);
     });
 
+    test("queda gravada pelo main na sessao atual aparece; linha comum da sessao atual continua fora", async () => {
+        const at = Date.UTC(2026, 10, 30, 10);
+        const sid = diagLogSession();
+        withNative(undefined, async () => [
+            `${iso(at)} ${sid} info linha comum`,
+            `${iso(at + 1)} ${sid} error [processo principal] O processo GPU do Discord caiu (motivo: crashed, código ?)`
+        ]);
+        assert.deepEqual(await readPreviousSession(), [
+            { at: at + 1, level: "error", text: "[processo principal] O processo GPU do Discord caiu (motivo: crashed, código ?)" }
+        ]);
+    });
+
     test("no maximo DIAG_PREVIOUS_MAX_LINES linhas e DIAG_PREVIOUS_MAX_CHARS caracteres, as mais novas", async () => {
         const at = Date.UTC(2026, 9, 28);
         withNative(undefined, async () => Array.from({ length: DIAG_PREVIOUS_MAX_LINES + 100 }, (_, i) => `${iso(at + i)} 0badc0de info l${i}`));

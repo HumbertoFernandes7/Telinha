@@ -1403,7 +1403,10 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
             send.degradation = { kind, index: i };
             // so o tamanho codificado importa aqui (resizeSuspect): a 1a aplicacao nao e uma troca
             const size = `${scaled.width}x${scaled.height}`;
-            if (send.scaledSize && send.scaledSize !== size) send.scaleChange = { at: performance.now(), from: send.scaledSize, to: size };
+            if (send.scaledSize && send.scaledSize !== size) {
+                send.scaleChange = { at: performance.now(), from: send.scaledSize, to: size };
+                log.info(`Envio para ${label}: tamanho codificado ${send.scaledSize} → ${size} aplicado (${desc})`);
+            }
             send.scaledSize = size;
         }
         if (!send?.applied || switched) {

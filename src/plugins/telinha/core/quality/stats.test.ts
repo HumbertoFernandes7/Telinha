@@ -89,6 +89,9 @@ describe("readSenderSample", () => {
         assert.equal(remote?.log?.teredo, "remote", "host mDNS deste lado: desconhecido, nao Teredo");
         const plain = await readSenderSample(senderWith(withAddresses("192.168.0.10", "2804:14c:5b80::1")));
         assert.equal(plain?.log?.teredo, null);
+        assert.equal(teredo?.log?.route, "host/host IPv6", "a familia do IP no fim da rota, sem o IP");
+        assert.equal(plain?.log?.route, "host/host IPv4");
+        assert.equal(remote?.log?.route, "host/host IPv6", "local mDNS: vale a familia do remoto");
         const vpn = await readSenderSample(senderWith(withAddresses("26.40.111.45", "203.0.113.7")));
         assert.deepEqual(vpn?.log?.overlay, { name: "Radmin", side: "local" });
         assert.equal(plain?.log?.overlay, undefined);

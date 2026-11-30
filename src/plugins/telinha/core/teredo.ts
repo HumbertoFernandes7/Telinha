@@ -195,6 +195,17 @@ export function pairOverlay(report: RTCStatsReport, pair: any): PairOverlay | nu
     return null;
 }
 
+/**
+ * Familia do IP do par `pair`: a do candidato local; se ele for desconhecido (nome mDNS, vazio), a do remoto. Teredo e
+ * IPv6 local contam como IPv6. null = os dois desconhecidos, ou sem par. Nunca devolve o endereco.
+ */
+export function pairFamily(report: RTCStatsReport, pair: any): "IPv4" | "IPv6" | null {
+    if (!pair) return null;
+    let kind = addressKind(statsAddress(report.get(pair.localCandidateId)));
+    if (kind === "unknown") kind = addressKind(statsAddress(report.get(pair.remoteCandidateId)));
+    return kind === "ipv4" ? "IPv4" : kind === "unknown" ? null : "IPv6";
+}
+
 // #region filtro de candidatos
 
 /** Partes de uma linha de candidato ("candidate:..." ou "a=candidate:...") que o filtro usa. */

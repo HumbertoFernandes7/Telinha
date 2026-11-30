@@ -12,9 +12,13 @@
 // diagnostico compartilhado levar o fim da sessao ANTERIOR (o Discord travou e foi reaberto: o buffer da memoria se
 // perdeu). Tudo assincrono e em fila (uma operacao por vez, na ordem em que chegaram); erro vira false / [] (nunca lanca
 // para o renderer). Nada roda no carregamento do modulo.
+//
+// Quando o renderer (ou um processo filho, como o da GPU) CAI, ele nao consegue dizer o motivo: o main, que sobrevive,
+// grava uma linha de erro com a sessao do ultimo lote recebido, o motivo e o codigo de saida (ouvintes ligados uma vez,
+// no primeiro lote gravado), e a "sessao anterior" do diagnostico compartilhado passa a mostrar a causa.
 
 import { app } from "electron";
-import { promises as fs } from "fs";
+import { appendFileSync, mkdirSync, promises as fs } from "fs";
 import { dirname, join } from "path";
 
 export const DIAG_LOG_FILE = "renderer.log";
@@ -38,6 +42,57 @@ function logFile(): string {
 
 let queue: Promise<unknown> = Promise.resolve();
 
+/** sessao (8 hex) da ultima linha do ultimo lote gravado; null = nada gravado (ou apagado) */
+let lastSession: string | null = null;
+const bound = new Set<string>();
+
+/** codigos de saida do Windows que dizem alguma coisa (so para a dica no registro) */
+const EXIT_CODE_HINTS: Record<number, string> = {
+    0x80000003: "parada de segurança do Chromium (CHECK)",
+    0xC0000005: "acesso inválido à memória",
+    0xC0000409: "falha rápida detectada (fast fail)",
+    0xC000001D: "instrução inválida",
+    0xC00000FD: "estouro de pilha",
+    0xE0000008: "sem memória"
+};
+
+function describeExitCode(exitCode: unknown): string {
+    if (typeof exitCode !== "number") return "?";
+    const code = exitCode >>> 0;
+    const hint = EXIT_CODE_HINTS[code];
+    return `0x${code.toString(16).toUpperCase().padStart(8, "0")}${hint ? `: ${hint}` : ""}`;
+}
+
+/**
+ * Grava a linha de queda (ignora saida limpa e o caso de nao haver sessao conhecida). SINCRONO, fora da fila e sem rotacao, de
+ * proposito: o Discord pode fechar o processo logo depois do evento (~200 bytes; a proxima gravacao normal roda o arquivo).
+ */
+function logGone(what: () => string, details: any) {
+    try {
+        const reason = details?.reason;
+        if (lastSession === null || reason === "clean-exit") return;
+        const file = logFile();
+        mkdirSync(dirname(file), { recursive: true });
+        const text = `${new Date().toISOString()} ${lastSession} error [processo principal] ${what()} caiu (motivo: ${reason ?? "?"}, código ${describeExitCode(details?.exitCode)})`;
+        appendFileSync(file, text + "\n", "utf8");
+    } catch { } // nada pode lancar daqui: um details estranho nao pode pular os outros ouvintes do mesmo evento
+}
+
+/** Liga (uma vez so por evento, nunca desliga; se app.on lancar, tenta de novo no proximo lote) os ouvintes de queda de processo. */
+function listen(event: string, fn: (...args: any[]) => void) {
+    if (bound.has(event)) return;
+    try {
+        app.on(event as any, fn);
+        bound.add(event);
+    } catch { }
+}
+
+function watchProcessGone() {
+    listen("render-process-gone", (_event: unknown, _contents: unknown, details: any) => logGone(() => "A página do Discord", details));
+    listen("child-process-gone", (_event: unknown, details: any) =>
+        logGone(() => `O processo ${details?.type ?? "?"}${details?.name ? ` (${details.name})` : ""} do Discord`, details));
+}
+
 /** Uma operacao por vez, na ordem: a leitura nunca pega uma rotacao pela metade. `fn` nunca rejeita (trata os proprios erros). */
 function serial<T>(fn: () => Promise<T>): Promise<T> {
     const run = queue.then(fn);
@@ -56,6 +111,10 @@ export function appendDiagLogMain(text: unknown): Promise<boolean> {
             const size = await fs.stat(file).then(s => s.size, () => 0);
             if (size > 0 && size + Buffer.byteLength(chunk) > DIAG_LOG_MAX_BYTES) await fs.rename(file, file + ".1");
             await fs.appendFile(file, chunk, "utf8");
+            const last = chunk.split(/\r?\n/).filter(Boolean).at(-1);
+            const session = last && /^\S+ ([0-9a-f]{8}) /.exec(last)?.[1];
+            if (session) lastSession = session;
+            watchProcessGone();
             return true;
         } catch {
             return false;
@@ -66,6 +125,7 @@ export function appendDiagLogMain(text: unknown): Promise<boolean> {
 /** Apaga o registro (renderer.log e renderer.log.1): a opcao foi desligada. Arquivo que nao existe nao e erro. false = nao apagou. */
 export function clearDiagLogMain(): Promise<boolean> {
     return serial(async () => {
+        lastSession = null;
         try {
             const file = logFile();
             await fs.rm(file, { force: true });

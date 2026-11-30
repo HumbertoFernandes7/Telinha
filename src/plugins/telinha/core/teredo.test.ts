@@ -18,7 +18,7 @@ import { FakeStatsReport } from "@test/fakes/webrtc";
 import { logged, logMark } from "@test/helpers/wpa-session";
 
 import {
-    addressKind, overlayName, overlayText, pairOverlay, pairTeredo, parseCandidate, selectedPair, TEREDO_HOLD_MS, TEREDO_TEXT, TeredoFilter, teredoSide
+    addressKind, overlayName, overlayText, pairFamily, pairOverlay, pairTeredo, parseCandidate, selectedPair, TEREDO_HOLD_MS, TEREDO_TEXT, TeredoFilter, teredoSide
 } from "./teredo";
 
 /** Enderecos de documentacao (RFC 5737 / 3849) e um Teredo como o Windows atribui (2001:0:servidor:flags:porta:cliente). */
@@ -99,6 +99,28 @@ describe("pairOverlay: o par em uso numa VPN overlay", () => {
         assert.equal(overlayText({ name: "Radmin", side: "both" }), "via VPN Radmin (os dois PCs)");
         assert.equal(overlayText({ name: "Hamachi", side: "local" }), "via VPN Hamachi (este PC)");
         assert.equal(overlayText({ name: "Tailscale", side: "remote" }), "via VPN Tailscale (o outro PC)");
+    });
+});
+
+describe("pairFamily: a familia do IP do par em uso", () => {
+    const report = (local: string | undefined, remote: string | undefined) => new FakeStatsReport([
+        { id: "T", type: "transport", selectedCandidatePairId: "CP" },
+        { id: "CP", type: "candidate-pair", nominated: true, state: "succeeded", localCandidateId: "L", remoteCandidateId: "R" },
+        { id: "L", type: "local-candidate", candidateType: "host", address: local },
+        { id: "R", type: "remote-candidate", candidateType: "host", ip: remote }
+    ]) as unknown as RTCStatsReport;
+    const fam = (r: RTCStatsReport) => pairFamily(r, selectedPair(r));
+
+    test("IPv4, IPv6 global, IPv6 local e Teredo; mDNS cai pro remoto; tudo desconhecido e par nulo: null", () => {
+        assert.equal(fam(report("192.168.0.10", "2804:14c:5b80::1")), "IPv4");
+        assert.equal(fam(report("2804:14c:5b80::1", "203.0.113.7")), "IPv6");
+        assert.equal(fam(report("fe80::1", "203.0.113.7")), "IPv6");
+        assert.equal(fam(report("2001:0:4136:e378:8000:63bf:3fff:fdd2", "203.0.113.7")), "IPv6");
+        assert.equal(fam(report("abcd1234-5678.local", "203.0.113.7")), "IPv4");
+        assert.equal(fam(report("abcd1234-5678.local", "2804:14c:5b80::1")), "IPv6");
+        assert.equal(fam(report("abcd1234-5678.local", "efgh.local")), null);
+        assert.equal(fam(report(undefined, undefined)), null);
+        assert.equal(pairFamily(report(V4, V4), null), null);
     });
 });
 
