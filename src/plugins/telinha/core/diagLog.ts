@@ -141,8 +141,11 @@ export function clearDiagLog(): void {
     }, e => failed(errorText(e)));
 }
 
+/** prefixo das linhas que o processo main grava (diagLogMain.ts) */
+const MAIN_PREFIX = "[processo principal] ";
+
 /**
- * O fim das sessoes anteriores guardado no arquivo, mais antigo primeiro: no maximo DIAG_PREVIOUS_MAX_LINES linhas e
+ * O fim das sessoes anteriores guardado no arquivo (mais as quedas que o main gravou na sessao atual), mais antigo primeiro: no maximo DIAG_PREVIOUS_MAX_LINES linhas e
  * DIAG_PREVIOUS_MAX_CHARS caracteres (as mais novas). null = nao deu para ler (sem a parte nativa, erro no main).
  */
 export async function readPreviousSession(): Promise<StoredLine[] | null> {
@@ -159,7 +162,7 @@ export async function readPreviousSession(): Promise<StoredLine[] | null> {
     const lines: StoredLine[] = [];
     for (const line of raw) {
         const m = typeof line === "string" ? LINE_RE.exec(line) : null;
-        if (m && m[2] !== current) lines.push({ at: Date.parse(m[1]), level: m[3] as DiagLevel, text: m[4] });
+        if (m && (m[2] !== current || m[4].startsWith(MAIN_PREFIX))) lines.push({ at: Date.parse(m[1]), level: m[3] as DiagLevel, text: m[4] });
     }
     const out: StoredLine[] = [];
     let chars = 0;

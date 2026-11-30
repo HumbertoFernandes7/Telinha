@@ -67,15 +67,15 @@ function describeExitCode(exitCode: unknown): string {
  * Grava a linha de queda (ignora saida limpa e o caso de nao haver sessao conhecida). SINCRONO, fora da fila e sem rotacao, de
  * proposito: o Discord pode fechar o processo logo depois do evento (~200 bytes; a proxima gravacao normal roda o arquivo).
  */
-function logGone(what: string, details: any) {
-    const reason = details?.reason;
-    if (lastSession === null || reason === "clean-exit") return;
-    const text = `${new Date().toISOString()} ${lastSession} error [processo principal] ${what} caiu (motivo: ${reason ?? "?"}, código ${describeExitCode(details?.exitCode)})`;
+function logGone(what: () => string, details: any) {
     try {
+        const reason = details?.reason;
+        if (lastSession === null || reason === "clean-exit") return;
         const file = logFile();
         mkdirSync(dirname(file), { recursive: true });
+        const text = `${new Date().toISOString()} ${lastSession} error [processo principal] ${what()} caiu (motivo: ${reason ?? "?"}, código ${describeExitCode(details?.exitCode)})`;
         appendFileSync(file, text + "\n", "utf8");
-    } catch { }
+    } catch { } // nada pode lancar daqui: um details estranho nao pode pular os outros ouvintes do mesmo evento
 }
 
 /** Liga (uma vez so por evento, nunca desliga; se app.on lancar, tenta de novo no proximo lote) os ouvintes de queda de processo. */
@@ -88,9 +88,9 @@ function listen(event: string, fn: (...args: any[]) => void) {
 }
 
 function watchProcessGone() {
-    listen("render-process-gone", (_event: unknown, _contents: unknown, details: any) => logGone("A página do Discord", details));
+    listen("render-process-gone", (_event: unknown, _contents: unknown, details: any) => logGone(() => "A página do Discord", details));
     listen("child-process-gone", (_event: unknown, details: any) =>
-        logGone(`O processo ${details?.type ?? "?"}${details?.name ? ` (${details.name})` : ""} do Discord`, details));
+        logGone(() => `O processo ${details?.type ?? "?"}${details?.name ? ` (${details.name})` : ""} do Discord`, details));
 }
 
 /** Uma operacao por vez, na ordem: a leitura nunca pega uma rotacao pela metade. `fn` nunca rejeita (trata os proprios erros). */

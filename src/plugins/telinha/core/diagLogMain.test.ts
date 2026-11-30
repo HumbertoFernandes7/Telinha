@@ -141,7 +141,7 @@ describe("registro em arquivo (processo main)", () => {
 describe("queda de processo (ouvintes do processo main)", () => {
     const line = (sid: string) => `2026-11-30T10:00:00.000Z ${sid} info alguma coisa\n`;
     const gone = (reason: string, exitCode?: unknown) => app.emit("render-process-gone", {}, {}, { reason, exitCode });
-    /** a linha que o main acrescentou depois do lote (a fila garante a ordem), ou undefined */
+    /** a linha que o main acrescentou depois do lote (o await da leitura vem depois da escrita sincrona da queda), ou undefined */
     async function crashLine() {
         const lines = await readDiagLogMain();
         return lines.find(l => l.includes("[processo principal]"));
@@ -226,5 +226,13 @@ describe("queda de processo (ouvintes do processo main)", () => {
         setDiagLogDirForTests(dir);
         assert.doesNotThrow(() => gone("crashed", 1));
         assert.equal(readFileSync(dir, "utf8"), "nao sou uma pasta");
+    });
+
+    test("details estranho (Symbol no reason ou no type): o ouvinte nao lanca", async () => {
+        freshDir();
+        await appendDiagLogMain(line("88888888"));
+        assert.doesNotThrow(() => app.emit("render-process-gone", {}, {}, { reason: Symbol("x") }));
+        assert.doesNotThrow(() => app.emit("child-process-gone", {}, { type: Symbol("y"), reason: "crashed" }));
+        assert.ok(!(await crashLine()));
     });
 });
