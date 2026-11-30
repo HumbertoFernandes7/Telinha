@@ -228,6 +228,32 @@ test("o H.265 cai ate 5 s depois de um setParameters nosso que mudou o tamanho: 
     }
 });
 
+test("a troca do tamanho codificado vira uma linha de log na hora; a 1a aplicacao e reaplicar o mesmo tamanho nao", async () => {
+    const since0 = logMark();
+    const v = await watcher("tamlog", BOTH);
+    v.sender.stats = () => h265Stats();
+    await seconds(rig, 2);
+    const sizeLines = (lines: string[]) => lines.filter(l => l.startsWith(`Envio para ${v.label}: tamanho codificado `));
+    assert.deepEqual(sizeLines(since0()), [], "a 1a aplicacao nao e uma troca");
+    const track = rt.local!.stream.getVideoTracks()[0] as FakeMediaStreamTrack;
+    try {
+        const since = logMark();
+        track.setSettings({ width: 1920, height: 1200 });
+        await seconds(rig, 2);
+        const all = since();
+        const lines = sizeLines(all);
+        assert.equal(lines.length, 1, all.join(" | "));
+        assert.ok(lines[0].startsWith(`Envio para ${v.label}: tamanho codificado 1920x1080 → 1728x1080 aplicado (`), lines[0]);
+        const again = logMark();
+        track.setSettings({ width: 1920, height: 1200 });
+        await seconds(rig, 2);
+        assert.deepEqual(sizeLines(again()), [], "o mesmo tamanho nao gera a linha");
+    } finally {
+        track.setSettings({ width: 1920, height: 1080 });
+        await seconds(rig, 1);
+    }
+});
+
 test("o H.265 cai mais de 5 s depois da troca de tamanho: a 1a falha comum, sem a suspeita de reconfiguracao", async () => {
     const v = await watcher("resoltarde", BOTH);
     let swapped = false;

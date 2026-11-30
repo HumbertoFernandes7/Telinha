@@ -19,7 +19,7 @@ import { getEventLog, subscribeEvents } from "@plugins/telinha/store";
 import { errorText, log } from "./log";
 import { getNativeOrNull } from "./nativeApi";
 
-export const DIAG_LOG_FLUSH_MS = 2000;
+export const DIAG_LOG_FLUSH_MS = 500;
 export const DIAG_LOG_BATCH_LINES = 100;
 export const DIAG_LOG_MAX_PENDING_LINES = 500;
 /** o fim da sessao anterior que vai no diagnostico compartilhado: no maximo estas linhas e estes caracteres */
