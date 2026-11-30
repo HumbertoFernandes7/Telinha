@@ -231,6 +231,7 @@ describe("checagem do encoder H.264 no ar (tick)", () => {
         // o encoder agora e por software (libvpx): a degradationPreference troca para a dele (DEGRADATION_FOR)
         assert.deepEqual(about(since(), v).slice(3), [
             `Codificando para ${v.label}: video/VP9 (libvpx)`,
+            `Envio para ${v.label}: tamanho codificado 1920x1080 → 1904x1040 aplicado (1080p 60 fps, até 20000 kbps)`,
             `Envio para ${v.label}: 1080p 60 fps, até 20000 kbps, encoder por software: equilibra resolução e fps (num soluço os dois cedem um pouco)`
         ]);
         const calls = v.sender.getStatsCalls;

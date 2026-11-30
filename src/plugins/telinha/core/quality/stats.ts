@@ -7,7 +7,7 @@
 // Leitura das estatisticas de UM RTCRtpSender de video (outbound-rtp + media-source + par de
 // candidatos) e o resumo de uma janela entre duas leituras.
 
-import { type PairOverlay, pairOverlay, pairTeredo, type TeredoSide } from "@plugins/telinha/core/teredo";
+import { pairFamily, type PairOverlay, pairOverlay, pairTeredo, type TeredoSide } from "@plugins/telinha/core/teredo";
 
 /**
  * O que a mesma leitura traz da rede e para o log de estatisticas (core/statsLog.ts). A qualidade automatica usa so a
@@ -40,7 +40,7 @@ export interface SenderLogCounters {
     rttCount: number | null;
     /** remote-inbound-rtp: jitter que o espectador mede (ms) */
     jitterMs: number | null;
-    /** tipos dos candidatos do par em uso, local/remoto, ex.: "host/srflx" */
+    /** tipos dos candidatos do par em uso, local/remoto, e a familia do IP (sem o IP), ex.: "host/srflx IPv6" */
     route: string | null;
     /** o par em uso passa pelo Teredo (core/teredo.ts); null = nao, ou nao da para saber */
     teredo: TeredoSide | null;
@@ -138,6 +138,7 @@ function logCounters(report: RTCStatsReport, out: any, remote: any, pair: any): 
     const local = str(report.get(pair?.localCandidateId)?.candidateType);
     const peer = str(report.get(pair?.remoteCandidateId)?.candidateType);
     const overlay = pairOverlay(report, pair);
+    const family = pairFamily(report, pair);
     return {
         mimeType: str(out.codecId ? report.get(out.codecId)?.mimeType : null),
         targetKbps: target != null ? target / 1000 : null,
@@ -155,7 +156,7 @@ function logCounters(report: RTCStatsReport, out: any, remote: any, pair: any): 
         rttTotal: num(remote?.totalRoundTripTime),
         rttCount: num(remote?.roundTripTimeMeasurements),
         jitterMs: jitter != null ? jitter * 1000 : null,
-        route: local || peer ? `${local ?? "?"}/${peer ?? "?"}` : null,
+        route: local || peer ? `${local ?? "?"}/${peer ?? "?"}${family ? ` ${family}` : ""}` : null,
         teredo: pairTeredo(report, pair),
         ...(overlay ? { overlay } : {}),
         resolutionChanges: num(out.qualityLimitationResolutionChanges)
