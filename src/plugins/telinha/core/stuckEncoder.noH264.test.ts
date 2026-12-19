@@ -18,11 +18,14 @@ import { eventually } from "@test/fakes/clock";
 import { installNative, type NativeEnv } from "@test/fakes/native";
 import { pluginSettings } from "@test/fakes/vencord";
 import { installWebRtc, rtpCapabilities, type WebRtcEnv } from "@test/fakes/webrtc";
-import { type FakeWorker, healthyProbe, installWorker, type WorkerEnv } from "@test/fakes/worker";
+import { type FakeWorker, healthyProbe, installWorker, stuckProbe, type WorkerEnv } from "@test/fakes/worker";
 
 import { chooseCodec, getLocalCaps, setH264HwStuck } from "./codec";
 import { ENCODER_PROBE_TIMING } from "./encoderProbe";
-import { type EncoderEnv, forgetStuckEncoder, h265ProbeRecord, noteStreamStarting, onCodecSettingChanged, onStreamStopped, PROBE_START, settleH265, startLocalCaps, stuckEncoderDiagnostics } from "./stuckEncoder";
+import {
+    type EncoderEnv, forgetStuckEncoder, h265ProbeRecord, h265StuckRecord, noteStreamStarting, onCodecSettingChanged, onStreamStopped, PROBE_START, settleH265, startLocalCaps,
+    stuckEncoderDiagnostics
+} from "./stuckEncoder";
 
 const NV_ENV: EncoderEnv = { vendorId: "10de", deviceId: "2484", driver: "32.0.16.2101", chrome: "152.0.7977.167", discord: "1.0.9269" };
 const H265_SEND = "level-id=123;profile-id=1;tier-flag=0;tx-mode=SRST";
@@ -112,20 +115,131 @@ describe("Discord sem H.264, formato de video no automatico", () => {
         workers = null;
     });
 
-    test("o botao com transmissao no ar: 'h265Later' (nada de sonda agora); quando ela acaba, a sonda do H.265 roda", async () => {
+    test("o botao com transmissao no ar: 'h265Later' (o H.265 dela fica como esta, nada de sonda agora); quando ela acaba, o botao vale e a sonda roda", async () => {
         workers = installWorker(healthyProbe());
         noteStreamStarting(true);
         try {
             assert.equal(forgetStuckEncoder(), "h265Later");
             await new Promise(resolve => setTimeout(resolve, 30));
             assert.equal(workers.instances.length, 0, "com a transmissao no ar a sonda nao roda");
-            assert.equal(getLocalCaps().h265ProbeOk, false);
+            assert.equal(getLocalCaps().h265ProbeOk, true, "o H.265 que a transmissao usa nao muda");
+            assert.equal(h265ProbeRecord()?.verdict, "ok", "nem o resultado salvo");
+            assert.equal(chooseCodec(BOTH, "auto").codec, "h265", "quem chega agora ainda recebe H.265");
         } finally {
             noteStreamStarting(false);
         }
-        await onStreamStopped();
-        await eventually(() => getLocalCaps().h265ProbeOk === true);
+        const run = onStreamStopped();
+        assert.equal(h265ProbeRecord(), null, "a transmissao acabou: o botao esquece o ok");
+        assert.ok(run, "e a sonda roda");
+        await run;
+        assert.equal(workers.instances.length, 1);
+        assert.equal(getLocalCaps().h265ProbeOk, true);
+        assert.equal(onStreamStopped(), null, "o botao vale uma vez so");
         workers.restore();
         workers = null;
+    });
+});
+
+// O botao com o H.265 marcado "travou" (num Discord sem H.264, o unico formato pela placa): o "travou" fica, marcado para
+// outro teste (campo `retest`), e so um "ok" da sonda dele, rodando fora de uma transmissao, o troca. Nunca as cegas.
+describe("Discord sem H.264: o botao com o H.265 que travou", () => {
+    const BROKEN = { at: new Date(2026, 10, 18, 22, 0).getTime(), env: NV_ENV, verdict: "broken", detail: "o encoder da placa de vídeo travou numa transmissão em H.265", codec: CODEC, source: "stream", v: 2 };
+    const raw = () => pluginSettings.get("hwH265Probe") as Record<string, unknown> | null;
+    const marked = () => {
+        pluginSettings.set("hwH265Probe", BROKEN);
+        assert.equal(settleH265(NV_ENV, 0), null, "o travou salvo vale: sem sonda");
+        assert.equal(getLocalCaps().h265ProbeOk, false);
+        assert.equal(chooseCodec(BOTH, "auto").codec, "vp9", "sem nada pela placa (quem transmite deixa o espectador de fora)");
+    };
+
+    test("a sonda passa: o travou some e o H.265 volta", async () => {
+        marked();
+        workers = installWorker(healthyProbe());
+        assert.equal(forgetStuckEncoder(), "h265Now");
+        assert.deepEqual(raw(), { ...BROKEN, retest: true }, "na hora: o travou fica, so marcado para outro teste");
+        await eventually(() => h265ProbeRecord()?.verdict === "ok");
+        assert.deepEqual(workers.instances.map(w => configOf(w).codec), [CODEC]);
+        assert.ok(!("retest" in raw()!), "o ok da sonda troca o registro inteiro");
+        assert.equal(getLocalCaps().h265ProbeOk, true);
+        assert.equal(chooseCodec(BOTH, "auto").codec, "h265");
+        workers.restore();
+        workers = null;
+    });
+
+    test("a sonda inconclusiva: o travou fica (e o pedido tambem: na proxima abertura ela roda de novo)", async () => {
+        marked();
+        workers = installWorker(w => w.emit({ ev: "done", verdict: "unsupported" }));
+        assert.equal(forgetStuckEncoder(), "h265Now");
+        await eventually(() => /sonda WebCodecs H\.265: inconclusiva/.test(h265Line()!));
+        assert.equal(workers.instances.length, 1);
+        assert.deepEqual(raw(), { ...BROKEN, retest: true });
+        assert.equal(getLocalCaps().h265ProbeOk, false);
+        assert.equal(chooseCodec(BOTH, "auto").codec, "vp9");
+        workers.restore();
+        // a proxima abertura (settleH265): o pedido continua, entao a sonda roda de novo
+        workers = installWorker(healthyProbe());
+        await settleH265(NV_ENV, 0);
+        assert.equal(workers.instances.length, 1);
+        assert.equal(h265ProbeRecord()?.verdict, "ok");
+        workers.restore();
+        workers = null;
+    });
+
+    test("sem sonda (sem Worker): o travou fica, com o pedido", async () => {
+        marked();
+        assert.equal(forgetStuckEncoder(), "h265Now");
+        await eventually(() => /sonda WebCodecs H\.265: não feita \(sem Worker\)/.test(h265Line()!));
+        assert.deepEqual(raw(), { ...BROKEN, retest: true });
+        assert.equal(getLocalCaps().h265ProbeOk, false);
+    });
+
+    test("a sonda trava de novo (2 rodadas): o travou novo fica, sem o pedido (so outro aperto no botao testa de novo)", async () => {
+        marked();
+        workers = installWorker(stuckProbe());
+        assert.equal(forgetStuckEncoder(), "h265Now");
+        await eventually(() => h265ProbeRecord()?.detail.endsWith("confirmado na 2ª rodada"));
+        assert.equal(h265ProbeRecord()?.verdict, "broken");
+        assert.equal(h265ProbeRecord()?.source, undefined, "agora visto pela sonda");
+        assert.ok(!("retest" in raw()!));
+        assert.equal(getLocalCaps().h265ProbeOk, false);
+        workers.restore();
+        workers = null;
+        setH264HwStuck(false);
+        assert.equal(settleH265(NV_ENV, 0), null, "na proxima abertura: vale sem rodar");
+    });
+
+    test("com transmissao no ar: nada muda agora (nem o pedido e gravado); quando ela acaba, a sonda roda e so o ok esquece", async () => {
+        marked();
+        workers = installWorker(healthyProbe());
+        noteStreamStarting(true);
+        try {
+            assert.equal(forgetStuckEncoder(), "h265Later");
+            await new Promise(resolve => setTimeout(resolve, 30));
+            assert.deepEqual(raw(), BROKEN, "o registro fica como esta");
+            assert.equal(workers.instances.length, 0);
+            assert.equal(onStreamStopped(), null, "ainda no ar: o botao continua esperando");
+            assert.deepEqual(raw(), BROKEN);
+        } finally {
+            noteStreamStarting(false);
+        }
+        const run = onStreamStopped();
+        assert.deepEqual(raw(), { ...BROKEN, retest: true }, "a transmissao acabou: o botao vale");
+        assert.ok(run);
+        await run;
+        assert.equal(workers.instances.length, 1);
+        assert.equal(h265ProbeRecord()?.verdict, "ok");
+        assert.equal(getLocalCaps().h265ProbeOk, true);
+        workers.restore();
+        workers = null;
+    });
+
+    test("a linha da pagina do plugin (h265StuckRecord): so com o travou e o H.265 valendo (no automatico, num Discord sem H.264)", () => {
+        assert.equal(h265StuckRecord(), null, "ok: nada");
+        pluginSettings.set("hwH265Probe", BROKEN);
+        assert.equal(h265StuckRecord()?.at, BROKEN.at);
+        pluginSettings.set("codec", "vp9");
+        assert.equal(h265StuckRecord(), null, "VP9 escolhido na mao: o H.265 nao vale");
+        pluginSettings.set("codec", "auto");
+        pluginSettings.set("hwH265Probe", null);
     });
 });

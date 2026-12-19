@@ -269,7 +269,7 @@ describe("runH265Probe", () => {
         assert.equal(workers.instances.length, 1);
         assert.equal(h265ProbeRecord(), null);
         assert.equal(getLocalCaps().h264HwEncode, false);
-        assert.ok(h265Line()!.includes(`travou uma vez (${STUCK}), sem confirmar (uma transmissão começou): VP9 nesta sessão`));
+        assert.ok(h265Line()!.includes(`travou uma vez (${STUCK}), sem confirmar (uma transmissão começou): nada pela placa nesta sessão`));
         workers.restore();
         setH264HwStuck(false);
     });
@@ -307,7 +307,7 @@ describe("runH265Probe", () => {
         assert.equal(probeRecord()?.verdict, "ok");
         assert.equal(getLocalCaps().h264HwEncode, false, "nesta sessao: VP9");
         assert.ok(since().includes(`warn: A sonda WebCodecs do H.265 (${CODEC}) travou neste PC (${detail}): o H.265 fica desligado neste ambiente (só o H.264) e, `
-            + "com um encoder preso na placa de vídeo, o automático vai em VP9 nesta sessão"));
+            + "com um encoder preso na placa de vídeo, nada vai pela placa nesta sessão"));
         workers.restore();
         setH264HwStuck(false);
         assert.equal(settleH265(NV_ENV, 0), null, "na proxima abertura: vale sem rodar");
@@ -350,6 +350,44 @@ describe("falhas no ar e o botao", () => {
         assert.equal(getLocalCaps().h264HwEncode, true, "o H.264 da placa continua");
     });
 
+    test("o botao com o travou do H.265 (fixado): o Baseline, o High e de novo a sonda do H.265; so o ok dela esquece o travou", async () => {
+        workers = installWorker(healthyProbe());
+        assert.equal(h265ProbeRecord()?.verdict, "broken");
+        assert.equal(forgetStuckEncoder(), "testing");
+        assert.equal(h265ProbeRecord()?.verdict, "broken", "na hora: o travou fica");
+        assert.equal((pluginSettings.get("hwH265Probe") as { retest?: boolean; }).retest, true, "marcado para outro teste");
+        await eventually(() => h265ProbeRecord()?.verdict === "ok");
+        assert.deepEqual(workers.instances.map(w => configOf(w).codec), ["avc1.42001f", "avc1.640032", CODEC]);
+        assert.ok(!("retest" in (pluginSettings.get("hwH265Probe") as object)));
+        assert.equal(getLocalCaps().h265ProbeOk, true);
+        assert.equal(chooseCodec(BOTH, "h265").codec, "h265");
+        workers.restore();
+        workers = null;
+    });
+
+    test("o botao com uma transmissao no ar ('restart'): o H.265 que ela usa fica como esta; quando ela acaba, o botao vale para ele", () => {
+        const baseline = pluginSettings.get("hwH264Probe");
+        workers = installWorker(healthyProbe());
+        noteStreamStarting(true);
+        try {
+            assert.equal(forgetStuckEncoder(), "restart");
+            assert.equal(h265ProbeRecord()?.verdict, "ok", "o ok do H.265 fica durante a transmissao");
+            assert.equal(getLocalCaps().h265ProbeOk, true);
+            assert.equal(chooseCodec(BOTH, "h265").codec, "h265", "quem chega agora ainda recebe H.265");
+        } finally {
+            noteStreamStarting(false);
+        }
+        // o Baseline foi esquecido pelo botao (a sonda dele so roda quando o Discord reiniciar): a do H.265 espera tambem
+        assert.equal(onStreamStopped(), null);
+        assert.equal(h265ProbeRecord(), null, "a transmissao acabou: o ok do H.265 e esquecido");
+        assert.equal(getLocalCaps().h265ProbeOk, false);
+        assert.match(h265Line()!, /sonda WebCodecs H\.265: não feita \(a sonda do H\.264 Baseline não deu ok neste ambiente; sem H\.265 nesta sessão\)/);
+        assert.equal(workers.instances.length, 0);
+        workers.restore();
+        workers = null;
+        pluginSettings.set("hwH264Probe", baseline);
+    });
+
     test("noteStuckEncoder de um envio em H.265: VP9 nesta sessao, o H.265 marcado, sem o registro permanente do H.264", async () => {
         pluginSettings.set("hwH265Probe", null);
         noteStuckEncoder(null, "h265");
@@ -360,9 +398,12 @@ describe("falhas no ar e o botao", () => {
         assert.equal(stuckRecord(), null, "o H.264 nao leva a culpa");
     });
 
-    test("\"Tentar a placa de vídeo de novo\" nunca esquece o travou do H.265; esquece um ok", async () => {
+    test("\"Tentar a placa de vídeo de novo\" nunca esquece o travou do H.265 as cegas (fica, marcado para outro teste); esquece um ok", async () => {
         assert.equal(forgetStuckEncoder(), "restart", "travou nesta sessao: so depois de reiniciar");
         assert.equal(h265ProbeRecord()?.verdict, "broken", "o travou do H.265 fica");
+        assert.equal((pluginSettings.get("hwH265Probe") as { retest?: boolean; }).retest, true, "a sonda dele roda de novo na proxima abertura");
+        assert.equal(settleH265(NV_ENV, 0), null, "nesta sessao (o H.264 da placa desligado: travou num envio) a sonda nao roda");
+        assert.equal(h265ProbeRecord()?.verdict, "broken");
         pluginSettings.set("hwH265Probe", { at: AT, env: NV_ENV, verdict: "ok", detail: "x", codec: CODEC });
         forgetStuckEncoder();
         assert.equal(h265ProbeRecord(), null, "o ok e esquecido (a sonda roda de novo depois da do Baseline)");

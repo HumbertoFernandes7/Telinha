@@ -52,7 +52,7 @@ test("driver novo e nenhuma sonda possivel: o travamento continua (VP9); a sonda
     assert.equal(getLocalCaps().h264HwEncode, false);
     assert.equal(chooseCodec({ h264HwDecode: true }, "auto").codec, "vp9");
     assert.ok(getEventLog().some(e => e.msg === "A placa de vídeo tinha travado com H.264 neste PC em 31/10; o ambiente mudou "
-        + "(driver da placa de vídeo 32.0.21001.9024 → 32.0.21013.1000), mas a sonda deste ambiente não confirmou que ela funciona (inconclusiva): continua em VP9"));
+        + "(driver da placa de vídeo 32.0.21001.9024 → 32.0.21013.1000), mas a sonda deste ambiente não confirmou que ela funciona (inconclusiva): o H.264 da placa continua desligado"));
     assert.equal(lines.length, 1);
-    assert.ok(lines[0].endsWith("; sonda WebCodecs H.264 placa: não feita (sem Worker); H.264 automático desligado: a placa de vídeo travou com H.264 neste PC em 31/10 (usando VP9)"), lines[0]);
+    assert.ok(lines[0].endsWith("; sonda WebCodecs H.264 placa: não feita (sem Worker); H.264 automático desligado: a placa de vídeo travou com H.264 neste PC em 31/10 (os espectadores ficam de fora, a não ser com VP9 escolhido na mão)"), lines[0]);
 });
