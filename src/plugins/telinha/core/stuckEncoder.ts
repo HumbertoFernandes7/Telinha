@@ -50,6 +50,8 @@
 // que trava ou sai da placa no ar marca o H.265 (nunca o H.264) como travado neste ambiente, sem o registro permanente
 // "H.264 da placa travado"; o botao "Tentar a placa de vídeo de novo" so esquece esse "travou" se a sonda dele, rodando
 // de novo fora de uma transmissao, disser ok (forgetHwOnly; num Discord sem H.264 o H.265 e o unico formato pela placa).
+// O pedido do botao vale UMA tentativa da sonda (dropRetest). Uma sonda (qualquer uma) que travou nesta sessao conta como
+// um travamento nesta sessao: o botao so vale depois de reiniciar o Discord (probeStuck).
 //
 // AV1 (depois da v0.3.3): o mesmo desenho do H.265, com a SUA sonda (um VideoEncoder WebCodecs "av01.0.<nivel>M.08" Main
 // 8 bits em "prefer-hardware", av1ProbeCodec; o libaom por software nao passa nela) e o seu resultado salvo (chave privada
@@ -160,6 +162,14 @@ export const STUCK_NOTICE_HIGH = "A placa de vídeo travou com H.264 High. Para 
 /** O aviso quando o envio que travou era em H.265: na proxima vez vai o H.264 de sempre, sem o H.265. */
 export const STUCK_NOTICE_H265 = "A placa de vídeo travou com H.265. Para não travar o Discord, o Telinha não mexe mais nesta transmissão. "
     + "Reinicie o Discord (feche por completo e abra de novo) para transmitir de novo: da próxima vez vai sem o H.265.";
+/** O aviso do H.265 num Discord sem H.264 (codec.ts → h264Unavailable): sem o H.265, nada sobra pela placa. */
+export const STUCK_NOTICE_H265_ONLY = "A placa de vídeo travou com H.265. Para não travar o Discord, o Telinha não mexe mais nesta transmissão. "
+    + "Reinicie o Discord (feche por completo e abra de novo) para transmitir de novo. Este Discord não oferece H.264, e o H.265 da placa "
+    + "fica desligado neste PC: para transmitir pelo processador, escolha VP9 em \"Formato de vídeo\".";
+/** O aviso de um envio em H.265 que travou (streaming.ts → containStuck): num Discord sem H.264, o STUCK_NOTICE_H265_ONLY. */
+export function stuckNoticeH265(): string {
+    return h264Unavailable(getLocalCaps()) ? STUCK_NOTICE_H265_ONLY : STUCK_NOTICE_H265;
+}
 /** O aviso quando o envio que travou era em AV1: na proxima vez vai o H.264 de sempre, sem o AV1. */
 export const STUCK_NOTICE_AV1 = "A placa de vídeo travou com AV1. Para não travar o Discord, o Telinha não mexe mais nesta transmissão. "
     + "Reinicie o Discord (feche por completo e abra de novo) para transmitir de novo: da próxima vez vai sem o AV1.";
@@ -742,7 +752,8 @@ function settleHwOnly(codec: HwOnlyCodec, env: EncoderEnv, delayMs: number): Pro
     const fmtp = spec.fmtp(caps);
     const tested = fmtp ? spec.probeCodec(fmtp) : null;
     const saved = doneIn(hwOnlyProbeRecord(codec), env);
-    // o "travou" fica salvo ate a sonda dizer outra coisa: so um "ok" o troca; inconclusiva, ou sem sonda, mantem
+    // o "travou" fica salvo ate a sonda dizer outra coisa: so um "ok" o troca; o pedido vale uma tentativa (dropRetest), e
+    // sem a sonda poder rodar (sem Worker, a placa desligada, uma transmissao no ar) ele fica para a proxima
     const retest = codec === "h265" && saved?.verdict === "broken" && readSaved(spec.key)?.raw.retest === true;
     const done = saved && saved.codec === tested && !retest ? saved : null;
     const skip = (why: string) => {
@@ -820,7 +831,7 @@ function settleHwOnlyNow(): Promise<void> | null {
  */
 function sessionOnly(note: string, why: string) {
     probeNote = `${note}: nada pela placa nesta sessão`;
-    setH264HwStuck(true);
+    probeStuck();
     log.warn(`A sonda WebCodecs travou com o H.264 da placa de vídeo, mas ${why}: nesta sessão nada vai pela placa (os espectadores ficam de fora, `
         + "a não ser com VP9 escolhido na mão), e a sonda roda de novo na próxima vez que o Discord abrir");
 }
@@ -834,6 +845,21 @@ async function probeOnce(profile: string, what = "H.264"): Promise<ProbeResult> 
 
 /** a sonda WebCodecs esta rodando (inicio da sessao ou o botao): nao comeca outra */
 let probeRunning = false;
+
+/**
+ * uma sonda WebCodecs travou NESTA sessao do Discord (um encoder dela pode ter ficado preso na placa, num Worker que so
+ * fecha com o Discord): como um envio que travou, o botao so vale depois de reiniciar (forgetStuckEncoder → "restart")
+ */
+let probeStuckThisSession = false;
+
+/**
+ * Uma sonda travou (confirmado, ou uma vez sem dar para confirmar): nada pela placa no resto desta sessao (setH264HwStuck),
+ * e o botao nao solta isso nem roda as sondas de novo antes de o Discord reiniciar.
+ */
+function probeStuck() {
+    probeStuckThisSession = true;
+    setH264HwStuck(true);
+}
 
 /**
  * A sonda WebCodecs (core/encoderProbe.ts), uma vez por ambiente, fora da partida do Discord (espera `delayMs`). Uma
@@ -882,7 +908,7 @@ export async function runStartupProbe(env: EncoderEnv, profile: string, delayMs 
         if (result.verdict !== "unknown") save("hwH264Probe", { at: Date.now(), env: { ...env }, verdict: result.verdict, detail: result.detail }, "o resultado da sonda do H.264");
         if (result.verdict === "broken") {
             // antes de soltar a trava (finally): nenhum envio H.264 da placa comeca no meio
-            setH264HwStuck(true);
+            probeStuck();
             writeRecord({ at: Date.now(), env, source: "probe" });
             log.warn(`A sonda WebCodecs mostrou que o H.264 da placa de vídeo trava neste PC (${result.detail}): `
                 + "o H.264 da placa fica desligado, sem criar o encoder H.264 dela, até o driver, o Chromium ou a placa mudarem");
@@ -938,7 +964,7 @@ export async function runHighProbe(env: EncoderEnv, profile: string, delayMs = P
             await sleep(PROBE_START.confirmMs);
             const unconfirmed = (note: string, why: string) => {
                 highNote = `${note}: nada pela placa nesta sessão`;
-                setH264HwStuck(true);
+                probeStuck();
                 log.warn(`A sonda WebCodecs travou com o H.264 High da placa de vídeo, mas ${why}: nesta sessão nada vai pela placa (os espectadores `
                     + "ficam de fora, a não ser com VP9 escolhido na mão), e a sonda do High roda de novo na próxima vez que o Discord abrir");
             };
@@ -962,7 +988,7 @@ export async function runHighProbe(env: EncoderEnv, profile: string, delayMs = P
                 + "o automático manda High para quem também decodifica High por hardware");
         } else if (result.verdict === "broken") {
             // antes de soltar a trava (finally): nenhum envio H.264 da placa comeca no meio
-            setH264HwStuck(true);
+            probeStuck();
             log.warn(`A sonda WebCodecs do H.264 High (perfil ${profile}) travou neste PC (${result.detail}): o High fica desligado neste ambiente `
                 + "(só o Baseline) e, com um encoder H.264 preso na placa de vídeo, nada vai pela placa nesta sessão");
         } else {
@@ -1007,6 +1033,9 @@ async function runHwOnlyProbe(codec: HwOnlyCodec, env: EncoderEnv, tested: strin
             return;
         }
         hold(codec, true);
+        // a tentativa comeca: o pedido do botao vale so esta (ok, travou ou inconclusiva), senao uma inconclusiva rodaria a
+        // sonda de novo em toda abertura do Discord
+        dropRetest(codec);
         note("rodando");
         const first = await probeOnce(tested, label);
         let result = first;
@@ -1016,7 +1045,7 @@ async function runHwOnlyProbe(codec: HwOnlyCodec, env: EncoderEnv, tested: strin
             await sleep(PROBE_START.confirmMs);
             const unconfirmed = (text: string, why: string) => {
                 note(`${text}: nada pela placa nesta sessão`);
-                setH264HwStuck(true);
+                probeStuck();
                 log.warn(`A sonda WebCodecs travou com o ${label} da placa de vídeo, mas ${why}: nesta sessão nada vai pela placa (os espectadores `
                     + `ficam de fora, a não ser com VP9 escolhido na mão), e a sonda do ${label} roda de novo na próxima vez que o Discord abrir`);
             };
@@ -1040,7 +1069,7 @@ async function runHwOnlyProbe(codec: HwOnlyCodec, env: EncoderEnv, tested: strin
                 + `com o ${label} fixado, vai ${label} para quem também decodifica ${label} por hardware`);
         } else if (result.verdict === "broken") {
             // antes de soltar a trava (finally): nenhum envio da placa comeca no meio
-            setH264HwStuck(true);
+            probeStuck();
             log.warn(`A sonda WebCodecs do ${label} (${tested}) travou neste PC (${result.detail}): o ${label} fica desligado neste ambiente `
                 + "(só o H.264) e, com um encoder preso na placa de vídeo, nada vai pela placa nesta sessão");
         } else {
@@ -1175,11 +1204,12 @@ export function stuckInThisSession() {
 }
 
 /**
- * O que o botao fez: "testing" = a sonda roda agora e o H.264 so volta se ela disser ok/inconclusiva; "restart" = um
- * envio travou nesta sessao, ou ha uma transmissao no ar: a sonda roda na proxima abertura do Discord; "now" = nao ha
- * sonda possivel (sem Worker, ou a placa nem codifica H.264): o H.264 automatico volta ja, como antes.
+ * O que o botao fez: "testing" = a sonda roda agora e o H.264 so volta se ela disser ok/inconclusiva ("testingH265": o
+ * mesmo, com o H.265 travado valendo, que e testado de novo depois do H.264); "restart" = um envio ou uma sonda travou
+ * nesta sessao, ou ha uma transmissao no ar: a sonda roda na proxima abertura do Discord; "now" = nao ha sonda possivel
+ * (sem Worker, ou a placa nem codifica H.264): o H.264 automatico volta ja, como antes.
  */
-export type RetryOutcome = "testing" | "restart" | "now" | "h265Now" | "h265Later";
+export type RetryOutcome = "testing" | "testingH265" | "restart" | "now" | "h265Now" | "h265Later";
 
 /** o botao com uma transmissao no ar (ou comecando): o H.265 dela fica como esta, e o botao vale para ele quando ela acabar (onStreamStopped) */
 let h265ForgetPending = false;
@@ -1187,8 +1217,9 @@ let h265ForgetPending = false;
 /**
  * O que o botao faz com o H.265 ou o AV1: esquece o resultado salvo (a sonda roda de novo), menos o "travou" de verdade.
  * O "travou" do H.265 fica, mas marcado para outro teste (campo `retest`): a sonda dele roda de novo (settleHwOnly, as
- * mesmas travas: nunca com uma transmissao comecando ou no ar) e so um "ok" dela o troca; inconclusiva, ou sem sonda,
- * mantem o "travou" (e o pedido, para a proxima abertura). Num Discord sem H.264 ele e o unico formato pela placa. O
+ * mesmas travas: nunca com uma transmissao comecando ou no ar) e so um "ok" dela o troca. O pedido vale UMA tentativa
+ * (dropRetest): inconclusiva mantem o "travou", sem o pedido; sem a sonda poder rodar (sem Worker, a placa desligada, uma
+ * transmissao no ar), o pedido fica para a proxima abertura. Num Discord sem H.264 ele e o unico formato pela placa. O
  * "travou" do AV1 fica ate o ambiente mudar.
  */
 function forgetHwOnly(codec: HwOnlyCodec) {
@@ -1203,12 +1234,23 @@ function forgetHwOnly(codec: HwOnlyCodec) {
     spec.setOk(false);
 }
 
+/** A sonda do H.265/AV1 vai rodar agora (runHwOnlyProbe): o pedido do botao (campo `retest`) sai do registro, que fica. */
+function dropRetest(codec: HwOnlyCodec) {
+    const spec = HW_ONLY[codec];
+    const raw = readSaved(spec.key)?.raw;
+    if (raw?.retest !== true) return;
+    const kept = { ...raw };
+    delete kept.retest;
+    save(spec.key, kept, `o pedido de testar o ${spec.label} de novo`);
+}
+
 /**
  * Botao "Tentar a placa de vídeo de novo": esquece o travamento E o resultado das sondas, para o H.264 da placa so voltar
  * depois de a sonda deste ambiente dizer ok/inconclusiva (nunca as cegas). Do High, esquece so um "ok" (a sonda dele roda
  * de novo, logo depois da do Baseline: settleHigh); um "travou" do High fica ate o ambiente mudar (High → trava → botao →
  * High de novo seria um laco que trava o Discord a cada volta). Do H.265, o "travou" so sai com um "ok" da sonda dele de
- * novo (forgetHwOnly); com uma transmissao no ar (ou comecando), o H.265 dela fica como esta ate ela acabar.
+ * novo (forgetHwOnly); com uma transmissao no ar (ou comecando), o H.265 dela fica como esta ate ela acabar. Uma sonda
+ * que travou nesta sessao (probeStuck) vale como um envio que travou: nada e solto nem testado antes de reiniciar.
  */
 export function forgetStuckEncoder(): RetryOutcome {
     writeRecord(null);
@@ -1227,10 +1269,12 @@ export function forgetStuckEncoder(): RetryOutcome {
     const profile = getLocalCaps().h264HwProfile;
     const probeable = canProbe() && !!profile;
     let outcome: RetryOutcome;
-    if (stuckThisSession || (probeable && streamBusy())) {
+    // a sonda que travou nesta sessao segura o H.264 da placa ate reiniciar (um encoder dela pode estar preso na placa)
+    if (stuckThisSession || (probeStuckThisSession && isH264HwStuck()) || (probeable && streamBusy())) {
         outcome = "restart";
     } else if (probeable) {
-        outcome = "testing";
+        // com o H.265 travado valendo (a pagina mostra a linha dele), a sonda dele roda de novo depois da do H.264
+        outcome = h265StuckRecord() ? "testingH265" : "testing";
         // a trava da sonda antes de soltar a do travamento: nenhum envio H.264 da placa comeca no meio
         hold("baseline", true);
         setH264HwStuck(false);
@@ -1255,6 +1299,7 @@ export function forgetStuckEncoder(): RetryOutcome {
     }
     log.info("Você pediu para tentar o H.264 da placa de vídeo de novo: " + {
         testing: "testando a placa agora (sonda WebCodecs); o H.264 só volta se ela não travar no teste",
+        testingH265: "testando a placa agora (sondas WebCodecs, o H.264 e depois o H.265); cada um só volta se passar no teste",
         restart: "a placa é testada de novo quando o Discord reiniciar",
         now: "vale a partir da próxima pessoa que assistir",
         h265Now: "este Discord não oferece H.264: testando o H.265 da placa agora; ele só volta se passar no teste",

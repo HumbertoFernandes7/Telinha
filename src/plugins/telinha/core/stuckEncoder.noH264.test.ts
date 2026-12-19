@@ -20,11 +20,11 @@ import { pluginSettings } from "@test/fakes/vencord";
 import { installWebRtc, rtpCapabilities, type WebRtcEnv } from "@test/fakes/webrtc";
 import { type FakeWorker, healthyProbe, installWorker, stuckProbe, type WorkerEnv } from "@test/fakes/worker";
 
-import { chooseCodec, getLocalCaps, setH264HwStuck } from "./codec";
+import { chooseCodec, getLocalCaps, isH264HwStuck, setH264HwStuck } from "./codec";
 import { ENCODER_PROBE_TIMING } from "./encoderProbe";
 import {
     type EncoderEnv, forgetStuckEncoder, h265ProbeRecord, h265StuckRecord, noteStreamStarting, onCodecSettingChanged, onStreamStopped, PROBE_START, settleH265, startLocalCaps,
-    stuckEncoderDiagnostics
+    STUCK_NOTICE_H265_ONLY, stuckEncoderDiagnostics, stuckNoticeH265
 } from "./stuckEncoder";
 
 const NV_ENV: EncoderEnv = { vendorId: "10de", deviceId: "2484", driver: "32.0.16.2101", chrome: "152.0.7977.167", discord: "1.0.9269" };
@@ -87,6 +87,12 @@ describe("Discord sem H.264, formato de video no automatico", () => {
         workers = null;
     });
 
+    test("um envio em H.265 que travou: o aviso diz que nada sobra pela placa (sem H.264 aqui), so o VP9 escolhido na mao", () => {
+        assert.equal(stuckNoticeH265(), STUCK_NOTICE_H265_ONLY);
+        assert.match(STUCK_NOTICE_H265_ONLY, /Este Discord não oferece H\.264, e o H\.265 da placa fica desligado neste PC: para transmitir pelo processador, escolha VP9/);
+        assert.ok(!/da próxima vez vai sem o H\.265/.test(stuckNoticeH265()));
+    });
+
     test("fixado em H.265: o mesmo H.265 (o diagnostico diz 'fixado'); em VP9: a sonda do H.265 nao vale", () => {
         pluginSettings.set("codec", "h265");
         assert.match(h265Line()!, /; H\.265 fixado ligado \(só com quem anuncia H\.265 por hardware\)$/);
@@ -141,7 +147,8 @@ describe("Discord sem H.264, formato de video no automatico", () => {
 });
 
 // O botao com o H.265 marcado "travou" (num Discord sem H.264, o unico formato pela placa): o "travou" fica, marcado para
-// outro teste (campo `retest`), e so um "ok" da sonda dele, rodando fora de uma transmissao, o troca. Nunca as cegas.
+// outro teste (campo `retest`), e so um "ok" da sonda dele, rodando fora de uma transmissao, o troca. Nunca as cegas. O
+// pedido vale UMA tentativa da sonda; com uma sonda que travou nesta sessao, o botao so vale depois de reiniciar.
 describe("Discord sem H.264: o botao com o H.265 que travou", () => {
     const BROKEN = { at: new Date(2026, 10, 18, 22, 0).getTime(), env: NV_ENV, verdict: "broken", detail: "o encoder da placa de vídeo travou numa transmissão em H.265", codec: CODEC, source: "stream", v: 2 };
     const raw = () => pluginSettings.get("hwH265Probe") as Record<string, unknown> | null;
@@ -166,23 +173,36 @@ describe("Discord sem H.264: o botao com o H.265 que travou", () => {
         workers = null;
     });
 
-    test("a sonda inconclusiva: o travou fica (e o pedido tambem: na proxima abertura ela roda de novo)", async () => {
+    test("a sonda inconclusiva: o travou fica, sem o pedido (ele vale uma tentativa: a proxima abertura nao roda a sonda de novo)", async () => {
         marked();
         workers = installWorker(w => w.emit({ ev: "done", verdict: "unsupported" }));
         assert.equal(forgetStuckEncoder(), "h265Now");
         await eventually(() => /sonda WebCodecs H\.265: inconclusiva/.test(h265Line()!));
         assert.equal(workers.instances.length, 1);
-        assert.deepEqual(raw(), { ...BROKEN, retest: true });
+        assert.deepEqual(raw(), BROKEN, "o pedido saiu; o travou fica");
         assert.equal(getLocalCaps().h265ProbeOk, false);
         assert.equal(chooseCodec(BOTH, "auto").codec, "vp9");
         workers.restore();
-        // a proxima abertura (settleH265): o pedido continua, entao a sonda roda de novo
+        // a proxima abertura (settleH265): o travou salvo vale, sem rodar (so outro aperto no botao testa de novo)
         workers = installWorker(healthyProbe());
-        await settleH265(NV_ENV, 0);
-        assert.equal(workers.instances.length, 1);
-        assert.equal(h265ProbeRecord()?.verdict, "ok");
+        assert.equal(settleH265(NV_ENV, 0), null);
+        assert.equal(workers.instances.length, 0);
+        assert.equal(h265ProbeRecord()?.verdict, "broken");
         workers.restore();
         workers = null;
+    });
+
+    test("travou uma vez e a 2a inconclusiva (nada pela placa nesta sessao): o pedido tambem sai, para nao repetir isso a cada abertura", async () => {
+        marked();
+        let round = 0;
+        workers = installWorker((w, data) => (round++ === 0 ? stuckProbe()(w, data) : w.emit({ ev: "done", verdict: "unsupported" })));
+        assert.equal(forgetStuckEncoder(), "h265Now");
+        await eventually(() => /a 2ª rodada não conseguiu dizer/.test(h265Line()!));
+        assert.equal(workers.instances.length, 2);
+        assert.deepEqual(raw(), BROKEN);
+        workers.restore();
+        workers = null;
+        setH264HwStuck(false);
     });
 
     test("sem sonda (sem Worker): o travou fica, com o pedido", async () => {
@@ -206,6 +226,28 @@ describe("Discord sem H.264: o botao com o H.265 que travou", () => {
         workers = null;
         setH264HwStuck(false);
         assert.equal(settleH265(NV_ENV, 0), null, "na proxima abertura: vale sem rodar");
+    });
+
+    test("a sonda travou NESTA sessao (um encoder pode estar preso na placa): o botao responde 'restart', sem soltar nada nem rodar a sonda", async () => {
+        pluginSettings.set("hwH265Probe", null);
+        workers = installWorker(stuckProbe());
+        await settleH265(NV_ENV, 0);
+        assert.equal(h265ProbeRecord()?.verdict, "broken");
+        assert.ok(h265StuckRecord(), "a pagina mostra a linha e o botao");
+        assert.equal(forgetStuckEncoder(), "restart");
+        await new Promise(resolve => setTimeout(resolve, 30));
+        assert.equal(workers.instances.length, 2, "nenhuma rodada nova");
+        assert.equal(isH264HwStuck(), true, "nada pela placa ate reiniciar");
+        assert.equal(raw()!.retest, true, "o pedido fica para a proxima abertura");
+        workers.restore();
+        // a proxima abertura do Discord: o pedido vale, e a sonda roda (aqui passa)
+        setH264HwStuck(false);
+        workers = installWorker(healthyProbe());
+        await settleH265(NV_ENV, 0);
+        assert.equal(workers.instances.length, 1);
+        assert.equal(h265ProbeRecord()?.verdict, "ok");
+        workers.restore();
+        workers = null;
     });
 
     test("com transmissao no ar: nada muda agora (nem o pedido e gravado); quando ela acaba, a sonda roda e so o ok esquece", async () => {

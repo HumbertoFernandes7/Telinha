@@ -21,14 +21,14 @@
 // quando os dois lados tem High na placa: este PC codifica (encodingInfo do 6400xx do sender, h264HighHwProfile) com a
 // sonda WebCodecs do High "ok" neste ambiente (core/stuckEncoder.ts → setH264HighProbeOk) E o espectador anuncia que
 // decodifica (presenca caps.hwDecode.h264High, protocol.ts passo 11). Senao, exatamente o Baseline de antes. Tudo que
-// desliga o H.264 da placa (travou, sonda rodando, quedas para software) desliga o High junto (h264HwEncode).
+// desliga o H.264 da placa (travou, sonda rodando) desliga o High junto (h264HwEncode).
 //
 // H.265 (HEVC Main, depois da v0.3.3): ~25-40% menos bits que o H.264 na mesma qualidade, pelo mesmo encoder da placa
 // (MediaFoundation NVENC). O Chromium nao tem H.265 por software (nem encoder, nem decoder): sem a placa dos DOIS lados
 // nao ha imagem. Com H.264 neste Discord, e so MANUAL ("H.265" no formato de video): o automatico nao o escolhe, porque
 // com pouca banda o controle de taxa dele para no qp 42 e descarta quadros (medido no Chrome 156, RTX 3070: 13 fps a 3
 // Mbps, onde o H.264 High ia a 46). Fixado, ele so vai quando, alem de tudo que o H.264 da placa precisa (h264HwEncode:
-// nada travado, nenhuma sonda rodando, sem as quedas), este PC envia H.265 (sender.getCapabilities) e o codifica na placa
+// nada travado, nenhuma sonda rodando), este PC envia H.265 (sender.getCapabilities) e o codifica na placa
 // (encodingInfo do fmtp Main do sender, h265HwFmtp), a sonda WebCodecs do H.265 deu "ok" neste ambiente
 // (core/stuckEncoder.ts → setH265ProbeOk; ela so roda quando o H.265 vale: hwOnlyWanted) E o espectador anuncia que
 // decodifica na placa (caps.hwDecode.h265, protocol.ts passo 11); senao, o que o automatico escolheria. Com H.265, o H.264
@@ -39,7 +39,7 @@
 // sender; h264Unavailable): o automatico usa o H.265 da placa antes do VP9 por software (libvpx), com as mesmas redes de
 // seguranca do fixado (o encode de quem transmite fica na placa sempre que possivel; a decisao de 02/11 so vale quando ha
 // H.264). Ai o h264HwEncode e false so por falta de perfil, entao o H.265 nao e barrado por ele: so pelas travas reais da
-// placa (h264HwOff: travou, sonda rodando, quedas). Sem reserva H.264, o VP9 vai logo depois do H.265 na negociacao
+// placa (h264HwOff: travou, sonda rodando). Sem reserva H.264, o VP9 vai logo depois do H.265 na negociacao
 // (sortCodecs, sdp.ts): se o outro lado nao negociar H.265, fica o VP9 que o automatico escolheria, nunca o VP8.
 //
 // AV1 (Main, depois da v0.3.3): o mesmo desenho do H.265 (so MANUAL, "AV1" no formato de video; as mesmas redes de
@@ -71,8 +71,9 @@ export interface LocalCodecCaps {
     /** decodificacao H.264 eficiente (hardware); vai na presenca como caps.h264HwDecode */
     h264HwDecode: boolean;
     /**
-     * codificacao H.264 eficiente (hardware) neste PC; desligada no resto da sessao na 2a queda do encoder para software no
-     * ar, e quando a placa de video travou com H.264 (setH264HwStuck: nesta sessao, ou neste PC com o mesmo ambiente)
+     * codificacao H.264 eficiente (hardware) neste PC; desligada quando a placa de video travou com H.264 (setH264HwStuck:
+     * nesta sessao, ou neste PC com o mesmo ambiente) e enquanto uma sonda WebCodecs segura a placa (setH264HwProbing). Uma
+     * queda do encoder para software no ar nunca a desliga (noteH264Fallback so conta)
      */
     h264HwEncode: boolean;
     /** profile-level-id (minusculo) do primeiro perfil H.264 que este PC codifica por hardware, ex.: "42001f"; null = nenhum */
@@ -102,10 +103,20 @@ export interface LocalCodecCaps {
     av1HwFeature?: boolean | null;
     /**
      * o H.264 da placa esta desligado por uma trava de verdade (a placa travou: setH264HwStuck; uma sonda WebCodecs segura
-     * a placa: setH264HwProbing; ou as quedas para software: noteH264Fallback), haja H.264 neste Discord ou nao. Diferente
-     * de !h264HwEncode, que tambem e false quando nao ha perfil H.264 (h264Unavailable). Ausente = nao
+     * a placa: setH264HwProbing), haja H.264 neste Discord ou nao; tambem na conta de UM espectador que caiu para software
+     * (softwareFallback). Diferente de !h264HwEncode, que tambem e false quando nao ha perfil H.264 (h264Unavailable). Ausente = nao
      */
     h264HwOff?: boolean;
+    /** qual trava: a placa travou com H.264 (setH264HwStuck); ausente = nao */
+    h264HwStuck?: boolean;
+    /** qual trava: uma sonda WebCodecs segura a placa agora (setH264HwProbing; so ate ela acabar); ausente = nao */
+    h264HwProbing?: boolean;
+    /**
+     * a medicao das capacidades (measureLocalCaps) nao deu resposta clara de algum encoder: uma consulta lancou ou estourou o
+     * tempo, sem nenhum "sim" (powerEfficient) daquele codec. O "nao" dela nao prova que este PC nao codifica pela placa
+     * (whyNoGpuSendHere nunca bloqueia com ela). Ausente = clara
+     */
+    measureInconclusive?: boolean;
     /** codecs de video que este cliente sabe enviar (vazio = desconhecido) */
     sendable: Set<VideoCodecName>;
 }
@@ -179,7 +190,7 @@ let probing: Promise<LocalCodecCaps> | null = null;
 let measured: LocalCodecCaps | null = null;
 /** a placa de video travou com H.264 nesta sessao, ou neste PC com o mesmo ambiente (core/stuckEncoder.ts) */
 let h264HwStuck = false;
-/** a sonda WebCodecs do H.264 da placa esta rodando (core/encoderProbe.ts): ate ela acabar, o automatico vai de VP9 */
+/** a sonda WebCodecs do H.264 da placa esta rodando (core/encoderProbe.ts): ate ela acabar, o H.264 da placa fica desligado */
 let h264HwProbing = false;
 /** a sonda WebCodecs do High passou neste ambiente (core/stuckEncoder.ts → setH264HighProbeOk) */
 let h264HighProbeOk = false;
@@ -249,23 +260,32 @@ export function av1Candidates(codecs: readonly Codec[]): string[] {
 /**
  * Primeiro fmtp de `fmtps` (na ordem) que o mediaCapabilities diz ser eficiente (hardware), ou null. Uma consulta por
  * vez ("video/H264;<fmtp>", "video/H265;<fmtp>" ou "video/AV1;<fmtp>", 1080p60, 8 Mbps), cada uma com ate timing.callMs,
- * e todas juntas com ate timing.totalMs. Erro ou estouro = nao.
+ * e todas juntas com ate timing.totalMs. Erro ou estouro = nao, mas `inconclusive` (o nao nao e uma resposta): alguma
+ * consulta lancou, estourou ou ficou sem tempo, sem nenhum "sim".
  */
-async function firstPowerEfficient(kind: "decodingInfo" | "encodingInfo", fmtps: readonly string[], timing: ProbeTiming, mime = "H264"): Promise<string | null> {
+async function firstPowerEfficient(kind: "decodingInfo" | "encodingInfo", fmtps: readonly string[], timing: ProbeTiming, mime = "H264"): Promise<{ fmtp: string | null; inconclusive: boolean; }> {
     const mc = (globalThis.navigator as any)?.mediaCapabilities;
-    if (typeof mc?.[kind] !== "function") return null;
+    if (typeof mc?.[kind] !== "function") return { fmtp: null, inconclusive: false };
     const deadline = Date.now() + timing.totalMs;
+    let inconclusive = false;
     for (const fmtp of fmtps) {
         const left = deadline - Date.now();
         // o timer do Windows acorda alguns ms antes do Date.now chegar ao prazo; uma consulta com tao pouco tempo nao responde
-        if (left < MIN_CALL_MS) break;
+        if (left < MIN_CALL_MS) {
+            inconclusive = true;
+            break;
+        }
         try {
             const config = { ...H264_PROBE, video: { ...H264_PROBE.video, contentType: `video/${mime};${fmtp}` } };
             const res = await withTimeout(Promise.resolve(mc[kind](config)), Math.min(timing.callMs, left));
-            if (res?.powerEfficient === true) return fmtp;
-        } catch { }
+            if (res?.powerEfficient === true) return { fmtp, inconclusive: false };
+            // estouro (withTimeout → null) ou nenhuma resposta
+            if (res == null) inconclusive = true;
+        } catch {
+            inconclusive = true;
+        }
     }
-    return null;
+    return { fmtp: null, inconclusive };
 }
 
 function sendableCodecs(codecs: readonly Codec[]) {
@@ -290,14 +310,15 @@ const highOnly = (fmtps: readonly string[]) => fmtps.filter(f => isH264High(h264
  * consultas ("video/H265;<fmtp>") so nas variantes Main; sem H.265 na lista (Chromium sem o recurso, como o Edge 156),
  * nenhuma consulta e H.265 nao. AV1: o mesmo ("video/AV1;<fmtp>", so as variantes Main). O AV1 sempre esta na lista (o
  * libaom por software): sem o WebRtcAV1HWEncode, ou sem AV1 na placa, o encodingInfo diz powerEfficient false (medido no
- * Edge 156, RTX 3070: false com e sem o recurso; o decodingInfo diz true).
+ * Edge 156, RTX 3070: false com e sem o recurso; o decodingInfo diz true). Uma consulta de encoder que lanca ou estoura sem
+ * nenhum "sim" daquele codec: measureInconclusive (o "nao" dela nao vale como resposta).
  */
 export async function measureLocalCaps(timing: ProbeTiming = PROBE_TIMING): Promise<LocalCodecCaps> {
     const senderCodecs = videoCodecs("sender");
     const receiverCodecs = videoCodecs("receiver");
     const senderH264 = h264Candidates(senderCodecs);
     const receiverH264 = h264Candidates(receiverCodecs);
-    const [decodeFmtp, encodeFmtp, highDecodeFmtp, highEncodeFmtp, h265DecodeFmtp, h265EncodeFmtp, av1DecodeFmtp, av1EncodeFmtp] = await Promise.all([
+    const [decode, encode, highDecode, highEncode, h265Decode, h265Encode, av1Decode, av1Encode] = await Promise.all([
         firstPowerEfficient("decodingInfo", receiverH264.slice(0, 1), timing),
         firstPowerEfficient("encodingInfo", senderH264, timing),
         firstPowerEfficient("decodingInfo", highOnly(receiverH264).slice(0, 1), timing),
@@ -307,13 +328,15 @@ export async function measureLocalCaps(timing: ProbeTiming = PROBE_TIMING): Prom
         firstPowerEfficient("decodingInfo", av1Candidates(receiverCodecs).slice(0, 1), timing, "AV1"),
         firstPowerEfficient("encodingInfo", av1Candidates(senderCodecs), timing, "AV1")
     ]);
-    const h264HwProfile = encodeFmtp ? h264ProfileLevelId(encodeFmtp) : null;
+    const h264HwProfile = encode.fmtp ? h264ProfileLevelId(encode.fmtp) : null;
+    // so os encoders contam (whyNoGpuSendHere): o decodificador nao decide se este PC transmite pela placa
+    const inconclusive = [encode, highEncode, h265Encode, av1Encode].some(r => r.inconclusive);
     return {
-        h264HwDecode: decodeFmtp !== null, h264HwEncode: h264HwProfile !== null, h264HwProfile,
-        h264HighHwDecode: highDecodeFmtp !== null, h264HighHwProfile: highEncodeFmtp ? h264ProfileLevelId(highEncodeFmtp) : null, h264HighProbeOk: false,
-        h265HwDecode: h265DecodeFmtp !== null, h265HwFmtp: h265EncodeFmtp, h265ProbeOk: false,
-        av1HwDecode: av1DecodeFmtp !== null, av1HwFmtp: av1EncodeFmtp, av1ProbeOk: false,
-        sendable: sendableCodecs(senderCodecs)
+        h264HwDecode: decode.fmtp !== null, h264HwEncode: h264HwProfile !== null, h264HwProfile,
+        h264HighHwDecode: highDecode.fmtp !== null, h264HighHwProfile: highEncode.fmtp ? h264ProfileLevelId(highEncode.fmtp) : null, h264HighProbeOk: false,
+        h265HwDecode: h265Decode.fmtp !== null, h265HwFmtp: h265Encode.fmtp, h265ProbeOk: false,
+        av1HwDecode: av1Decode.fmtp !== null, av1HwFmtp: av1Encode.fmtp, av1ProbeOk: false,
+        sendable: sendableCodecs(senderCodecs), ...(inconclusive ? { measureInconclusive: true } : {})
     };
 }
 
@@ -334,14 +357,18 @@ export function describeLocalCaps(caps: LocalCodecCaps): string {
     const feature = caps.av1HwFeature === true ? "; WebRtcAV1HWEncode ligado nesta partida" : caps.av1HwFeature === false ? "; WebRtcAV1HWEncode desligado nesta partida" : "";
     const av1 = caps.av1HwDecode || caps.av1HwFmtp || caps.av1HwFeature != null
         ? `; AV1 por hardware — decodifica: ${caps.av1HwDecode ? "sim" : "não"}, codifica: ${caps.av1HwFmtp ? `sim (${caps.av1HwFmtp})` : "não"}${feature}` : "";
-    return `Capacidades locais: H.264 por hardware — decodifica: ${caps.h264HwDecode ? "sim" : "não"}, codifica: ${encode}; envia: ${[...caps.sendable].join(", ") || "?"}; ${high}${h265}${av1}`;
+    const unsure = caps.measureInconclusive ? "; medição dos encoders incompleta (alguma consulta não respondeu a tempo)" : "";
+    return `Capacidades locais: H.264 por hardware — decodifica: ${caps.h264HwDecode ? "sim" : "não"}, codifica: ${encode}; envia: ${[...caps.sendable].join(", ") || "?"}; ${high}${h265}${av1}${unsure}`;
 }
 
 /** Mede uma vez por sessao do Discord. `report` recebe a linha de log da medicao (so na primeira chamada). */
 export function probeLocalCaps(report?: (line: string) => void): Promise<LocalCodecCaps> {
     return probing ??= measureLocalCaps().then(caps => {
         measured = caps;
-        localCaps = { ...caps, h264HwEncode: caps.h264HwEncode && !h264HwStuck && !h264HwProbing, h264HwOff: h264HwOffNow(), h264HighProbeOk, h265ProbeOk, av1ProbeOk, av1HwFeature };
+        localCaps = {
+            ...caps, h264HwEncode: caps.h264HwEncode && !h264HwStuck && !h264HwProbing, h264HwOff: h264HwOffNow(), h264HwStuck, h264HwProbing,
+            h264HighProbeOk, h265ProbeOk, av1ProbeOk, av1HwFeature
+        };
         report?.(describeLocalCaps({ ...caps, av1HwFeature }));
         return caps;
     });
@@ -384,30 +411,30 @@ export function setAv1HwFeature(on: boolean | null) {
     if (localCaps.av1HwFeature !== on) localCaps = { ...localCaps, av1HwFeature: on };
 }
 
-/** As travas de verdade do H.264 da placa agora (placa travada, sonda WebCodecs rodando, quedas): LocalCodecCaps.h264HwOff. */
+/** As travas de verdade do H.264 da placa agora (placa travada, sonda WebCodecs rodando): LocalCodecCaps.h264HwOff. */
 function h264HwOffNow(): boolean {
-    return h264HwStuck || h264HwProbing || h264Fallbacks >= H264_FALLBACKS_TO_DISABLE;
+    return h264HwStuck || h264HwProbing;
 }
 
-/** h264HwEncode (e h264HwOff) de novo a partir do que a sonda mediu, das travas (placa travada, sonda WebCodecs rodando) e das quedas. */
+/** h264HwEncode (e h264HwOff, h264HwStuck, h264HwProbing) de novo a partir do que a sonda mediu e das travas (placa travada, sonda WebCodecs rodando). */
 function recomputeHwEncode() {
     const off = h264HwOffNow();
     const hw = !off && !!measured?.h264HwEncode;
-    if (localCaps.h264HwEncode !== hw || !!localCaps.h264HwOff !== off) localCaps = { ...localCaps, h264HwEncode: hw, h264HwOff: off };
+    if (localCaps.h264HwEncode !== hw || !!localCaps.h264HwOff !== off || !!localCaps.h264HwStuck !== h264HwStuck || !!localCaps.h264HwProbing !== h264HwProbing)
+        localCaps = { ...localCaps, h264HwEncode: hw, h264HwOff: off, h264HwStuck, h264HwProbing };
 }
 
 /**
- * A placa de video travou com H.264 (core/stuckEncoder.ts): `stuck` true = o automatico trata o H.264 da placa como
- * indisponivel (h264HwEncode false: chooseCodec escolhe VP9 e nenhum encoder H.264 da placa e criado; fixado em H.264
- * continua). Vale antes da sonda terminar tambem. false = volta ao que a sonda mediu, sem desfazer as quedas para
- * software desta sessao (noteH264Fallback).
+ * A placa de video travou com H.264 (core/stuckEncoder.ts): `stuck` true = o H.264 da placa fica indisponivel
+ * (h264HwEncode false: nenhum encoder H.264 da placa e criado; sem outro formato pela placa, o espectador fica de fora:
+ * chooseGpuCodec). Vale antes da sonda terminar tambem. false = volta ao que a sonda mediu.
  */
 export function setH264HwStuck(stuck: boolean) {
     h264HwStuck = stuck;
     recomputeHwEncode();
 }
 
-/** A sonda WebCodecs do H.264 da placa esta rodando (true): enquanto isso, o automatico vai de VP9. */
+/** A sonda WebCodecs do H.264 da placa esta rodando (true): enquanto isso, o H.264 da placa fica desligado. */
 export function setH264HwProbing(running: boolean) {
     h264HwProbing = running;
     recomputeHwEncode();
@@ -417,32 +444,23 @@ export function isH264HwStuck() {
     return h264HwStuck;
 }
 
-/** Na N-esima queda do H.264 para software numa sessao do Discord, o H.264 automatico desliga (noteH264Fallback). */
-export const H264_FALLBACKS_TO_DISABLE = 2;
+/**
+ * Uma sonda WebCodecs segura o H.264 da placa agora (setH264HwProbing): ele esta desligado so ate ela acabar
+ * (streaming.ts → sendTo: quem pede para assistir nesse meio tempo espera, nao e recusado).
+ */
+export function isH264HwProbing() {
+    return h264HwProbing;
+}
 
 let h264Fallbacks = 0;
 
-export interface H264FallbackTally {
-    /** quedas nesta sessao do Discord, contando esta */
-    count: number;
-    /** esta queda desligou o H.264 automatico (os proximos espectadores recebem VP9) */
-    disabledNow: boolean;
-}
-
 /**
- * Registra uma queda de verdade do encoder H.264 para software no ar (streaming.ts → checkEncoder). Uma queda so tira
- * do H.264 o espectador que caiu: os proximos ainda tentam a placa de video (pode ter sido algo daquele envio). Na
- * H264_FALLBACKS_TO_DISABLE-esima queda da sessao, desliga o H.264 automatico (h264HwEncode; chooseCodec passa a
- * escolher VP9) no resto da sessao do Discord.
+ * Registra uma queda de verdade do encoder H.264 para software no ar (streaming.ts → fallBack) e devolve quantas houve
+ * nesta sessao do Discord, contando esta (so para o log). Uma queda so tira do H.264 o espectador que caiu; nunca
+ * desliga o H.264 da placa na sessao (decisao do dono, 19/12): os proximos espectadores sempre tentam a placa.
  */
-export function noteH264Fallback(): H264FallbackTally {
-    h264Fallbacks++;
-    let disabledNow = false;
-    if (h264Fallbacks >= H264_FALLBACKS_TO_DISABLE) {
-        disabledNow = localCaps.h264HwEncode;
-        localCaps = { ...localCaps, h264HwEncode: false, h264HwOff: true };
-    }
-    return { count: h264Fallbacks, disabledNow };
+export function noteH264Fallback(): number {
+    return ++h264Fallbacks;
 }
 
 /**
@@ -458,8 +476,8 @@ export function noteH264Fallback(): H264FallbackTally {
  * CPU do transmissor e derruba a qualidade de todos. Aquele teste de 17,6 s foi software→software; placa→software nao foi
  * medido. Rede de seguranca: o espectador que fica 10 s sem decodificar nenhum quadro pede VP9 (viewing.ts) e o transmissor
  * troca so aquele envio (streaming.ts). Sem H.264 na placa deste PC (ou desligado na sessao), continua VP9.
- * "Codifica por hardware" = a sonda achou um perfil por hardware e o encoder real nao caiu para software no ar
- * H264_FALLBACKS_TO_DISABLE vezes nesta sessao (h264HwEncode, noteH264Fallback). Com H.264, a decisao leva esse perfil (h264Profile), que vai na frente na negociacao: so o
+ * "Codifica por hardware" = a sonda achou um perfil por hardware e nenhuma trava (placa travada, sonda WebCodecs rodando)
+ * o desliga (h264HwEncode). Com H.264, a decisao leva esse perfil (h264Profile), que vai na frente na negociacao: so o
  * packetization-mode=1 nao basta, porque 42e01f tambem e packetization-mode=1 e cai no OpenH264.
  * High (whyNoHigh): no automatico, com H.264 por hardware nos dois lados, vai High (6400xx, com o Baseline da placa como
  * reserva) so se este PC codifica High por hardware com a sonda do High ok E o espectador anuncia High por hardware.
@@ -545,10 +563,19 @@ function chooseBaseAuto(viewerCaps: ViewerCodecCaps | undefined, local: LocalCod
         };
     }
     // so chega aqui quando ESTE PC nao codifica (ou nao envia) H.264 na placa: o motivo culpa este PC (ou este Discord, sem
-    // H.264 nenhum), nao o espectador
-    const why = h264Unavailable(local) ? `automático: ${NO_H264_HERE}` : "automático: este PC não codifica H.264 por hardware";
+    // H.264 nenhum), nao o espectador. A trava da placa diz qual (a sonda rodando, ou desligado porque travou)
+    const why = h264Unavailable(local) ? `automático: ${NO_H264_HERE}`
+        : local.h264HwProbing ? `automático: ${H264_HW_PROBING_TEXT}`
+            : local.h264HwStuck ? `automático: ${H264_HW_STUCK_TEXT}`
+                : "automático: este PC não codifica H.264 por hardware";
     return canSend("vp9") ? { codec: "vp9", reason: `${why} → VP9` } : { codec: "vp8", reason: `${why}; VP9 indisponível → VP8` };
 }
+
+/** O motivo quando uma sonda WebCodecs segura o H.264 da placa (h264HwProbing): so por enquanto. */
+const H264_HW_PROBING_TEXT = "a placa de vídeo está sendo testada agora";
+/** O motivo quando o H.264 da placa esta desligado porque ela travou com ele (h264HwStuck), salvo neste PC ou nesta sessao. */
+const H264_HW_STUCK_TEXT = "o H.264 da placa está desligado neste PC (a placa travou com ele; dá para tentar de novo pelo botão "
+    + "\"Tentar a placa de vídeo de novo\" nas configurações do Telinha)";
 
 /** "H.265" / "AV1", para os textos. */
 export const HW_ONLY_LABEL: Record<HwOnlyCodec, string> = { h265: "H.265", av1: "AV1" };
@@ -606,16 +633,28 @@ export function whyNoHwOnlyHere(codec: HwOnlyCodec, local: LocalCodecCaps): stri
 /** O aviso de quem nao tem encoder pela placa (startStreaming e o seletor de fonte); `why` vem de whyNoGpuSendHere. */
 export const NO_GPU_SEND_TEXT = (why: string) => `O Telinha só transmite pela placa de vídeo, e ${why}. Para transmitir pelo processador, escolha VP9 em "Formato de vídeo" nas configurações do Telinha (pesa no jogo e a qualidade cai).`;
 
+/** Um espectador ideal, que decodifica tudo pela placa (whyNoGpuSendHere): o melhor caso do lado de quem assiste. */
+const IDEAL_VIEWER: ViewerCodecCaps = { h264HwDecode: true, hwDecode: { v: HW_DECODE_CAPS_VERSION, h264High: true, h265: true, av1: true } };
+
 /**
- * Este PC CLARAMENTE nao tem nenhum encoder de video pela placa (null = tem, ou ainda nao da para saber). Conservador, porque
- * um bloqueio errado impede a transmissao: sem a medicao pronta (sendable vazio) nao bloqueia, e qualquer perfil H.264
- * (Baseline ou High), H.265 ou AV1 da placa basta. Ignora as travas temporarias (h264HwOff, sonda rodando, quedas): a live
- * comeca e cada espectador e recusado com o motivo (chooseGpuCodec).
+ * Este PC CLARAMENTE nao manda video pela placa para ninguem (null = manda, ou ainda nao da para saber). Conservador, porque
+ * um bloqueio errado impede a transmissao. Nunca bloqueia sem a medicao pronta (sendable vazio), com ela inconclusiva
+ * (measureInconclusive) ou com uma sonda WebCodecs segurando a placa (h264HwProbing: so por enquanto; quem pede para assistir
+ * espera, streaming.ts → sendTo). Bloqueia quando:
+ * (1) nao ha nenhum perfil H.264 (Baseline ou High), H.265 ou AV1 da placa (qualquer um basta, como antes);
+ * (2) o H.264 da placa esta desligado porque ela travou com ele (h264HwStuck: salvo neste PC ou nesta sessao) e nem um
+ *     espectador ideal (IDEAL_VIEWER, que decodifica tudo pela placa) teria caminho pela placa com o formato de video `setting`
+ *     (chooseGpuCodec; as sondas WebCodecs do High, do H.265 e do AV1 contam como ok, entao uma que ainda nao rodou nao
+ *     bloqueia). Sem isto a live comecaria e cada espectador seria recusado. O texto e o motivo da recusa deste PC (o do
+ *     automatico, sem o "automático: " da frente nem o que o formato fixado poe antes).
  */
-export function whyNoGpuSendHere(local: LocalCodecCaps): string | null {
-    if (local.sendable.size === 0) return null;
-    if (local.h264HwProfile || local.h264HighHwProfile || local.h265HwFmtp || local.av1HwFmtp) return null;
-    return "este PC não tem codificador de vídeo pela placa de vídeo (H.264, H.265 ou AV1) que o Discord ofereça";
+export function whyNoGpuSendHere(local: LocalCodecCaps, setting: CodecSetting = "auto"): string | null {
+    if (local.sendable.size === 0 || local.measureInconclusive) return null;
+    if (!local.h264HwProfile && !local.h264HighHwProfile && !local.h265HwFmtp && !local.av1HwFmtp)
+        return "este PC não tem codificador de vídeo pela placa de vídeo (H.264, H.265 ou AV1) que o Discord ofereça";
+    if (!local.h264HwStuck || local.h264HwProbing) return null;
+    const { refused } = chooseGpuCodec(IDEAL_VIEWER, setting, { ...local, h264HighProbeOk: true, h265ProbeOk: true, av1ProbeOk: true });
+    return refused === undefined ? null : refused.replace(/^.*automático: /s, "");
 }
 
 /** Por que o H.265/AV1 nao vai para este espectador (null = vai): whyNoHwOnlyHere, depois o espectador. */
@@ -884,9 +923,10 @@ export function isOffHardwareHwOnly(codec: HwOnlyCodec, r: EncoderReport): boole
 /**
  * Checagem no ar de UM envio (streaming.ts → tick), no maximo uma vez por espectador (`alreadyChecked`): se o H.264
  * caiu para software de verdade (num tamanho que a placa aceita, ver isTransientSoftwareH264), o codec para ESTE espectador, o que
- * chooseCodec escolhe com este PC sem H.264 por hardware (VP9; continua H.264 so se estiver fixado nas configuracoes).
- * Nao mexe na sessao: quem chama registra a queda (noteH264Fallback). null = nada a fazer (sem evidencia, de passagem,
- * outro codec ou ja tratado).
+ * chooseCodec escolhe com este PC sem H.264 por hardware (VP9; H.264 de novo se estiver fixado nas configuracoes).
+ * Nao mexe na sessao: quem chama registra a queda (noteH264Fallback) e decide (streaming.ts → fallBack: sem o VP9 escolhido
+ * na mao, inclusive fixado em H.264, o espectador sai da live). null = nada a fazer (sem evidencia, de passagem, outro codec
+ * ou ja tratado).
  */
 export function softwareFallback(
     report: EncoderReport, alreadyChecked: boolean, viewerCaps: ViewerCodecCaps | undefined, setting: CodecSetting,

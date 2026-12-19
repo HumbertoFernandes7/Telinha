@@ -90,6 +90,11 @@ export function changeStreamQuality(quality: Quality): Promise<void> {
  * getState().local.qualityLock; `sameSource`, a fonte escolhida e a do ar (so a qualidade mudaria). null = pode.
  * startStreaming confere o mesmo e recusa com esta frase.
  */
+/** Por que este PC nao comeca a transmitir agora (sem encoder pela placa e sem VP9 na mao); null = pode. */
+export function noGpuSendText(): string | null {
+    return streaming.noGpuSendText();
+}
+
 export function recaptureLock(lock: string | null | undefined, sameSource: boolean): string | null {
     return streaming.recaptureLock(lock, sameSource);
 }

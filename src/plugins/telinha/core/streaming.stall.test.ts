@@ -281,9 +281,8 @@ describe("H.264 que nao sai do PC (checkStall)", () => {
         assert.deepEqual(repliesTo(rig.room, lateId).at(-1), { op: "denied", reason: "nogpu" });
         assert.ok(!rt.local?.viewers.has(lateId));
         assert.ok(since().some(l => l.includes("não há formato pela placa de vídeo para ele") && l.includes("recusado")));
-        // (o assert.equal acima estreitou o tipo para o STUCK_NOTICE: o aviso mudou depois dele)
-        const notice = rt.lastError as string | null;
-        assert.ok(notice?.includes("ficou de fora da live") && notice.includes("escolha VP9"), notice ?? "sem aviso");
+        // com a placa travada nesta sessao, o aviso dela ("reinicie o Discord") fica na barra: o de quem ficou de fora vai so para o log
+        assert.equal(rt.lastError, STUCK_NOTICE, "o aviso do travamento nao some da barra");
 
         // ele para de assistir: sem removeStream (a transmissao e so de tela, sem audio para cortar)
         stopWatching(v);
@@ -400,7 +399,7 @@ describe("H.264 que nao sai do PC (checkStall)", () => {
         });
     });
 
-    test("VP9 escolhido na mao no meio da live: o OpenH264 que nada solta troca so ele para VP9; a 2a queda desliga o H.264 da placa", async () => {
+    test("VP9 escolhido na mao no meio da live: o OpenH264 que nada solta troca so ele para VP9; a queda nao desliga o H.264 da placa", async () => {
         const v = await watcher("namao");
         assert.equal(sendPlanFor(v.peerId)?.codec, "h264", "entrou no automatico, pela placa");
         pluginSettings.set("codec", "vp9");
@@ -410,11 +409,10 @@ describe("H.264 que nao sai do PC (checkStall)", () => {
             await seconds(rig, H264_STALL_MS / 1000 + 1);
             assert.equal(sentCodec(v.sender), "video/VP9", "trocado sem reconectar");
             assert.ok(rt.local?.viewers.has(v.peerId), "continua assistindo");
-            assert.equal(getLocalCaps().h264HwEncode, false, "a 2a queda da sessao desliga o H.264 da placa");
+            assert.equal(getLocalCaps().h264HwEncode, true, "a 2a queda da sessao nao desliga mais o H.264 da placa (regra do dono, 19/12)");
             const lines = stalls(since(), v);
             assert.equal(lines.length, 1);
-            assert.ok(lines[0].endsWith(`encoder OpenH264, 480x270): trocando para VP9 só para ${v.label} (VP9 escolhido na mão em "Formato de vídeo"). `
-                + "Foi a 2ª queda nesta sessão: o H.264 da placa fica desligado até você reiniciar o Discord."), lines[0]);
+            assert.ok(lines[0].endsWith(`encoder OpenH264, 480x270): trocando para VP9 só para ${v.label} (VP9 escolhido na mão em "Formato de vídeo").`), lines[0]);
         } finally {
             pluginSettings.set("codec", "auto");
         }

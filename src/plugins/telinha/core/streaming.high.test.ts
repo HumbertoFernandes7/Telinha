@@ -243,10 +243,11 @@ test("depois de ir para o Baseline, o relatorio do encoder antigo nao conta como
         v.sender.stats = software("42001f");
         await seconds(rig, 3);
         const lines = since();
-        // a 2a queda da sessao, sem o VP9 na mao: ele sai da live e o H.264 da placa desliga
+        // a 2a queda da sessao, sem o VP9 na mao: so ele sai da live; o H.264 da placa continua para os proximos
         assert.equal(sendPlanFor(v.peerId)?.codec, null, lines.join("\n"));
         assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
-        assert.ok(lines.some(l => l.includes("está sendo codificado por software") && l.includes("Foi a 2ª queda nesta sessão")), lines.join("\n"));
+        assert.ok(lines.some(l => l.includes("está sendo codificado por software")
+            && l.includes("Os próximos espectadores ainda tentam a placa de vídeo (foi a 2ª queda nesta sessão).")), lines.join("\n"));
         assert.ok(!lines.some(l => l.includes("trocando para VP9")), lines.join("\n"));
         assert.ok(!lines.some(l => l.includes("High (perfil")), "o High nao leva a culpa de novo");
     } finally {

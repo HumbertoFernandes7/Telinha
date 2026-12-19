@@ -204,7 +204,9 @@ describe("sonda WebCodecs (runStartupProbe)", () => {
         assert.equal(probeRecord(), null);
         assert.ok(stuckEncoderDiagnostics().includes(`sonda WebCodecs H.264 placa: travou uma vez (${STUCK_DETAIL}), sem confirmar (uma transmissão começou): nada pela placa nesta sessão`));
         workers.restore();
-        assert.equal(forgetStuckEncoder(), "now", "sem Worker agora: volta ja");
+        // a sonda travou nesta sessao (um encoder dela pode estar preso na placa): como um envio que travou
+        assert.equal(forgetStuckEncoder(), "restart", "so depois de reiniciar o Discord");
+        assert.equal(getLocalCaps().h264HwEncode, false, "nada e solto agora");
     });
 
     test("travou e a 2a rodada fica presa no isConfigSupported (o driver travado pelo encoder da 1a): confirmado, fica salvo", async () => {
@@ -215,7 +217,8 @@ describe("sonda WebCodecs (runStartupProbe)", () => {
         assert.deepEqual({ ...probeRecord()!, at: 0 }, { at: 0, env: AMD_ENV, verdict: "broken", detail: "isConfigSupported sem resposta em 0.04 s; confirmado na 2ª rodada" });
         assert.equal(getLocalCaps().h264HwEncode, false);
         workers.restore();
-        assert.equal(forgetStuckEncoder(), "now");
+        assert.equal(forgetStuckEncoder(), "restart", "a sonda travou nesta sessao");
+        assert.equal(getLocalCaps().h264HwEncode, false);
     });
 
     test("travou e a 2a rodada e inconclusiva sem nada preso: nao confirma nem libera (VP9 nesta sessao, nada salvo)", async () => {
@@ -228,7 +231,7 @@ describe("sonda WebCodecs (runStartupProbe)", () => {
         assert.ok(stuckEncoderDiagnostics().includes(`sonda WebCodecs H.264 placa: travou uma vez (${STUCK_DETAIL}); a 2ª rodada não conseguiu dizer `
             + "(sem suporte: a placa não aceita avc1.42001f): nada pela placa nesta sessão"));
         workers.restore();
-        assert.equal(forgetStuckEncoder(), "now");
+        assert.equal(forgetStuckEncoder(), "restart", "travou uma vez nesta sessao: tambem so depois de reiniciar");
     });
 
     test("travou duas vezes (o 31/10 no navegador): marca o PC antes de qualquer transmissao, e os Workers presos ficam (nunca terminados)", async () => {

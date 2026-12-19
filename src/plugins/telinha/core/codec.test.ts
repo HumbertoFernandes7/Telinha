@@ -151,6 +151,23 @@ describe("sonda de H.264 por hardware, por perfil", () => {
         const local = await measureLocalCaps(FAST);
         assert.equal(local.h264HwProfile, "4d001f");
         assert.ok(Date.now() - started < 600, "uma consulta travada custa so callMs");
+        assert.ok(!local.measureInconclusive, "a placa respondeu num perfil seguinte: a medicao e clara");
+    });
+
+    test("encoder que nao responde ou lanca sem nenhum perfil pela placa: medicao inconclusiva (whyNoGpuSendHere nao bloqueia)", async () => {
+        setCaps(CHROMIUM_CAPS);
+        setMediaCapabilities({ ...RTX_3070, hang: ["h265"] });
+        let local = await measureLocalCaps(FAST);
+        assert.equal(local.measureInconclusive, true, "o H.265 nao respondeu");
+        assert.match(describeLocalCaps(local), /; medição dos encoders incompleta \(alguma consulta não respondeu a tempo\)$/);
+        setMediaCapabilities({ ...RTX_3070, throws: ["av1"] });
+        local = await measureLocalCaps(FAST);
+        assert.equal(local.measureInconclusive, true, "o AV1 lancou");
+        // so os encoders contam: um decodificador travado nao muda nada
+        setMediaCapabilities({ encode: [], decode: [], hang: [] });
+        local = await measureLocalCaps(FAST);
+        assert.ok(!local.measureInconclusive, "todos responderam nao: clara");
+        assert.doesNotMatch(describeLocalCaps(local), /incompleta/);
     });
 
     test("teto da sonda inteira: tudo travado termina em totalMs, sem hardware", async () => {
@@ -164,6 +181,7 @@ describe("sonda de H.264 por hardware, por perfil", () => {
         assert.ok(elapsed < 500, `demorou ${elapsed} ms`);
         assert.ok(encodeCalls(calls).length <= 5, "parou antes de consultar todos os perfis (2 da lista + a do High + a do H.265 + a do AV1, em paralelo)");
         assert.equal(local.h264HighHwProfile, null);
+        assert.equal(local.measureInconclusive, true, "nada respondeu: nao da para dizer que este PC nao tem a placa");
     });
 
     test("consulta que lanca conta como nao", async () => {
@@ -484,7 +502,7 @@ describe("checagem do encoder no ar", () => {
         assert.equal(pickNegotiatedCodec(negotiated, { codec: "av1", reason: "" }), null);
     });
 
-    test("sessao: 1a queda tira so aquele espectador do H.264; a 2a desliga o H.264 automatico; fixado continua H.264", async () => {
+    test("sessao: cada queda tira so aquele espectador do H.264 (noteH264Fallback so conta); os proximos sempre tentam a placa", async () => {
         setCaps(CHROMIUM_CAPS);
         setMediaCapabilities(RTX_3070);
         const lines: string[] = [];
@@ -503,20 +521,20 @@ describe("checagem do encoder no ar", () => {
 
         // 1a queda (espectador A): so A vai para VP9; quem entra depois (B) ainda recebe H.264 pela placa
         assert.equal(softwareFallback(OPENH264, false, viewer, "auto")?.codec, "vp9", "A sai do H.264");
-        assert.deepEqual(noteH264Fallback(), { count: 1, disabledNow: false });
+        assert.equal(noteH264Fallback(), 1);
         assert.equal(getLocalCaps().h264HwEncode, true, "a sessao continua com H.264 automatico");
         assert.deepEqual(chooseCodec(viewer, "auto"), hwH264, "B: H.264 pela placa");
         assert.equal(softwareFallback(OPENH264, true, viewer, "auto"), null, "A: uma vez por espectador");
 
-        // 2a queda (espectador B): B vai para VP9 e o H.264 automatico desliga no resto da sessao
+        // 2a e 3a quedas (B, C): so eles saem do H.264; a placa nunca desliga por queda (regra do dono, 19/12)
         assert.equal(softwareFallback(OPENH264, false, viewer, "auto")?.codec, "vp9", "B sai do H.264");
-        assert.deepEqual(noteH264Fallback(), { count: 2, disabledNow: true });
-        assert.equal(getLocalCaps().h264HwEncode, false);
-        assert.equal(getLocalCaps().h264HwProfile, "42001f");
-        assert.equal(chooseCodec(viewer, "auto").codec, "vp9", "C, que entra depois: VP9");
-        assert.deepEqual(noteH264Fallback(), { count: 3, disabledNow: false }, "ja desligado: nao muda de novo");
+        assert.equal(noteH264Fallback(), 2);
+        assert.equal(noteH264Fallback(), 3);
+        assert.equal(getLocalCaps().h264HwEncode, true, "a 2a queda nao desliga mais o H.264 da placa");
+        assert.ok(!getLocalCaps().h264HwOff);
+        assert.deepEqual(chooseCodec(viewer, "auto"), hwH264, "D, que entra depois: H.264 pela placa");
 
-        // codec fixado em H.264: nao troca (nem depois de desligado o automatico)
+        // codec fixado em H.264: chooseCodec segue H.264 (quem tira o espectador e streaming.ts → fallBack, sem o VP9 na mao)
         assert.equal(chooseCodec(viewer, "h264").codec, "h264");
         assert.deepEqual(softwareFallback(OPENH264, false, viewer, "h264"), { codec: "h264", h264Profile: "42001f", reason: "fixado nas configurações" });
     });
@@ -622,8 +640,8 @@ describe("H.264 High (6400xx) so quando os dois lados tem High na placa", () => 
         assert.equal(chooseCodec(undefined, "auto", HIGH_PC).h264Profile, "42001f", "sem presenca: Baseline da placa");
     });
 
-    test("a placa travada (o registro por PC), a sonda do Baseline rodando ou a 2a queda: nem High nem Baseline, VP9", () => {
-        // setH264HwStuck / setH264HwProbing / noteH264Fallback desligam h264HwEncode; o High vai junto
+    test("a placa travada (o registro por PC) ou a sonda do Baseline rodando: nem High nem Baseline, VP9", () => {
+        // setH264HwStuck / setH264HwProbing desligam h264HwEncode; o High vai junto
         const off = { ...HIGH_PC, h264HwEncode: false };
         assert.deepEqual(chooseCodec(HIGH_VIEWER, "auto", off), { codec: "vp9", reason: "automático: este PC não codifica H.264 por hardware → VP9" });
         assert.deepEqual(chooseCodec(HIGH_VIEWER, "auto", { ...off, sendable: new Set(["h264", "vp8"]) }).codec, "vp8");

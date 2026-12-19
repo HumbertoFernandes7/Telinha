@@ -184,4 +184,56 @@ describe("whyNoGpuSendHere: este PC claramente sem encoder pela placa", () => {
     test("H.264 com perfil mas desligado por trava (h264HwOff, h264HwEncode false): null", () => {
         assert.equal(whyNoGpuSendHere(pc({ ...NONE, h264HwProfile: "42001f", h264HwOff: true })), null);
     });
+
+    test("medição inconclusiva (algum encoder não respondeu a tempo): nunca bloqueia, nem sem perfil nenhum", () => {
+        assert.equal(whyNoGpuSendHere(pc({ ...NONE, measureInconclusive: true })), null);
+        assert.equal(whyNoGpuSendHere(pc({ ...NONE, h264HwProfile: "42001f", h264HwOff: true, h264HwStuck: true, measureInconclusive: true })), null);
+    });
+});
+
+describe("whyNoGpuSendHere: o H.264 da placa desligado porque travou (nem um espectador ideal teria caminho pela placa)", () => {
+    const STUCK = "o H.264 da placa está desligado neste PC (a placa travou com ele; dá para tentar de novo pelo botão \"Tentar a placa de vídeo de novo\" nas configurações do Telinha)";
+    const stuck = (over: Partial<LocalCodecCaps> = {}) => pc({ h264HwEncode: false, h264HwOff: true, h264HwStuck: true, ...over });
+
+    test("travou, salvo neste PC: bloqueia com o motivo (o H.265 e o AV1 vao junto: dependem da reserva H.264)", () => {
+        assert.equal(whyNoGpuSendHere(stuck()), STUCK);
+        assert.equal(whyNoGpuSendHere(stuck({ h265HwFmtp: null, av1HwFmtp: null })), STUCK);
+    });
+
+    test("com um formato fixado: o motivo e o deste PC, sem o que o fixado poe antes", () => {
+        assert.equal(whyNoGpuSendHere(stuck(), "h264"), STUCK);
+        assert.equal(whyNoGpuSendHere(stuck(), "av1"), STUCK);
+        assert.equal(whyNoGpuSendHere(stuck(), "vp9"), null, "o VP9 na mao vai pelo processador");
+    });
+
+    test("travou, mas uma sonda WebCodecs segura a placa agora, ou a medicao nao terminou: nao bloqueia", () => {
+        assert.equal(whyNoGpuSendHere(stuck({ h264HwProbing: true })), null);
+        assert.equal(whyNoGpuSendHere(stuck({ sendable: new Set() })), null);
+    });
+
+    test("so a sonda rodando (sem travar): nao bloqueia (quem pede para assistir espera a sonda)", () => {
+        assert.equal(whyNoGpuSendHere(pc({ h264HwEncode: false, h264HwOff: true, h264HwProbing: true, h265HwFmtp: null, av1HwFmtp: null })), null);
+    });
+
+    test("as sondas do High, do H.265 e do AV1 que ainda nao passaram nao bloqueiam: so o H.264 travado decide", () => {
+        assert.equal(whyNoGpuSendHere(pc({ h265ProbeOk: false, av1ProbeOk: false, h264HwStuck: false })), null);
+    });
+});
+
+describe("chooseGpuCodec: o motivo da recusa diz qual trava segura o H.264 da placa", () => {
+    const off = (over: Partial<LocalCodecCaps>) => pc({ h264HwEncode: false, h264HwOff: true, h265HwFmtp: null, av1HwFmtp: null, ...over });
+
+    test("a placa travou (h264HwStuck): desligado, com o botao para tentar de novo", () => {
+        assert.equal(chooseGpuCodec(HW, "auto", off({ h264HwStuck: true })).refused,
+            "automático: o H.264 da placa está desligado neste PC (a placa travou com ele; dá para tentar de novo pelo botão \"Tentar a placa de vídeo de novo\" nas configurações do Telinha)");
+    });
+
+    test("a sonda rodando (h264HwProbing): a placa esta sendo testada agora (ganha da trava: e so por enquanto)", () => {
+        assert.equal(chooseGpuCodec(HW, "auto", off({ h264HwProbing: true })).refused, "automático: a placa de vídeo está sendo testada agora");
+        assert.equal(chooseGpuCodec(HW, "auto", off({ h264HwProbing: true, h264HwStuck: true })).refused, "automático: a placa de vídeo está sendo testada agora");
+    });
+
+    test("sem nenhuma das duas (so sem H.264 pela placa): o texto de antes", () => {
+        assert.equal(chooseGpuCodec(HW, "auto", off({})).refused, "automático: este PC não codifica H.264 por hardware");
+    });
 });

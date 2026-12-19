@@ -20,6 +20,8 @@ import { showToast, useEffect, useState } from "@webpack/common";
 /** O aviso depois do botao, conforme o que ele fez (core/stuckEncoder.ts → forgetStuckEncoder). */
 const RETRY_TOAST: Record<RetryOutcome, string> = {
     testing: "Pronto: testando a placa de vídeo agora. Se ela não travar no teste, a próxima pessoa que assistir recebe o H.264 dela.",
+    // o botao com a linha do H.265: a sonda do H.264 roda de novo antes (o botao esquece os resultados dela tambem)
+    testingH265: "Pronto: testando a placa de vídeo agora, primeiro o H.264 e depois o H.265. Só volta o que passar no teste, a partir da próxima pessoa que assistir.",
     restart: "Pronto: a placa de vídeo é testada de novo quando você reiniciar o Discord.",
     now: "Pronto: a próxima pessoa que assistir recebe o H.264 da placa de vídeo de novo.",
     h265Now: "Pronto: este Discord não oferece H.264, então o Telinha está testando o H.265 da placa de vídeo agora. Se ele passar, a próxima pessoa que assistir recebe o H.265 dela.",

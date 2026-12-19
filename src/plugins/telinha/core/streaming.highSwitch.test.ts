@@ -6,7 +6,7 @@
 
 // Troca High → Baseline da placa (send.leftHigh, core/streaming.ts → fallBack): checkStall, troca recusada pelo Chromium e
 // H.264 da placa desligado na sessao. Arquivo a parte do streaming.high.test.ts porque estes testes contam quedas do H.264
-// na sessao (noteH264Fallback, sem reset) e a 2a desliga o H.264. O rig e o mesmo dele (as duas sondas ja "ok").
+// na sessao (noteH264Fallback, sem reset; so para o log, nenhuma desliga o H.264). O rig e o mesmo dele (as duas sondas ja "ok").
 // Rodar:  pnpm test:file src/plugins/telinha/core/streaming.highSwitch.test.ts
 
 import "@test/fakes/dom";
