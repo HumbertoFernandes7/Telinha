@@ -240,6 +240,8 @@ describe("sessao: dentro da sala", () => {
 
     describe("identidade duplicada (ninguem com prova)", () => {
         test("duas conexoes dizem ser a mesma pessoa: as duas marcadas e o pedido pendente recusado; uma cai: acaba no tick", async () => {
+            // o rig nao tem placa de video: so transmite com o VP9 escolhido na mao (regra do dono, 19/12)
+            pluginSettings.set("codec", "vp9");
             await startStreaming(SCREEN);
             await room.connectPeer("dupA000001", { hello: hello(DUP_ID, "dup") });
             // nao verificado + "Exigir identidade verificada": espera Permitir
@@ -283,6 +285,7 @@ describe("sessao: dentro da sala", () => {
 
     test("gancho da RTCPeerConnection: a conexao de um espectador recebe o plano de envio dele", async () => {
         pluginSettings.set("requireVerifiedIdentity", false);
+        pluginSettings.set("codec", "vp9");
         await startStreaming(SCREEN);
         room.receive("watch", { op: "start" }, AMIGO);
         await eventually(() => rt.local?.viewers.has(AMIGO));

@@ -145,6 +145,8 @@ describe("sessao: sala do canal de voz", () => {
             joinVoice(VOICE_CHANNEL_ID, { users: [FRIEND_ID] });
             const room = await nextRoom(trystero.lastRoom);
             await eventually(() => (rt.room as unknown) === room);
+            // o rig nao tem placa de video: so transmite com o VP9 escolhido na mao (regra do dono, 19/12)
+            pluginSettings.set("codec", "vp9");
             await startStreaming(SCREEN);
             assert.ok(rt.local);
 
@@ -247,6 +249,7 @@ describe("sessao: sala do canal de voz", () => {
             joinVoice(VOICE_CHANNEL_ID, { users: [FRIEND_ID] });
             clock.tick(1);
             const room1 = await eventually(() => rt.room);
+            pluginSettings.set("codec", "vp9");
             await startStreaming(SCREEN);
             const mark = logMark();
 
