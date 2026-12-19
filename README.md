@@ -22,7 +22,8 @@ O Telinha é um plugin para o [Vencord](https://github.com/Vendicated/Vencord) (
 - **Som da janela:** ao transmitir uma janela, o som daquele aplicativo vai junto (só dele, não do resto do PC).
 - **Som da tela inteira:** ao transmitir a tela inteira, vai todo o som do PC, **menos o do Discord** (seus amigos não ouvem a própria voz de volta). Exige Windows 10 versão 2004 ou superior.
 - **Som em estéreo:** em toda transmissão o som vai em estéreo, até 192 kbps.
-- **Codec automático:** H.264 pela placa de vídeo quando os dois lados têm (no perfil High, mais nítido, quando as duas placas fazem); senão, VP9. Em **"Formato de vídeo (codec)"** dá para fixar H.265 ou AV1, que só funcionam com a placa de vídeo dos dois lados (o AV1 precisa de uma placa recente em quem transmite e de reiniciar o Discord).
+- **Sempre pela placa de vídeo:** quem transmite codifica sempre pela placa. O automático usa H.264 da placa (no perfil High, mais nítido, quando as duas placas fazem); num Discord sem H.264, usa H.265 da placa quando os dois lados têm. O Telinha nunca passa sozinho para o processador. Em **"Formato de vídeo (codec)"** dá para fixar H.265 ou AV1, que só funcionam com a placa de vídeo dos dois lados (o AV1 precisa de uma placa recente em quem transmite e de reiniciar o Discord). A única forma de transmitir pelo processador é escolher **VP9** na mão: pesa no jogo e a qualidade cai.
+- **Sem formato pela placa, o amigo fica de fora:** quem não pode receber pela placa (no começo ou no meio da live) fica de fora, e os dois lados recebem um aviso. Num PC sem placa que codifique, a live nem começa, a não ser com VP9 escolhido na mão.
 
 ## Como funciona
 
@@ -74,7 +75,7 @@ Ainda falta:
 - Windows 10 (versão 2004 ou superior) ou Windows 11. No Linux, veja [Linux (experimental)](#linux-experimental).
 - Discord desktop com o **Vencord oficial já instalado** ([vencord.dev/download](https://vencord.dev/download/)).
 - **Todo mundo que transmite ou assiste precisa ter o Telinha.**
-- Funciona com a aceleração de hardware do Discord **ligada ou desligada** (desligada usa mais CPU).
+- **Aceleração de hardware do Discord ligada**, para transmitir e para assistir. Se estiver desligada, o Telinha avisa e mostra um botão para ligar (o Discord reinicia).
 
 ## Como instalar
 
@@ -119,7 +120,7 @@ No Linux:
 
 - **No Wayland, a tela ou a janela é escolhida na janela do próprio sistema** (o portal do GNOME/KDE), que abre ao clicar em "Transmitir com Telinha". Ela aparece no seletor do Telinha, na aba Janelas, como "Escolhida na janela do sistema". O Telinha liga sozinho a captura pelo PipeWire do Chromium (`WebRTCPipeWireCapturer`), que o Discord deixa desligada.
 - **O som da transmissão é todo o som do PC, menos o do Discord** (seus amigos não ouvem a própria voz), mesmo escolhendo uma única janela: o seletor do sistema não diz de qual programa ela é. Ele vem do PipeWire, pelas ferramentas `pw-record`, `pw-dump` e `pw-link` (no Flatpak já vêm com o Discord; nos pacotes, instale as do PipeWire da sua distribuição, no Debian/Ubuntu o `pipewire-bin`), sem o `telinha-audio.exe`. Enquanto transmite com som, aparece um "Telinha" gravando nas configurações de som do sistema. Sem PipeWire (só PulseAudio), a transmissão vai sem som.
-- Sem a placa de vídeo codificando H.264, a transmissão sai em VP9 pelo processador. Assistir funciona normalmente, com a placa de vídeo decodificando.
+- O Discord no Linux normalmente não codifica H.264 pela placa de vídeo. Sem isso, o Telinha não transmite sozinho pelo processador: a live em geral só funciona escolhendo **VP9** em "Formato de vídeo (codec)" (pesa no jogo e a qualidade cai). Assistir funciona normalmente, com a placa de vídeo decodificando.
 - As opções da placa de vídeo (captura, prioridade, peso da live) são do Windows e ficam sem efeito.
 - Quando o Flatpak do Discord atualiza, o Discord volta sem Vencord e sem Telinha: reinstale o Vencord e rode `sudo ./TelinhaInstaller --install` de novo.
 
@@ -182,7 +183,7 @@ Quem transmite clica em **"Ao vivo · N assistindo"**, na barra do Telinha, e v�
 ## Limitações
 
 - **Cada espectador recebe uma cópia separada** do vídeo, enviada pelo PC de quem transmite. O upload cresce com o número de espectadores: em 1080p60 ou 2K cada um pode usar até 20 Mbps (se a internet não aguentar, a qualidade automática baixa sozinha). Recomendamos **2 a 4 espectadores**. Em 1080p60, 1 ou 2 é o ideal.
-- Sem aceleração de hardware no Discord, o Telinha usa mais CPU.
+- Sem aceleração de hardware no Discord, o Telinha não transmite nem exibe a live: ligue a aceleração (o Telinha avisa e tem um botão para isso).
 - Jogos em **tela cheia exclusiva** podem aparecer pretos. Use borderless.
 - Como só usamos STUN (sem servidor de retransmissão), em redes muito restritivas a conexão direta pode não se estabelecer.
 - O Telinha **não injeta DLLs em jogos** (de propósito, por segurança com sistemas anti-cheat).
@@ -194,10 +195,10 @@ Quem transmite clica em **"Ao vivo · N assistindo"**, na barra do Telinha, e v�
 Porque o vídeo não passa pelo Discord nem por nenhum servidor: ele vai direto entre os PCs, e é o plugin que faz a captura, a conexão e a exibição de cada lado. Sem o Telinha em quem assiste, não há como receber a transmissão.
 
 **Funciona sem aceleração de hardware?**
-Sim. Funciona com a aceleração de hardware do Discord ligada ou desligada. Desligada, usa mais CPU. O codec é escolhido automaticamente: H.264 pela placa de vídeo quando os dois lados têm (High quando as duas placas fazem), senão VP9. H.265 e AV1 só vão se você fixar em **"Formato de vídeo (codec)"**.
+Não. A aceleração de hardware do Discord é obrigatória, para transmitir e para assistir. Desligada, o Telinha mostra um aviso com um botão para ligar (o Discord reinicia). O codec é escolhido automaticamente, sempre pela placa de vídeo: H.264 quando os dois lados têm (High quando as duas placas fazem); num Discord sem H.264, H.265 quando os dois lados têm. AV1 só vai se você fixar em **"Formato de vídeo (codec)"**, e o processador só entra se você escolher **VP9** na mão.
 
-**Por que o Telinha passou a usar VP9 no meu PC?**
-Se a placa de vídeo travar codificando H.264, o Telinha avisa e, daí em diante, o automático usa VP9 neste PC (se travar no meio de uma transmissão, é preciso reiniciar o Discord para transmitir de novo). A página do plugin mostra "A placa de vídeo travou com H.264 neste PC…" e um botão para testar a placa de novo, por exemplo depois de atualizar o driver. Se o PC tiver duas placas de vídeo (uma dentro do processador e uma placa separada), a de dentro do processador pode estar pegando a gravação e travando: a página mostra uma dica de como desabilitar ela no Gerenciador de Dispositivos (nunca em notebook, onde ela cuida da tela).
+**O Telinha avisou que a placa de vídeo travou. E agora?**
+Se a placa de vídeo travar codificando H.264, o Telinha avisa. Ele não passa sozinho para o processador: para transmitir mesmo assim, escolha **VP9** em "Formato de vídeo (codec)" (pesa no jogo e a qualidade cai). Se travar no meio de uma transmissão, é preciso reiniciar o Discord para transmitir de novo. A página do plugin mostra "A placa de vídeo travou com H.264 neste PC…" e um botão para testar a placa de novo, por exemplo depois de atualizar o driver. Se o PC tiver duas placas de vídeo (uma dentro do processador e uma placa separada), a de dentro do processador pode estar pegando a gravação e travando: a página mostra uma dica de como desabilitar ela no Gerenciador de Dispositivos (nunca em notebook, onde ela cuida da tela).
 
 **Dá ban?**
 Mods de cliente **violam os Termos de Serviço do Discord**, então o uso é **por sua conta e risco**. Não temos conhecimento de bans por plugins que não fazem nada abusivo, mas não há garantia nenhuma.
@@ -218,7 +219,7 @@ Pode, de preferência em modo borderless (tela cheia exclusiva pode aparecer pre
 Não: ele não altera os arquivos do Vencord. Só troca o pequeno `app.asar` do Discord (o que o Vencord colocou lá) por um que também carrega o Telinha, e guarda uma cópia do original em `%APPDATA%\Telinha\backup`. Rodar o `TelinhaInstaller.exe` de novo e clicar em **Desinstalar** devolve o do Vencord exatamente como estava. Se o Discord não abrir, tente **Desinstalar**; se nem isso resolver, reinstale o Vencord oficial em [vencord.dev/download](https://vencord.dev/download/).
 
 **A imagem engasga ou fica borrada de vez em quando. O que dá para fazer?**
-Com a placa de vídeo codificando (H.264), um soluço curto da internet não muda mais a resolução nem o fps: a imagem pode ficar mais borrada por um momento e volta sozinha. Codificando pelo processador, ela pode encolher um pouco por um instante, sem virar câmera lenta. A qualidade só desce quando o problema dura, e só volta a subir depois de um tempo estável. Quem assiste tem a opção **"Colchão contra engasgos"** (padrão 0,2 s): a imagem chega um pouco atrasada, mas não engasga em soluços da internet. Se aparecer o aviso de que a sua conexão passa pelo **Teredo** (um túnel lento do Windows), desligue-o: menu Iniciar → digite `cmd` → botão direito → **Executar como administrador** → cole `netsh interface teredo set state disabled` e aperte Enter. Quem usa **Radmin VPN**, **Hamachi** ou **Tailscale** não precisa desligar: o Telinha evita o caminho por dentro dessas VPNs (que pode ser bem mais lento) sempre que existe outro, e só usa a VPN se a conexão normal não abrir.
+Com a placa de vídeo codificando (H.264), um soluço curto da internet não muda mais a resolução nem o fps: a imagem pode ficar mais borrada por um momento e volta sozinha. Com VP9 (pelo processador), ela pode encolher um pouco por um instante, sem virar câmera lenta. A qualidade só desce quando o problema dura, e só volta a subir depois de um tempo estável. Quem assiste tem a opção **"Colchão contra engasgos"** (padrão 0,2 s): a imagem chega um pouco atrasada, mas não engasga em soluços da internet. Se aparecer o aviso de que a sua conexão passa pelo **Teredo** (um túnel lento do Windows), desligue-o: menu Iniciar → digite `cmd` → botão direito → **Executar como administrador** → cole `netsh interface teredo set state disabled` e aperte Enter. Quem usa **Radmin VPN**, **Hamachi** ou **Tailscale** não precisa desligar: o Telinha evita o caminho por dentro dessas VPNs (que pode ser bem mais lento) sempre que existe outro, e só usa a VPN se a conexão normal não abrir.
 
 **Deu problema. E agora?**
 Nas configurações do plugin, clique em **"Copiar diagnóstico"** e mande o texto para quem compartilhou o Telinha com você ou para o autor (Humberto, [@HumbertoFernandes7](https://github.com/HumbertoFernandes7)). Os logs não contêm IPs. As Issues do GitHub não são usadas neste repositório.
