@@ -301,7 +301,7 @@ test("AV1 por software abaixo de 270p parado (checkStall): o libaom e de proposi
     const lines = since();
     assert.ok(lines.some(l => l.includes("240p, abaixo de 270p o AV1 por software é de propósito") && l.includes("nada fica marcado")), lines.join("\n"));
     assert.ok(!lines.some(l => l.includes("a placa de vídeo travou") || l.includes("fora da placa de vídeo")), lines.join("\n"));
-    assert.ok(lines.some(l => l.endsWith(`trocando para H264 só para ${v.label}`)), lines.join("\n"));
+    assert.ok(lines.some(l => l.endsWith(`trocando para H264 só para ${v.label}.`)), lines.join("\n"));
     await turns();
     assert.equal(plan(v.peerId).codec, "h264", "o libaom parado deixaria o espectador no preto: vai a reserva H.264");
     assert.equal(av1ProbeRecord()?.verdict, "ok", "o AV1 nao leva a culpa");

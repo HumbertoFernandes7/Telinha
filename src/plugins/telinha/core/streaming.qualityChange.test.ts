@@ -84,6 +84,22 @@ async function watcher(name: string, bytes: number, named = true): Promise<TestV
 
 const SENDING = 5_000_000;
 
+/** O espectador pede VP9 (viewing.ts → askForVp9). */
+async function askVp9(v: TestViewer) {
+    rig.room.receive("codec", { codec: "vp9" }, v.peerId);
+    await turns();
+}
+
+/** O VP9 escolhido na mao so durante `fn` (o pedido de VP9 so e atendido com ele; no automatico, quem pede sai da live). */
+async function vp9ByHandFor(fn: () => Promise<void>) {
+    pluginSettings.set("codec", "vp9");
+    try {
+        await fn();
+    } finally {
+        pluginSettings.set("codec", "auto");
+    }
+}
+
 before(async () => {
     rig = createRig({
         beforeSession: rtc => {
@@ -108,13 +124,14 @@ describe("trocar a qualidade no ar", () => {
     test("com o VP9 escolhido na mao: quem ja foi para o VP9 continua no VP9 na captura nova (carryCodecs); quem esta no H.264 recomeca pela regra do VP9 na mao", async () => {
         const a = await watcher("pediuvp9", SENDING);
         await seconds(rig, 2);
-        rig.room.receive("codec", { codec: "vp9" }, a.peerId);
-        await turns();
-        assert.equal(sendPlanFor(a.peerId)?.codec, "vp9");
-        assert.equal(qualityChangeBlocked(), null, "o envio ja manda video");
-
-        pluginSettings.set("codec", "vp8"); // o VP8 guardado de versoes antigas vale como o VP9 na mao
+        pluginSettings.set("codec", "vp9");
         try {
+            // ele pede VP9 com o VP9 na mao: vai para o VP9 (no automatico, sairia da live)
+            await askVp9(a);
+            assert.equal(sendPlanFor(a.peerId)?.codec, "vp9");
+            assert.equal(qualityChangeBlocked(), null, "o envio ja manda video");
+
+            pluginSettings.set("codec", "vp8"); // o VP8 guardado de versoes antigas vale como o VP9 na mao
             const before = rt.local;
             const since = logMark();
             await changeStreamQuality("720p30");
@@ -139,8 +156,7 @@ describe("trocar a qualidade no ar", () => {
         const a = await watcher("pediuvp9b", SENDING);
         const b = await watcher("h264", SENDING);
         await seconds(rig, 2);
-        rig.room.receive("codec", { codec: "vp9" }, a.peerId);
-        await turns();
+        await vp9ByHandFor(() => askVp9(a));
         assert.equal(sendPlanFor(a.peerId)?.codec, "vp9");
         assert.equal(qualityChangeBlocked(), null, "os dois envios ja mandam video");
 
@@ -170,8 +186,7 @@ describe("trocar a qualidade no ar", () => {
     test("sem o VP9 na mao e sem a placa de video na hora da captura nova: quem tinha ido para o VP9 e recusado (nogpu) em vez de levar o VP9", async () => {
         const a = await watcher("semplaca", SENDING);
         await seconds(rig, 2);
-        rig.room.receive("codec", { codec: "vp9" }, a.peerId);
-        await turns();
+        await vp9ByHandFor(() => askVp9(a));
         assert.equal(sendPlanFor(a.peerId)?.codec, "vp9");
         assert.equal(qualityChangeBlocked(), null);
 

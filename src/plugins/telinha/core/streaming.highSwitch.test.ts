@@ -16,7 +16,7 @@ import { after, before, test } from "node:test";
 
 import { pluginSettings } from "@test/fakes/vencord";
 import { DEFAULT_VIDEO_CODECS, rtpCapabilities, videoSenderStats } from "@test/fakes/webrtc";
-import { connectViewer, createRig, destroyRig, enterCall, logMark, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
+import { connectViewer, createRig, destroyRig, enterCall, logMark, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
 
 import { getLocalCaps, setH264HighProbeOk, setH264HwStuck } from "./codec";
 import { H264_STALL_MS, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
@@ -101,7 +101,7 @@ test("High no OpenH264 que nao sai (checkStall): troca uma vez para o Baseline e
     }
 });
 
-test("troca High → Baseline recusada pelo Chromium: assenta na hora e o OpenH264 segue para VP9", async () => {
+test("troca High → Baseline recusada pelo Chromium: assenta na hora e o OpenH264 segue a queda de sempre (sem o VP9 na mao, ele sai da live)", async () => {
     setH264HwStuck(false);
     setH264HighProbeOk(true);
     const v = await watcher("recusada", { v: 1, h264High: true });
@@ -113,14 +113,18 @@ test("troca High → Baseline recusada pelo Chromium: assenta na hora e o OpenH2
         const lines = since();
         assert.ok(lines.includes(TO_BASELINE(v.label)), lines.join("\n"));
         assert.ok(lines.some(l => l.startsWith("Não deu para trocar")), lines.join("\n"));
-        assert.equal(sendPlanFor(v.peerId)?.codec, "vp9", lines.join("\n"));
-        assert.ok(lines.some(l => l.includes("trocando para VP9 só para")), lines.join("\n"));
+        assert.ok(!lines.some(l => l.includes("trocando para VP9")), lines.join("\n"));
+        assert.ok(lines.includes(`O H.264 para ${v.label} está sendo codificado por software (OpenH264, 1920x1080), não pela placa de vídeo, e a imagem pode travar. `
+            + "Os próximos espectadores ainda tentam a placa de vídeo."), lines.join("\n"));
+        assert.ok(lines.some(l => l.startsWith(`${v.label} saiu da live: o H.264 para ele saiu da placa de vídeo e foi para o processador.`)), lines.join("\n"));
+        assert.equal(sendPlanFor(v.peerId)?.codec, null, "nenhum envio para ele");
+        assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
     } finally {
         v.sender.setParametersImpl = null;
     }
 });
 
-test("H.264 da placa desligado na sessao: o High que cai vai para VP9, sem Baseline da placa", async () => {
+test("H.264 da placa desligado na sessao: o High que cai nao tem Baseline da placa e, sem o VP9 na mao, sai da live", async () => {
     setH264HwStuck(false);
     setH264HighProbeOk(true);
     const v = await watcher("desligado", { v: 1, h264High: true });
@@ -132,7 +136,11 @@ test("H.264 da placa desligado na sessao: o High que cai vai para VP9, sem Basel
         await seconds(rig, 2);
         const lines = since();
         assert.ok(!lines.includes(TO_BASELINE(v.label)), lines.join("\n"));
-        assert.equal(sendPlanFor(v.peerId)?.codec, "vp9", lines.join("\n"));
+        // o H.264 da placa ja estava desligado (marca de travado): nada a dizer dos proximos
+        assert.ok(lines.includes(`O H.264 para ${v.label} está sendo codificado por software (OpenH264, 1920x1080), não pela placa de vídeo, e a imagem pode travar.`),
+            lines.join("\n"));
+        assert.equal(sendPlanFor(v.peerId)?.codec, null, lines.join("\n"));
+        assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
     } finally {
         setH264HwStuck(false);
     }

@@ -20,7 +20,7 @@ import { after, before, beforeEach, test } from "node:test";
 
 import { pluginSettings } from "@test/fakes/vencord";
 import { DEFAULT_VIDEO_CODECS, type FakeMediaStreamTrack, negotiatedCodecs, rtpCapabilities, videoSenderStats } from "@test/fakes/webrtc";
-import { connectViewer, createRig, destroyRig, enterCall, logMark, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
+import { connectViewer, createRig, destroyRig, enterCall, logMark, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
 
 import { getLocalCaps, setH264HighProbeOk, setH264HwStuck, setH265ProbeOk } from "./codec";
 import { rt } from "./context";
@@ -203,7 +203,7 @@ test("2a falha do H.265 na mesma sessao (o WebRTC trocou sozinho de novo): desli
     assert.equal(plan(next.peerId).h264Profile, "640032");
 });
 
-test("o H.265 cai ate 5 s depois de um setParameters nosso que mudou o tamanho: o log diz que falhou ao trocar de resolucao; so este espectador sai", async () => {
+test("o H.265 cai ate 5 s depois de um setParameters nosso que mudou o tamanho: o log diz que falhou ao trocar de resolucao; o WebRTC foi para o VP9 (processador) e ele sai da live", async () => {
     const v = await watcher("resol", BOTH);
     let swapped = false;
     v.sender.stats = () => (!swapped ? h265Stats() : videoSenderStats({ mimeType: "video/VP9", encoderImplementation: "libvpx", powerEfficientEncoder: false, framesEncoded: 900, bytesSent: 1_500_000 }));
@@ -222,6 +222,13 @@ test("o H.265 cai ate 5 s depois de um setParameters nosso que mudou o tamanho: 
             && l.endsWith("); só este espectador sai do H.265; desliga de vez só se falhar de novo.")), lines.join("\n"));
         assert.equal(h265ProbeRecord()?.verdict, "ok");
         assert.equal(getLocalCaps().h265ProbeOk, true);
+        // o VP9 no ar e o processador, que so vale com o VP9 escolhido na mao: ele sai da live (o libvpx no ar e seguro de tirar)
+        assert.equal(plan(v.peerId).codec, null, "nenhum envio para ele");
+        assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
+        assert.ok(lines.includes(`${v.label} saiu da live: o H.265 para ele saiu da placa de vídeo e o WebRTC passou o envio para VP9, pelo processador. `
+            + "Não há outro formato pela placa de vídeo para ele, e o Telinha só codifica pelo processador com o VP9 escolhido na mão em \"Formato de vídeo\""), lines.join("\n"));
+        assert.equal(rt.lastError, "resol saiu da live: o H.265 para ele saiu da placa de vídeo e o WebRTC passou o envio para VP9, pelo processador. "
+            + "Para ele assistir pelo processador, escolha VP9 em \"Formato de vídeo\".");
     } finally {
         track.setSettings({ width: 1920, height: 1080 });
         await seconds(rig, 1);
@@ -322,7 +329,7 @@ test("quem assiste nao decodificou o H.265 e pediu VP9: vai a reserva H.264 so p
     assert.equal(getLocalCaps().h265ProbeOk, true, "o H.265 deste PC continua");
 });
 
-test("H.265 fixado, espectador sem H.264 na placa (reserva Baseline da placa): o outro lado negociou H.264 (vira H.264) ou VP8 (vira VP8); nada marcado", async () => {
+test("H.265 fixado, espectador sem H.264 na placa (reserva Baseline da placa): o outro lado negociou H.264 (vira H.264) ou VP8 (o processador: ele sai da live); nada marcado", async () => {
     pluginSettings.set("codec", "h265");
     try {
         seq++;
@@ -340,10 +347,25 @@ test("H.265 fixado, espectador sem H.264 na placa (reserva Baseline da placa): o
         assert.deepEqual(plan(a.peerId), { codec: "h265", h264Profile: "42001f", bitrate: undefined, label: undefined });
         a.sender.stats = videoSenderStats({ mimeType: "video/H264", codecFmtp: fmtp("42001f"), encoderImplementation: NVENC, powerEfficientEncoder: true, framesEncoded: 600, bytesSent: 900_000 });
         b.sender.stats = videoSenderStats({ mimeType: "video/VP8", encoderImplementation: "libvpx", powerEfficientEncoder: false, framesEncoded: 600, bytesSent: 900_000 });
+        const since = logMark();
         await seconds(rig, 2);
         assert.deepEqual([plan(a.peerId).codec, plan(a.peerId).h264Profile], ["h264", "42001f"]);
-        assert.equal(plan(b.peerId).codec, "vp8");
+        assert.equal(plan(b.peerId).codec, null, "o VP8 e o processador: ele saiu da live");
+        assert.deepEqual(repliesTo(rig.room, b.peerId).at(-1), { op: "denied", reason: "nogpu" });
+        const lines = since();
+        assert.ok(lines.some(l => l.startsWith("semresvp8 (psemre) saiu da live: ele não negociou H.265 e o envio para ele ficou em VP8, pelo processador.")), lines.join("\n"));
+        assert.ok(!lines.some(l => l.startsWith("semresvp8 (psemre) não negociou H.265")), "sem a linha de quem segue no codec do ar");
         assert.equal(getLocalCaps().h265ProbeOk, true);
+
+        // com o VP9 escolhido na mao, o VP8 no ar vale (o processador escolhido): ele continua, tratado como o VP8
+        const c = await make("vp8namao");
+        pluginSettings.set("codec", "vp9");
+        c.sender.stats = videoSenderStats({ mimeType: "video/VP8", encoderImplementation: "libvpx", powerEfficientEncoder: false, framesEncoded: 600, bytesSent: 900_000 });
+        const sinceC = logMark();
+        await seconds(rig, 2);
+        assert.equal(plan(c.peerId).codec, "vp8");
+        assert.ok(sinceC().includes("vp8namao (pvp8na) não negociou H.265: o vídeo para ele vai em VP8; nada fica marcado neste PC"), sinceC().join("\n"));
+        assert.ok(!repliesTo(rig.room, c.peerId).some(r => r.op === "denied"));
     } finally {
         pluginSettings.set("codec", "h265");
     }
