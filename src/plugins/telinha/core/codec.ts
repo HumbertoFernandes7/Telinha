@@ -507,6 +507,30 @@ export function chooseCodec(viewerCaps: ViewerCodecCaps | undefined, setting: Co
     return auto;
 }
 
+/** O que a decisao so pela placa devolve: o codec (pela placa, ou VP9 fixado na mao) ou a recusa com o motivo. */
+export type GpuCodecChoice = { decision: CodecDecision; refused?: undefined } | { decision?: undefined; refused: string };
+
+/** O motivo sem o final que o chooseCodec poe quando cai para o VP9/VP8 por software. */
+function withoutSoftwareTail(reason: string): string {
+    return reason.replace(/ → VP9$/, "").replace(/; VP9 indisponível → VP8$/, "");
+}
+
+/**
+ * Regra do dono (19/12): quem transmite nunca codifica pelo processador por decisao automatica; a unica excecao e o
+ * VP9 escolhido na mao em "Formato de vídeo" (o "vp8" velho vale como VP9). Todo o resto so vai pela placa (H.264,
+ * H.265, AV1) ou e recusado, com o motivo. Nao muda o chooseCodec: so filtra o que ele devolve. H.264 fixado num PC
+ * que nao codifica H.264 pela placa vale como automatico (nunca o OpenH264), com o motivo na frente.
+ */
+export function chooseGpuCodec(viewerCaps: ViewerCodecCaps | undefined, setting: CodecSetting, local: LocalCodecCaps = localCaps): GpuCodecChoice {
+    if (setting === "vp9" || setting === "vp8") return { decision: chooseCodec(viewerCaps, "vp9", local) };
+    const noH264Here = setting === "h264" && (!local.h264HwEncode || h264Unavailable(local));
+    const prefix = noH264Here ? "H.264 fixado nas configurações, mas este PC não codifica H.264 pela placa → " : "";
+    const d = chooseCodec(viewerCaps, noH264Here ? "auto" : setting, local);
+    // o H.264 que sobra aqui e sempre o da placa: o automatico so o escolhe com h264HwEncode, e o fixado sem placa vira automatico acima
+    if (d.codec === "vp9" || d.codec === "vp8") return { refused: prefix + withoutSoftwareTail(d.reason) };
+    return { decision: prefix ? { ...d, reason: prefix + d.reason } : d };
+}
+
 /** O automatico sem os codecs so da placa: H.264 High → Baseline → VP9, como na v0.3.3. */
 function chooseBaseAuto(viewerCaps: ViewerCodecCaps | undefined, local: LocalCodecCaps): CodecDecision {
     const canSend = (c: VideoCodecName) => local.sendable.size === 0 || local.sendable.has(c);
