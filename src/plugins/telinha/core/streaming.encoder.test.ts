@@ -431,7 +431,7 @@ describe("checagem do encoder H.264 no ar (tick)", () => {
             assert.equal(sendPlanFor(v.peerId)?.codec, "h264");
             assert.ok(lines.includes(`Enviando para ${v.label}: codec H264 (fixado nas configurações)`));
             // fixado em H.264, este PC codifica na placa (sem placa o espectador seria recusado): o aviso e o do H.264 da placa
-            assert.ok(lines.includes(`${v.label} decodifica H.264 por software: vai o H.264 da placa; se não abrir em 10 s, ele pede VP9`));
+            assert.ok(lines.includes(`${v.label} decodifica H.264 por software: vai o H.264 da placa; se não abrir em 10 s, ele pede VP9; sem VP9 escolhido na mão em "Formato de vídeo", ele sai da live`));
             const since = logMark();
             await seconds(rig, 1);
             assert.equal(v.sender.encoding.codec, undefined, "sem troca");

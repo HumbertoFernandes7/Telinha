@@ -324,7 +324,7 @@ test("um envio em AV1 que trava (nada sai, o encoder da placa): contido; marca o
     const lines = since();
     assert.ok(lines.some(l => l.includes(`O encoder AV1 para ${v.label} não codificou nenhum quadro`)
         && l.includes(`: a placa de vídeo travou com AV1. O envio para ${v.label} fica como está até o Discord reiniciar `)
-        && l.endsWith("O AV1 fica desligado neste PC até o driver, o Chromium ou a placa mudarem (o H.264 não leva a culpa); nesta sessão, o automático vai em VP9.")), lines.join("\n"));
+        && l.endsWith("O AV1 fica desligado neste PC até o driver, o Chromium ou a placa mudarem (o H.264 não leva a culpa); nesta sessão, os próximos espectadores ficam de fora (a não ser com VP9 escolhido na mão em \"Formato de vídeo\").")), lines.join("\n"));
     assert.equal(rt.lastError, STUCK_NOTICE_AV1);
     assert.equal(plan(v.peerId).codec, "av1", "contido: nada troca o codec");
     await turns();

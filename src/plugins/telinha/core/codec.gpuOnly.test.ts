@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { chooseGpuCodec, type LocalCodecCaps } from "./codec";
+import { chooseGpuCodec, type LocalCodecCaps, whyNoGpuSendHere } from "./codec";
 
 const H265_SEND = "level-id=123;profile-id=1;tier-flag=0;tx-mode=SRST";
 const AV1_SEND = "level-idx=5;profile=0;tier=0";
@@ -155,5 +155,33 @@ describe("chooseGpuCodec: formatos fixados", () => {
         const r = chooseGpuCodec(SW_DECODE, "av1", noGpuH264({ av1ProbeOk: false, sendable: new Set(["vp8", "h264", "av1"]) }));
         assert.equal(r.decision, undefined);
         assert.doesNotMatch(r.refused ?? "", /VP8|VP9/);
+    });
+});
+
+describe("whyNoGpuSendHere: este PC claramente sem encoder pela placa", () => {
+    const NONE = { h264HwEncode: false, h264HwProfile: null, h265HwFmtp: null, av1HwFmtp: null };
+    const TEXT = "este PC não tem codificador de vídeo pela placa de vídeo (H.264, H.265 ou AV1) que o Discord ofereça";
+
+    test("medição não terminou (sendable vazio): null", () => {
+        assert.equal(whyNoGpuSendHere(pc({ ...NONE, sendable: new Set() })), null);
+    });
+
+    for (const [name, over] of [
+        ["só H.264", { h264HwEncode: true, h264HwProfile: "42001f" }],
+        ["só H.264 High", { h264HighHwProfile: "640032" }],
+        ["só H.265", { h265HwFmtp: H265_SEND }],
+        ["só AV1", { av1HwFmtp: AV1_SEND }]
+    ] as const) {
+        test(`${name}: null`, () => {
+            assert.equal(whyNoGpuSendHere(pc({ ...NONE, ...over })), null);
+        });
+    }
+
+    test("nada: o texto", () => {
+        assert.equal(whyNoGpuSendHere(pc(NONE)), TEXT);
+    });
+
+    test("H.264 com perfil mas desligado por trava (h264HwOff, h264HwEncode false): null", () => {
+        assert.equal(whyNoGpuSendHere(pc({ ...NONE, h264HwProfile: "42001f", h264HwOff: true })), null);
     });
 });

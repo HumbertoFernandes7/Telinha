@@ -9,9 +9,11 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import { FormSwitch } from "@components/FormSwitch";
 import { Paragraph } from "@components/Paragraph";
 import { getScreenAudioStatus, isPipeWireSource, listSources, recaptureLock, screenAudioSupported, startStreaming } from "@plugins/telinha/actions";
+import { getLocalCaps, NO_GPU_SEND_TEXT, whyNoGpuSendHere } from "@plugins/telinha/core/codec";
 import { discordHwAccelSetting } from "@plugins/telinha/core/hwAccel";
 import { HINT_2K, qualityOf, splitQuality } from "@plugins/telinha/core/quality/choice";
 import { onScreenAudioHelperProblem, refreshScreenAudioChromium, type ScreenAudioChromium, screenAudioFlagState } from "@plugins/telinha/core/screenAudioChromium";
+import { settings } from "@plugins/telinha/settings";
 import { getState, useTelinhaState } from "@plugins/telinha/store";
 import type { AccessMode, CaptureSource, FrameRate, Quality, Resolution } from "@plugins/telinha/types";
 import { RenderModalProps } from "@vencord/discord-types";
@@ -175,6 +177,9 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
     };
 
     const hwAccelOff = discordHwAccelSetting() === false;
+    // sem nenhum encoder pela placa e sem o VP9 escolhido na mao (core/streaming.ts → startStreaming), a live nem comeca
+    const { codec } = settings.store;
+    const noGpu = codec === "vp9" || codec === "vp8" ? null : whyNoGpuSendHere(getLocalCaps());
     let body;
     if (hwAccelOff) {
         body = (
@@ -183,6 +188,8 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
                 <EnableHwAccelButton />
             </div>
         );
+    } else if (noGpu) {
+        body = <Paragraph className={cl("empty")}>{NO_GPU_SEND_TEXT(noGpu)}</Paragraph>;
     } else if (!sources && loadError) {
         body = <Paragraph className={cl("empty")}>Não foi possível listar telas e janelas: {loadError}</Paragraph>;
     } else if (!sources) {

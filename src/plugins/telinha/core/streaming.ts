@@ -33,7 +33,7 @@ import { captureEndedText, noteCaptureStarted, noteCaptureStopped, textureCaptur
 import { copyOnArrival, startCaptureCopy } from "./captureCopy";
 import {
     AV1_HW_MIN_HEIGHT, chooseCodec, chooseGpuCodec, type CodecDecision, type EncoderReport, getLocalCaps, type GpuCodecChoice, h264ReserveOf, HW_ONLY_LABEL, isForeignEncoder, isOffHardwareHwOnly, isSoftwareH264,
-    isTransientSoftwareH264, noteH264Fallback, pickNegotiatedCodec, softwareFallback, whyNoHwOnlyHere
+    isTransientSoftwareH264, NO_GPU_SEND_TEXT, noteH264Fallback, pickNegotiatedCodec, softwareFallback, whyNoGpuSendHere, whyNoHwOnlyHere
 } from "./codec";
 import { blockOf, captureTrackOf, getPc, type LocalCapture, peerLabel, publish, rt, setLastError } from "./context";
 import { DUAL_GPU_BAR_SUFFIX } from "./gpuAdapters";
@@ -374,6 +374,13 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
     if (discordHwAccelSetting() === false) {
         setLastError(HWACCEL_OFF_TEXT);
         throw new Error(HWACCEL_OFF_TEXT);
+    }
+    // sem nenhum encoder pela placa neste PC, a live nem comeca (a nao ser com o VP9 escolhido na mao); vale tambem na troca de qualidade
+    const noGpu = vp9ByHand() ? null : whyNoGpuSendHere(getLocalCaps());
+    if (noGpu) {
+        const text = NO_GPU_SEND_TEXT(noGpu);
+        setLastError(text);
+        throw new Error(text);
     }
 
     const { source, profile, access: chosenAccess } = validateOptions(opts);
@@ -1336,7 +1343,7 @@ function sendTo(peerId: PeerId, carried?: CarriedCodec) {
     log.info(`Enviando para ${peerLabel(peerId)}: codec ${decision.codec.toUpperCase()} (${carried ? `o mesmo da captura anterior: ${decision.reason}` : decision.reason})`);
     if (decision.codec === "h264" && entry.presence?.caps.h264HwDecode !== true) {
         if (send.expectedKind !== "hardware") log.warn(`${peerLabel(peerId)} não decodifica H.264 por hardware: o início pode travar por 15+ s`);
-        else log.info(`${peerLabel(peerId)} decodifica H.264 por software: vai o H.264 da placa; se não abrir em 10 s, ele pede VP9`);
+        else log.info(`${peerLabel(peerId)} decodifica H.264 por software: vai o H.264 da placa; se não abrir em 10 s, ele pede VP9; sem VP9 escolhido na mão em "Formato de vídeo", ele sai da live`);
     }
     publish();
 
@@ -1866,8 +1873,8 @@ function containStuck(peerId: PeerId, local: LocalCapture, send: ViewerSend, why
     log.warn(`${why}: a placa de vídeo travou com ${what}. O envio para ${label} fica como está até o Discord reiniciar (trocar o codec, `
         + "parar ou fechar a conexão travaria o Discord inteiro). "
         + (!blame ? "O encoder nunca foi identificado: nada fica marcado neste PC (o H.264 e o High não levam a culpa)."
-            : hwOnly ? `O ${what} fica desligado neste PC até o driver, o Chromium ou a placa mudarem (o H.264 não leva a culpa); nesta sessão, o automático vai em VP9.`
-            : high ? "O High fica desligado neste PC até o driver, o Chromium ou a placa mudarem; nesta sessão, o automático vai em VP9."
+            : hwOnly ? `O ${what} fica desligado neste PC até o driver, o Chromium ou a placa mudarem (o H.264 não leva a culpa); nesta sessão, os próximos espectadores ficam de fora (a não ser com VP9 escolhido na mão em "Formato de vídeo").`
+            : high ? "O High fica desligado neste PC até o driver, o Chromium ou a placa mudarem; nesta sessão, os próximos espectadores ficam de fora (a não ser com VP9 escolhido na mão em \"Formato de vídeo\")."
                 : "O H.264 automático fica desligado neste PC até o driver, o Chromium ou a placa mudarem."));
     // so o aviso do H.264 Baseline leva a dica das duas placas (High, H.265 e AV1 nunca)
     const baseline = blame && !hwOnly && !high;

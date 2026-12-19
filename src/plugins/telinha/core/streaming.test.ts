@@ -139,6 +139,34 @@ describe("startStreaming: validacao e erros de captura", () => {
         }
     });
 
+    describe("sem nenhum encoder pela placa neste PC", () => {
+        const NO_GPU = "O Telinha só transmite pela placa de vídeo, e este PC não tem codificador de vídeo pela placa de vídeo (H.264, H.265 ou AV1) que o Discord ofereça. "
+            + "Para transmitir pelo processador, escolha VP9 em \"Formato de vídeo\" nas configurações do Telinha (pesa no jogo e a qualidade cai).";
+        afterEach(() => {
+            pluginSettings.set("codec", "vp9");
+            stopStreaming();
+            resetCapture();
+            rig.rtc.mediaDevices.displayMediaCalls.length = 0;
+        });
+
+        test("no automatico: recusa com o texto e nao abre a captura", async () => {
+            pluginSettings.set("codec", "auto");
+            const before = callsOf("prepareDisplayMedia").length;
+            await assert.rejects(startStreaming(screenOptions()), { message: NO_GPU });
+            assert.equal(getState().lastError, NO_GPU);
+            assert.equal(rig.rtc.mediaDevices.displayMediaCalls.length, 0);
+            assert.equal(callsOf("prepareDisplayMedia").length, before);
+            assert.equal(getState().local, null);
+        });
+
+        test("com o VP9 escolhido na mao: transmite", async () => {
+            const before = callsOf("prepareDisplayMedia").length;
+            await startStreaming(screenOptions());
+            assert.equal(callsOf("prepareDisplayMedia").length, before + 1);
+            assert.ok(getState().local);
+        });
+    });
+
     test("outro pedido enquanto a captura abre: 'ja esta sendo iniciada', e o primeiro segue", async () => {
         let release!: (ok: boolean) => void;
         rig.native.telinha.prepareDisplayMedia = () => new Promise<boolean>(resolve => {

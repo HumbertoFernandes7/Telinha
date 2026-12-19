@@ -603,6 +603,21 @@ export function whyNoHwOnlyHere(codec: HwOnlyCodec, local: LocalCodecCaps): stri
     return null;
 }
 
+/** O aviso de quem nao tem encoder pela placa (startStreaming e o seletor de fonte); `why` vem de whyNoGpuSendHere. */
+export const NO_GPU_SEND_TEXT = (why: string) => `O Telinha só transmite pela placa de vídeo, e ${why}. Para transmitir pelo processador, escolha VP9 em "Formato de vídeo" nas configurações do Telinha (pesa no jogo e a qualidade cai).`;
+
+/**
+ * Este PC CLARAMENTE nao tem nenhum encoder de video pela placa (null = tem, ou ainda nao da para saber). Conservador, porque
+ * um bloqueio errado impede a transmissao: sem a medicao pronta (sendable vazio) nao bloqueia, e qualquer perfil H.264
+ * (Baseline ou High), H.265 ou AV1 da placa basta. Ignora as travas temporarias (h264HwOff, sonda rodando, quedas): a live
+ * comeca e cada espectador e recusado com o motivo (chooseGpuCodec).
+ */
+export function whyNoGpuSendHere(local: LocalCodecCaps): string | null {
+    if (local.sendable.size === 0) return null;
+    if (local.h264HwProfile || local.h264HighHwProfile || local.h265HwFmtp || local.av1HwFmtp) return null;
+    return "este PC não tem codificador de vídeo pela placa de vídeo (H.264, H.265 ou AV1) que o Discord ofereça";
+}
+
 /** Por que o H.265/AV1 nao vai para este espectador (null = vai): whyNoHwOnlyHere, depois o espectador. */
 export function whyNoHwOnly(codec: HwOnlyCodec, viewerCaps: ViewerCodecCaps | undefined, local: LocalCodecCaps): string | null {
     const here = whyNoHwOnlyHere(codec, local);

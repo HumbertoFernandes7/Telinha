@@ -198,7 +198,7 @@ test("um envio em High que trava (nada sai): contido; marca o High, nao o Baseli
     await seconds(rig, H264_STALL_MS / 1000 + 2);
     const lines = since();
     assert.ok(lines.some(l => l.includes(`: a placa de vídeo travou com H.264 High (perfil 640032). O envio para ${v.label} fica como está até o Discord reiniciar `)
-        && l.endsWith("O High fica desligado neste PC até o driver, o Chromium ou a placa mudarem; nesta sessão, o automático vai em VP9.")), lines.join("\n"));
+        && l.endsWith("O High fica desligado neste PC até o driver, o Chromium ou a placa mudarem; nesta sessão, os próximos espectadores ficam de fora (a não ser com VP9 escolhido na mão em \"Formato de vídeo\").")), lines.join("\n"));
     assert.equal(rt.lastError, STUCK_NOTICE_HIGH);
     assert.equal(sendPlanFor(v.peerId)?.codec, "h264", "contido: nada troca o codec");
     assert.equal(getLocalCaps().h264HwEncode, false, "VP9 ate reiniciar");
