@@ -136,7 +136,7 @@ describe("chooseGpuCodec: formatos fixados", () => {
     test("h265 fixado que nao vai, sem H.264 na placa: o automatico cairia no VP9, entao recusa (sem '→ VP9')", () => {
         const r = chooseGpuCodec(NO_H265, "h265", noGpuH264());
         assert.equal(r.decision, undefined);
-        assert.equal(r.refused, "H.265 fixado nas configurações, mas o H.264 da placa está desligado neste PC (travou, sonda rodando ou quedas para software), e o H.265 vai junto → automático: este PC não codifica H.264 por hardware");
+        assert.equal(r.refused, "H.265 fixado nas configurações, mas o H.264 da placa está desligado neste PC (travou ou sonda rodando), e o H.265 vai junto → automático: este PC não codifica H.264 por hardware");
         assert.doesNotMatch(r.refused ?? "", /VP9/);
     });
 
@@ -226,6 +226,15 @@ describe("chooseGpuCodec: o motivo da recusa diz qual trava segura o H.264 da pl
     test("a placa travou (h264HwStuck): desligado, com o botao para tentar de novo", () => {
         assert.equal(chooseGpuCodec(HW, "auto", off({ h264HwStuck: true })).refused,
             "automático: o H.264 da placa está desligado neste PC (a placa travou com ele; dá para tentar de novo pelo botão \"Tentar a placa de vídeo de novo\" nas configurações do Telinha)");
+    });
+
+    test("a placa travou NESTA sessao (h264HwStuckSession: o botao so responde 'reinicie' e pode nem aparecer): o motivo manda reiniciar, sem citar o botao", () => {
+        const { refused } = chooseGpuCodec(HW, "auto", off({ h264HwStuck: true, h264HwStuckSession: true }));
+        assert.equal(refused, "automático: a placa de vídeo travou nesta sessão e o H.264 dela fica desligado: reinicie o Discord (feche por completo e abra de novo)");
+        assert.ok(!refused?.includes("Tentar a placa de vídeo de novo"));
+        // o mesmo texto chega ao aviso de uma live nova (whyNoGpuSendHere → NO_GPU_SEND_TEXT)
+        assert.equal(whyNoGpuSendHere(off({ h264HwStuck: true, h264HwStuckSession: true })),
+            "a placa de vídeo travou nesta sessão e o H.264 dela fica desligado: reinicie o Discord (feche por completo e abra de novo)");
     });
 
     test("a sonda rodando (h264HwProbing): a placa esta sendo testada agora (ganha da trava: e so por enquanto)", () => {

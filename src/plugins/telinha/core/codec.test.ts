@@ -754,7 +754,7 @@ describe("Discord sem H.264 (1.0.9269 no Windows, sem o OpenH264): o automatico 
     const OLD = "o espectador não anuncia H.265 por hardware (não tem, ou é uma versão antiga do Telinha)";
     const AUTO_H265 = "automático: este Discord não oferece H.264 → H.265 pela placa (H.265 por hardware nos dois lados, com a sonda do H.265 ok; "
         + "sem reserva H.264 na placa; o VP9 logo depois na negociação)";
-    const OFF = "a placa de vídeo está desligada neste PC (travou, sonda rodando ou quedas para software), e o H.265 vai junto";
+    const OFF = "a placa de vídeo está desligada neste PC (travou ou sonda rodando), e o H.265 vai junto";
 
     test("h264Unavailable: so com a lista do sender medida (nao vazia) e sem H.264", () => {
         assert.ok(h264Unavailable(noH264()));
@@ -793,7 +793,7 @@ describe("Discord sem H.264 (1.0.9269 no Windows, sem o OpenH264): o automatico 
         assert.deepEqual(chooseCodec(VIEWER, "h264", noH264()), { codec: "vp9", reason: "H264 (configurações) indisponível neste cliente → VP9" });
     });
 
-    test("as travas reais da placa (h264HwOff: travou, sonda rodando, quedas) barram o H.265; a falta do perfil H.264 nao", () => {
+    test("as travas reais da placa (h264HwOff: travou ou sonda rodando) barram o H.265; a falta do perfil H.264 nao", () => {
         assert.equal(whyNoHwOnlyHere("h265", noH264()), null);
         assert.equal(whyNoHwOnlyHere("h265", noH264({ h264HwOff: false })), null);
         assert.equal(whyNoHwOnlyHere("h265", noH264({ h264HwOff: true })), OFF);
@@ -801,11 +801,11 @@ describe("Discord sem H.264 (1.0.9269 no Windows, sem o OpenH264): o automatico 
         assert.equal(chooseCodec(VIEWER, "h265", noH264({ h264HwOff: true })).codec, "vp9", "nem o fixado");
         // com H.264 neste Discord: exatamente como antes (o h264HwEncode false barra, com ou sem h264HwOff)
         const withH264 = noH264({ sendable: new Set(["vp8", "h264", "vp9", "h265"]) });
-        assert.equal(whyNoHwOnlyHere("h265", withH264), "o H.264 da placa está desligado neste PC (travou, sonda rodando ou quedas para software), e o H.265 vai junto");
+        assert.equal(whyNoHwOnlyHere("h265", withH264), "o H.264 da placa está desligado neste PC (travou ou sonda rodando), e o H.265 vai junto");
         // o AV1 fixado sem H.264 segue barrado (depende da reserva H.264), mas o motivo e o Discord; com falha real da placa, o da placa
         const av1 = noH264({ av1HwFmtp: AV1_SEND, av1ProbeOk: true, av1HwFeature: true });
         assert.equal(whyNoHwOnlyHere("av1", av1), "este Discord não oferece H.264, e o AV1 fixado ainda depende dele");
-        assert.equal(whyNoHwOnlyHere("av1", { ...av1, h264HwOff: true }), "o H.264 da placa está desligado neste PC (travou, sonda rodando ou quedas para software), e o AV1 vai junto");
+        assert.equal(whyNoHwOnlyHere("av1", { ...av1, h264HwOff: true }), "o H.264 da placa está desligado neste PC (travou ou sonda rodando), e o AV1 vai junto");
         assert.equal(chooseCodec({ h264HwDecode: true, hwDecode: { v: 1, av1: true, h265: true } }, "av1", av1).codec, "vp9");
     });
 

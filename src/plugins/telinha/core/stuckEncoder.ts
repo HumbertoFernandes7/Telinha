@@ -611,7 +611,7 @@ function settleChangedEnv(record: StuckRecord, env: EncoderEnv, verdict: StoredV
     const changes = envChanges(record.env, env).join("; ");
     if (verdict === "ok") {
         writeRecord(null);
-        setH264HwStuck(stuckThisSession);
+        setH264HwStuck(stuckThisSession, true);
         log.info(`A placa de vídeo tinha travado com H.264 neste PC em ${shortDate(record.at)}, mas o ambiente mudou (${changes}) e a sonda deste `
             + "ambiente passou: o automático volta a tentar o H.264 da placa de vídeo");
         return;
@@ -858,7 +858,7 @@ let probeStuckThisSession = false;
  */
 function probeStuck() {
     probeStuckThisSession = true;
-    setH264HwStuck(true);
+    setH264HwStuck(true, true);
 }
 
 /**
@@ -1035,7 +1035,7 @@ async function runHwOnlyProbe(codec: HwOnlyCodec, env: EncoderEnv, tested: strin
         hold(codec, true);
         // a tentativa comeca: o pedido do botao vale so esta (ok, travou ou inconclusiva), senao uma inconclusiva rodaria a
         // sonda de novo em toda abertura do Discord
-        dropRetest(codec);
+        const retest = dropRetest(codec);
         note("rodando");
         const first = await probeOnce(tested, label);
         let result = first;
@@ -1046,8 +1046,13 @@ async function runHwOnlyProbe(codec: HwOnlyCodec, env: EncoderEnv, tested: strin
             const unconfirmed = (text: string, why: string) => {
                 note(`${text}: nada pela placa nesta sessão`);
                 probeStuck();
+                // o reteste do botao: o "travou" salvo continua e o pedido ja saiu (dropRetest), entao a sonda NAO roda sozinha de novo
+                const next = retest
+                    ? `o "travou" salvo do ${label} continua valendo (o novo teste pedido pelo botão foi este); para testar de novo, aperte `
+                    + "\"Tentar a placa de vídeo de novo\" outra vez e reinicie o Discord"
+                    : `a sonda do ${label} roda de novo na próxima vez que o Discord abrir`;
                 log.warn(`A sonda WebCodecs travou com o ${label} da placa de vídeo, mas ${why}: nesta sessão nada vai pela placa (os espectadores `
-                    + `ficam de fora, a não ser com VP9 escolhido na mão), e a sonda do ${label} roda de novo na próxima vez que o Discord abrir`);
+                    + `ficam de fora, a não ser com VP9 escolhido na mão), e ${next}`);
             };
             if (streamBusy()) {
                 unconfirmed(`travou uma vez (${first.detail}), sem confirmar (uma transmissão começou)`, "uma transmissão começou antes da confirmação");
@@ -1186,7 +1191,7 @@ export function noteStreamStarting(starting: boolean) {
 export function noteStuckEncoder(highProfile?: string | null, hwOnly: HwOnlyCodec | null = null) {
     const at = Date.now();
     stuckThisSession = true;
-    setH264HwStuck(true);
+    setH264HwStuck(true, true);
     if (hwOnly) {
         noteHwOnlyFailed(hwOnly, `o encoder da placa de vídeo travou numa transmissão em ${HW_ONLY[hwOnly].label}`);
         return;
@@ -1234,14 +1239,18 @@ function forgetHwOnly(codec: HwOnlyCodec) {
     spec.setOk(false);
 }
 
-/** A sonda do H.265/AV1 vai rodar agora (runHwOnlyProbe): o pedido do botao (campo `retest`) sai do registro, que fica. */
-function dropRetest(codec: HwOnlyCodec) {
+/**
+ * A sonda do H.265/AV1 vai rodar agora (runHwOnlyProbe): o pedido do botao (campo `retest`) sai do registro, que fica.
+ * Devolve true se havia o pedido (esta e a tentativa do botao).
+ */
+function dropRetest(codec: HwOnlyCodec): boolean {
     const spec = HW_ONLY[codec];
     const raw = readSaved(spec.key)?.raw;
-    if (raw?.retest !== true) return;
+    if (raw?.retest !== true) return false;
     const kept = { ...raw };
     delete kept.retest;
     save(spec.key, kept, `o pedido de testar o ${spec.label} de novo`);
+    return true;
 }
 
 /**

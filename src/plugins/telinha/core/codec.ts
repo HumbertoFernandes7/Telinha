@@ -109,6 +109,12 @@ export interface LocalCodecCaps {
     h264HwOff?: boolean;
     /** qual trava: a placa travou com H.264 (setH264HwStuck); ausente = nao */
     h264HwStuck?: boolean;
+    /**
+     * o travamento (h264HwStuck) e desta sessao: uma sonda ou um envio travou agora (setH264HwStuck com `thisSession`). So
+     * reiniciar o Discord solta: o botao "Tentar a placa de vídeo de novo" responde "restart" e a pagina pode nem mostra-lo,
+     * entao o motivo pede para reiniciar. Ausente = nao
+     */
+    h264HwStuckSession?: boolean;
     /** qual trava: uma sonda WebCodecs segura a placa agora (setH264HwProbing; so ate ela acabar); ausente = nao */
     h264HwProbing?: boolean;
     /**
@@ -190,6 +196,8 @@ let probing: Promise<LocalCodecCaps> | null = null;
 let measured: LocalCodecCaps | null = null;
 /** a placa de video travou com H.264 nesta sessao, ou neste PC com o mesmo ambiente (core/stuckEncoder.ts) */
 let h264HwStuck = false;
+/** o h264HwStuck e desta sessao (uma sonda ou um envio travou agora): LocalCodecCaps.h264HwStuckSession */
+let h264HwStuckSession = false;
 /** a sonda WebCodecs do H.264 da placa esta rodando (core/encoderProbe.ts): ate ela acabar, o H.264 da placa fica desligado */
 let h264HwProbing = false;
 /** a sonda WebCodecs do High passou neste ambiente (core/stuckEncoder.ts → setH264HighProbeOk) */
@@ -366,7 +374,7 @@ export function probeLocalCaps(report?: (line: string) => void): Promise<LocalCo
     return probing ??= measureLocalCaps().then(caps => {
         measured = caps;
         localCaps = {
-            ...caps, h264HwEncode: caps.h264HwEncode && !h264HwStuck && !h264HwProbing, h264HwOff: h264HwOffNow(), h264HwStuck, h264HwProbing,
+            ...caps, h264HwEncode: caps.h264HwEncode && !h264HwStuck && !h264HwProbing, h264HwOff: h264HwOffNow(), h264HwStuck, h264HwStuckSession, h264HwProbing,
             h264HighProbeOk, h265ProbeOk, av1ProbeOk, av1HwFeature
         };
         report?.(describeLocalCaps({ ...caps, av1HwFeature }));
@@ -420,17 +428,20 @@ function h264HwOffNow(): boolean {
 function recomputeHwEncode() {
     const off = h264HwOffNow();
     const hw = !off && !!measured?.h264HwEncode;
-    if (localCaps.h264HwEncode !== hw || !!localCaps.h264HwOff !== off || !!localCaps.h264HwStuck !== h264HwStuck || !!localCaps.h264HwProbing !== h264HwProbing)
-        localCaps = { ...localCaps, h264HwEncode: hw, h264HwOff: off, h264HwStuck, h264HwProbing };
+    if (localCaps.h264HwEncode !== hw || !!localCaps.h264HwOff !== off || !!localCaps.h264HwStuck !== h264HwStuck || !!localCaps.h264HwStuckSession !== h264HwStuckSession
+        || !!localCaps.h264HwProbing !== h264HwProbing)
+        localCaps = { ...localCaps, h264HwEncode: hw, h264HwOff: off, h264HwStuck, h264HwStuckSession, h264HwProbing };
 }
 
 /**
  * A placa de video travou com H.264 (core/stuckEncoder.ts): `stuck` true = o H.264 da placa fica indisponivel
  * (h264HwEncode false: nenhum encoder H.264 da placa e criado; sem outro formato pela placa, o espectador fica de fora:
- * chooseGpuCodec). Vale antes da sonda terminar tambem. false = volta ao que a sonda mediu.
+ * chooseGpuCodec). Vale antes da sonda terminar tambem. false = volta ao que a sonda mediu. `thisSession`: o travamento
+ * e desta sessao (uma sonda ou um envio travou agora; so reiniciar o Discord solta): h264HwStuckSession.
  */
-export function setH264HwStuck(stuck: boolean) {
+export function setH264HwStuck(stuck: boolean, thisSession = false) {
     h264HwStuck = stuck;
+    h264HwStuckSession = stuck && thisSession;
     recomputeHwEncode();
 }
 
@@ -566,16 +577,24 @@ function chooseBaseAuto(viewerCaps: ViewerCodecCaps | undefined, local: LocalCod
     // H.264 nenhum), nao o espectador. A trava da placa diz qual (a sonda rodando, ou desligado porque travou)
     const why = h264Unavailable(local) ? `automático: ${NO_H264_HERE}`
         : local.h264HwProbing ? `automático: ${H264_HW_PROBING_TEXT}`
-            : local.h264HwStuck ? `automático: ${H264_HW_STUCK_TEXT}`
+            : local.h264HwStuck ? `automático: ${local.h264HwStuckSession ? H264_HW_STUCK_SESSION_TEXT : H264_HW_STUCK_TEXT}`
                 : "automático: este PC não codifica H.264 por hardware";
     return canSend("vp9") ? { codec: "vp9", reason: `${why} → VP9` } : { codec: "vp8", reason: `${why}; VP9 indisponível → VP8` };
 }
 
 /** O motivo quando uma sonda WebCodecs segura o H.264 da placa (h264HwProbing): so por enquanto. */
 const H264_HW_PROBING_TEXT = "a placa de vídeo está sendo testada agora";
-/** O motivo quando o H.264 da placa esta desligado porque ela travou com ele (h264HwStuck), salvo neste PC ou nesta sessao. */
+/**
+ * O motivo quando o H.264 da placa esta desligado porque ela travou com ele (h264HwStuck), salvo neste PC: a pagina do
+ * plugin mostra o botao (ui/StuckEncoderSection.tsx).
+ */
 const H264_HW_STUCK_TEXT = "o H.264 da placa está desligado neste PC (a placa travou com ele; dá para tentar de novo pelo botão "
     + "\"Tentar a placa de vídeo de novo\" nas configurações do Telinha)";
+/**
+ * O mesmo, com o travamento desta sessao (h264HwStuckSession: uma sonda ou um envio travou agora): o botao so responde
+ * "reinicie" (e pode nem aparecer), entao o motivo manda reiniciar.
+ */
+const H264_HW_STUCK_SESSION_TEXT = "a placa de vídeo travou nesta sessão e o H.264 dela fica desligado: reinicie o Discord (feche por completo e abra de novo)";
 
 /** "H.265" / "AV1", para os textos. */
 export const HW_ONLY_LABEL: Record<HwOnlyCodec, string> = { h265: "H.265", av1: "AV1" };
@@ -601,8 +620,8 @@ function hwOnlyDecision(codec: HwOnlyCodec, auto: CodecDecision, how: string): C
 
 /**
  * O que o H.265/AV1 precisa deste PC (whyNoHwOnly sem o espectador; null = este PC pode mandar). Nesta ordem: este
- * cliente, (AV1) o recurso do Chromium nesta partida, este PC, a placa (o H.264 dela desligado leva junto: travou, sonda
- * rodando, quedas), a sonda deste PC. AV1: sem a medicao pronta (sendable vazio) ou com o recurso desconhecido (null: build
+ * cliente, (AV1) o recurso do Chromium nesta partida, este PC, a placa (o H.264 dela desligado leva junto: travou ou sonda
+ * rodando), a sonda deste PC. AV1: sem a medicao pronta (sendable vazio) ou com o recurso desconhecido (null: build
  * do fork ou loader antigo), o motivo diz que nao deu para confirmar, nunca "este PC nao codifica" nem "este cliente nao envia".
  * H.265 num Discord sem H.264 (h264Unavailable): o h264HwEncode e false so por falta de perfil H.264, entao a placa so
  * barra pelas travas de verdade (h264HwOff); com H.264, exatamente como antes (o AV1 sempre como antes).
@@ -620,11 +639,11 @@ export function whyNoHwOnlyHere(codec: HwOnlyCodec, local: LocalCodecCaps): stri
             : "não deu para confirmar o AV1 da placa nesta partida (este Discord não tem a opção do AV1 pela placa)";
     }
     if (codec === "h265" && h264Unavailable(local)) {
-        if (local.h264HwOff) return `a placa de vídeo está desligada neste PC (travou, sonda rodando ou quedas para software), e o ${label} vai junto`;
+        if (local.h264HwOff) return `a placa de vídeo está desligada neste PC (travou ou sonda rodando), e o ${label} vai junto`;
     } else if (!local.h264HwEncode) {
         // AV1 fixado num Discord sem H.264: o AV1 ainda exige o H.264 da placa (reserva); a causa e o Discord, nao uma falha da placa
         if (h264Unavailable(local) && !local.h264HwOff) return `${NO_H264_HERE}, e o ${label} fixado ainda depende dele`;
-        return `o H.264 da placa está desligado neste PC (travou, sonda rodando ou quedas para software), e o ${label} vai junto`;
+        return `o H.264 da placa está desligado neste PC (travou ou sonda rodando), e o ${label} vai junto`;
     }
     if (!(codec === "av1" ? local.av1ProbeOk : local.h265ProbeOk)) return `a sonda WebCodecs do ${label} não passou neste PC`;
     return null;

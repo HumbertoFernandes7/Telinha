@@ -14,6 +14,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
+import { getEventLog } from "@plugins/telinha/store";
 import { eventually } from "@test/fakes/clock";
 import { installNative, type NativeEnv } from "@test/fakes/native";
 import { pluginSettings } from "@test/fakes/vencord";
@@ -196,10 +197,16 @@ describe("Discord sem H.264: o botao com o H.265 que travou", () => {
         marked();
         let round = 0;
         workers = installWorker((w, data) => (round++ === 0 ? stuckProbe()(w, data) : w.emit({ ev: "done", verdict: "unsupported" })));
+        const seen = new Set(getEventLog());
         assert.equal(forgetStuckEncoder(), "h265Now");
         await eventually(() => /a 2ª rodada não conseguiu dizer/.test(h265Line()!));
         assert.equal(workers.instances.length, 2);
         assert.deepEqual(raw(), BROKEN);
+        // o log nao promete outra sonda na proxima abertura (o "travou" salvo vale e o pedido ja saiu): diz o que fazer
+        const warn = getEventLog().filter(e => !seen.has(e)).map(e => e.msg).find(m => m.startsWith("A sonda WebCodecs travou com o H.265")) ?? "";
+        assert.ok(warn.endsWith("e o \"travou\" salvo do H.265 continua valendo (o novo teste pedido pelo botão foi este); para testar de novo, aperte "
+            + "\"Tentar a placa de vídeo de novo\" outra vez e reinicie o Discord"), warn);
+        assert.ok(!warn.includes("roda de novo na próxima vez"), warn);
         workers.restore();
         workers = null;
         setH264HwStuck(false);

@@ -18,6 +18,7 @@ import "@test/fakes/dom";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 
+import { changeStreamQuality } from "@plugins/telinha/actions";
 import { pluginSettings } from "@test/fakes/vencord";
 import { DEFAULT_VIDEO_CODECS, negotiatedCodecs, rtpCapabilities, videoSenderStats } from "@test/fakes/webrtc";
 import { connectViewer, createRig, destroyRig, enterCall, logMark, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
@@ -231,9 +232,61 @@ test("o libaom no ar e a troca para a reserva H.264 recusada nas 2 tentativas: s
     const lines = since().filter(l => l.includes(v.label));
     assert.ok(lines.includes(`Não deu para trocar ${v.label} para H264 (InvalidModificationError: recusado), e o encoder no ar é o do processador.`), lines.join("\n"));
     assert.ok(!lines.some(l => l.includes("Peça para ele parar de assistir")), "nao fica no libaom esperando ele assistir de novo");
-    assert.ok(lines.some(l => l.startsWith(`${v.label} saiu da live: o AV1 para ele saiu da placa de vídeo, e a troca para H264 não deu certo.`)), lines.join("\n"));
-    assert.ok(rt.lastError?.startsWith("libaomfalha saiu da live: o AV1 para ele saiu da placa de vídeo, e a troca para H264 não deu certo."), rt.lastError ?? "sem aviso");
+    assert.ok(lines.some(l => l.startsWith(`${v.label} saiu da live: o AV1 para ele saiu da placa de vídeo, e a troca para H.264 não deu certo.`)), lines.join("\n"));
+    assert.ok(rt.lastError?.startsWith("libaomfalha saiu da live: o AV1 para ele saiu da placa de vídeo, e a troca para H.264 não deu certo."), rt.lastError ?? "sem aviso");
     setLastError(null);
+});
+
+/**
+ * Uma live so com este espectador (os dos testes de antes nao seguram a troca de qualidade), o libaom no ar e a troca para a
+ * reserva H.264: a 1a tentativa recusada e a 2a esperando o setParameters (`fail` o recusa depois).
+ */
+async function pendingSwitch(name: string) {
+    stopStreaming();
+    await startStreaming(screenOptions());
+    const v = await watcher(name, BOTH);
+    let attempts = 0;
+    let reject!: (e: Error) => void;
+    v.sender.setParametersImpl = params => {
+        if (!(params.encodings[0] as { codec?: unknown; }).codec) return;
+        if (++attempts === 1) throw new DOMException("recusado", "InvalidModificationError");
+        return new Promise<void>((_, no) => { reject = no; });
+    };
+    v.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom" });
+    await seconds(rig, 2);
+    rig.clock.tick(500);
+    await turns();
+    assert.equal(attempts, 2, "a 2a tentativa esperando o setParameters");
+    return { v, fail: () => reject(new DOMException("recusado", "InvalidModificationError")) };
+}
+
+test("a qualidade muda enquanto a 2a tentativa da troca do libaom espera: a falha dela depois nao tira o espectador do envio novo", async () => {
+    const { v, fail } = await pendingSwitch("libaomqual");
+    const before = rt.local;
+    await changeStreamQuality("720p30");
+    assert.notEqual(rt.local, before, "capturou de novo");
+    assert.ok(rt.local?.viewers.has(v.peerId), "um envio novo e saudavel para ele");
+    const since = logMark();
+    fail();
+    await turns();
+    assert.ok(rt.local?.viewers.has(v.peerId), "continua no envio novo");
+    assert.equal(plan(v.peerId).codec, "av1", "o envio novo, decidido de novo");
+    assert.ok(!repliesTo(rig.room, v.peerId).some(r => r.op === "denied"), "nao saiu da live");
+    assert.ok(!since().some(l => l.includes(`${v.label} saiu da live`) || l.includes(`Não deu para trocar ${v.label}`)), since().join("\n"));
+    assert.equal(rt.lastError, null);
+});
+
+test("\"Parar transmissão\" enquanto a 2a tentativa da troca do libaom espera: a falha dela depois nao recusa ninguem nem avisa na barra", async () => {
+    const { v, fail } = await pendingSwitch("libaomparou");
+    stopStreaming();
+    const since = logMark();
+    fail();
+    await turns();
+    assert.ok(!repliesTo(rig.room, v.peerId).some(r => r.op === "denied"), "nenhum \"nogpu\" depois de parar");
+    assert.ok(!since().some(l => l.includes(`${v.label} saiu da live`)), since().join("\n"));
+    assert.equal(rt.lastError, null);
+    // a transmissao dos proximos testes
+    await startStreaming(screenOptions());
 });
 
 test("com o VP9 escolhido na mao, a troca do libaom recusada so avisa (o processador vale): ele continua", async () => {

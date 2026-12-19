@@ -26,7 +26,7 @@ const h264 = (profile: string): Codec => ({ mimeType: "video/H264", clockRate: 9
 const SENDER: Codec[] = [plain("VP8"), plain("AV1", "level-idx=5;profile=0;tier=0"), plain("VP9", "profile-id=0"), plain("H265", H265_SEND)];
 const RECEIVER: Codec[] = [plain("VP8"), h264("42001f"), plain("VP9", "profile-id=0"), plain("H265", H265_SEND)];
 const VIEWER = { h264HwDecode: true, hwDecode: { v: 1, h264High: true, h265: true } };
-const OFF = "a placa de vídeo está desligada neste PC (travou, sonda rodando ou quedas para software), e o H.265 vai junto";
+const OFF = "a placa de vídeo está desligada neste PC (travou ou sonda rodando), e o H.265 vai junto";
 const vp9Because = (no: string) => ({ codec: "vp9", reason: `automático: este Discord não oferece H.264, e o H.265 da placa não vai (${no}) → VP9` });
 
 function install() {

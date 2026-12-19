@@ -25,7 +25,9 @@ import { captureStream, type FakeMediaStream, type FakeRTCPeerConnection, videoS
 import { connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf, windowOptions } from "@test/helpers/wpb-streaming";
 
 import { getLocalCaps, setH264HwStuck } from "./codec";
-import { H264_STALL_MS, QUALITY_LOCK_STARTING, QUALITY_LOCK_STUCK, qualityChangeBlocked, sendPlanFor, SENT_MIN_BYTES, startStreaming, stopStreaming } from "./streaming";
+import {
+    H264_STALL_MS, noGpuSendText, QUALITY_LOCK_STARTING, QUALITY_LOCK_STUCK, qualityChangeBlocked, RECAPTURE_STUCK_TEXT, sendPlanFor, SENT_MIN_BYTES, startStreaming, stopStreaming
+} from "./streaming";
 
 const NVENC = "MediaFoundationVideoEncodeAccelerator (NVIDIA H.264 Encoder MFT)";
 
@@ -183,26 +185,73 @@ describe("trocar a qualidade no ar", () => {
         await turns();
     });
 
-    test("sem o VP9 na mao e sem a placa de video na hora da captura nova: quem tinha ido para o VP9 e recusado (nogpu) em vez de levar o VP9", async () => {
+    test("a placa travou nesta sessao com a live no ar (sem outro caminho pela placa na captura nova): a troca e recusada e quem assiste continua como esta", async () => {
         const a = await watcher("semplaca", SENDING);
+        const b = await watcher("semplacah264", SENDING);
         await seconds(rig, 2);
         await vp9ByHandFor(() => askVp9(a));
         assert.equal(sendPlanFor(a.peerId)?.codec, "vp9");
         assert.equal(qualityChangeBlocked(), null);
+        assert.equal(noGpuSendText(), null, "a placa boa: a troca nao e bloqueada");
 
-        setH264HwStuck(true);
+        setH264HwStuck(true, true);
         try {
+            // antes, a captura nova recusava cada espectador saudavel ("nogpu") e o aviso nem ia para a barra
             const before = rt.local;
-            const since = logMark();
-            await changeStreamQuality("720p30");
-            assert.notEqual(rt.local, before, "capturou de novo");
-            assert.ok(!rt.local?.viewers.has(a.peerId), "fora da captura nova");
-            assert.deepEqual(repliesTo(rig.room, a.peerId).at(-1), { op: "denied", reason: "nogpu" });
-            assert.ok(since().some(l => l.includes(`${a.label} pediu para assistir, mas não há formato pela placa de vídeo para ele`) && l.includes("recusado")));
-            assert.ok(rt.lastError?.includes("ficou de fora da live") && rt.lastError.includes("escolha VP9"), rt.lastError ?? "sem aviso");
+            const removals = [a, b].map(v => removalsFrom(rig.room, v.peerId).length);
+            assert.equal(noGpuSendText(), RECAPTURE_STUCK_TEXT, "o seletor de fonte mostra o mesmo no \"Trocar\"");
+            await assert.rejects(changeStreamQuality("720p30"), { message: RECAPTURE_STUCK_TEXT });
+            assert.equal(rt.local, before, "nao capturou de novo");
+            assert.equal(rt.lastError, RECAPTURE_STUCK_TEXT);
+            for (const v of [a, b]) {
+                assert.ok(rt.local?.viewers.has(v.peerId), `${v.label} continua assistindo`);
+                assert.ok(!repliesTo(rig.room, v.peerId).some(r => r.op === "denied"), v.label);
+            }
+            assert.deepEqual([a, b].map(v => removalsFrom(rig.room, v.peerId).length), removals, "nada desmontado");
+            assert.equal(sendPlanFor(a.peerId)?.codec, "vp9");
+            assert.equal(sendPlanFor(b.peerId)?.codec, "h264");
+            // o VP9 escolhido na mao: o processador vale, a troca passa
+            pluginSettings.set("codec", "vp9");
+            assert.equal(noGpuSendText(), null);
+        } finally {
+            pluginSettings.set("codec", "auto");
+            setH264HwStuck(false);
+            rt.lastError = null;
+        }
+        assert.equal(noGpuSendText(), null, "a placa de volta: a troca nao e bloqueada");
+        const before = rt.local;
+        await changeStreamQuality("720p30");
+        assert.notEqual(rt.local, before, "capturou de novo");
+        for (const v of [a, b]) rig.room.receive("watch", { op: "stop" }, v.peerId);
+        await turns();
+    });
+
+    test("a placa trava enquanto a captura nova e pedida (depois da 1a checagem): desiste antes de desmontar; a do ar e quem assiste continuam", async () => {
+        const a = await watcher("travanomeio", SENDING);
+        await seconds(rig, 2);
+        const before = rt.local!;
+        let release!: () => void;
+        let fresh: FakeMediaStream | null = null;
+        rig.rtc.mediaDevices.getDisplayMediaImpl = constraints => new Promise(resolve => {
+            release = () => resolve(fresh = captureStream({ audio: !!constraints.audio }));
+        });
+        try {
+            const change = changeStreamQuality("1080p60");
+            await turns();
+            setH264HwStuck(true, true);
+            release();
+            await assert.rejects(change, { message: RECAPTURE_STUCK_TEXT });
+            assert.equal(rt.local, before, "a captura do ar continua");
+            assert.ok(fresh!.getTracks().every(t => t.readyState === "ended"), "a captura nova parou");
+            assert.ok(rt.local?.viewers.has(a.peerId), "quem assiste continua");
+            assert.ok(!repliesTo(rig.room, a.peerId).some(r => r.op === "denied"));
+            assert.equal(removalsFrom(rig.room, a.peerId).length, 0, "nada desmontado");
         } finally {
             setH264HwStuck(false);
+            rt.lastError = null;
+            rig.rtc.mediaDevices.getDisplayMediaImpl = constraints => Promise.resolve(captureStream({ audio: !!constraints.audio }));
         }
+        rig.room.receive("watch", { op: "stop" }, a.peerId);
         await turns();
     });
 

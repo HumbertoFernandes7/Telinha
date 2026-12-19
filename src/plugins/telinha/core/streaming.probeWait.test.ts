@@ -91,7 +91,7 @@ test("com a sonda rodando, o pedido espera (sem resposta, um log so) e recebe o 
     assert.equal(streamsTo(rig.room, v.peerId).length, 1);
 });
 
-test("a sonda passa do limite (PROBE_WAIT_MAX_MS): recusado (nogpu) com o motivo da sonda, uma vez", async () => {
+test("a sonda passa do limite (PROBE_WAIT_MAX_MS): recusado (nogpu) com o motivo da sonda, uma vez; a barra pede para ele tentar de novo", async () => {
     await startStreaming(screenOptions());
     setH264HwProbing(true);
     const since = logMark();
@@ -105,8 +105,8 @@ test("a sonda passa do limite (PROBE_WAIT_MAX_MS): recusado (nogpu) com o motivo
         waitLine(v.label),
         `${v.label} pediu para assistir, mas não há formato pela placa de vídeo para ele (automático: a placa de vídeo está sendo testada agora): recusado`
     ]);
-    assert.equal(rt.lastError, "limite ficou de fora da live: automático: a placa de vídeo está sendo testada agora. Para ele assistir pelo processador, "
-        + "escolha VP9 em \"Formato de vídeo\".");
+    // e temporario: o aviso pede para ele tentar de novo, nao o VP9 na mao
+    assert.equal(rt.lastError, "limite ficou de fora: a placa de vídeo estava sendo testada. Peça para ele tentar assistir de novo em alguns segundos.");
     // recusado: nenhuma tentativa depois, nem com a sonda acabando
     setH264HwProbing(false);
     await seconds(rig, 2 * PROBE_WAIT_RETRY_MS / 1000);

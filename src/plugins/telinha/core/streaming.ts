@@ -32,8 +32,9 @@ import { ScreenAudioHelperError, startScreenAudioCapture } from "./audio/screenA
 import { captureEndedText, noteCaptureStarted, noteCaptureStopped, textureCaptureActive } from "./captureBoost";
 import { copyOnArrival, startCaptureCopy } from "./captureCopy";
 import {
-    AV1_HW_MIN_HEIGHT, chooseCodec, chooseGpuCodec, type CodecDecision, type EncoderReport, getLocalCaps, type GpuCodecChoice, h264ReserveOf, HW_ONLY_LABEL, isForeignEncoder, isH264HwProbing, isOffHardwareHwOnly,
-    isSoftwareH264, isTransientSoftwareH264, NO_GPU_SEND_TEXT, noteH264Fallback, pickNegotiatedCodec, softwareFallback, whyNoGpuSendHere, whyNoHwOnlyHere
+    AV1_HW_MIN_HEIGHT, chooseCodec, chooseGpuCodec, type CodecDecision, type EncoderReport, getLocalCaps, type GpuCodecChoice, h264ReserveOf, h264Unavailable, HW_ONLY_LABEL,
+    isForeignEncoder, isH264HwProbing, isOffHardwareHwOnly, isSoftwareH264, isTransientSoftwareH264, NO_GPU_SEND_TEXT, noteH264Fallback, pickNegotiatedCodec, softwareFallback,
+    whyNoGpuSendHere, whyNoHwOnlyHere
 } from "./codec";
 import { blockOf, captureTrackOf, getPc, type LocalCapture, peerLabel, publish, rt, setLastError } from "./context";
 import { DUAL_GPU_BAR_SUFFIX } from "./gpuAdapters";
@@ -51,11 +52,11 @@ import { QualityController } from "./quality/controller";
 import { encodingFor, LEVELS, levelText, scaledSize } from "./quality/levels";
 import { isHardwareEncoder } from "./quality/stats";
 import { onScreenAudioHelperProblem } from "./screenAudioChromium";
-import { h264ProfileLevelId, type HwOnlyCodec, isH264High, isHwOnlyCodec, sameH264Profile } from "./sdp";
+import { h264ProfileLevelId, type HwOnlyCodec, isH264High, isHwOnlyCodec, sameH264Profile, type VideoCodecName } from "./sdp";
 import { formatDuration } from "./statsLog";
 import {
-    dualGpuTipFor, type HwOnlyFailure, noteHighFailed, noteHwOnlyFailed, noteHwOnlySendFailure, noteStreamStarting, noteStuckEncoder, onStreamStopped, STUCK_NOTICE, STUCK_NOTICE_AV1, STUCK_NOTICE_HIGH,
-    STUCK_NOTICE_PINNED, stuckInThisSession, stuckNoticeH265, stuckNoticeUnknown
+    dualGpuTipFor, h265StuckRecord, type HwOnlyFailure, noteHighFailed, noteHwOnlyFailed, noteHwOnlySendFailure, noteStreamStarting, noteStuckEncoder, onStreamStopped, shortDate, STUCK_NOTICE,
+    STUCK_NOTICE_AV1, STUCK_NOTICE_HIGH, STUCK_NOTICE_PINNED, stuckInThisSession, stuckNoticeH265, stuckNoticeUnknown
 } from "./stuckEncoder";
 
 export interface QualityProfile {
@@ -376,8 +377,8 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         throw new Error(HWACCEL_OFF_TEXT);
     }
     // sem nenhum encoder pela placa neste PC, a live nem comeca (a nao ser com o VP9 escolhido na mao); vale tambem na troca de
-    // qualidade. O H.264 da placa travado (h264HwStuck) so bloqueia uma live nova: com uma no ar, a troca segue as regras dela
-    // (recaptureLock: o envio contido fica, e o aviso dele e "reinicie o Discord")
+    // qualidade. Com uma live no ar e o H.264 da placa travado (h264HwStuck) sem outro caminho pela placa, a troca e recusada e a
+    // live fica como esta (noGpuSendText → RECAPTURE_STUCK_TEXT); o resto segue as regras dela (recaptureLock)
     const noGpu = noGpuSendText();
     if (noGpu) {
         setLastError(noGpu);
@@ -445,11 +446,12 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
             throw new Error("A captura veio sem vídeo.");
         }
         // de novo, antes do audio da tela (que toma o lugar do audio no ar: screenAudio.ts → superseded): um espectador
-        // pode ter entrado durante o getDisplayMedia (o envio H.264 dele ainda nao mandou nada). Desiste sem mexer na
-        // captura no ar: so a nova para. Daqui ate a troca, quem pede para assistir espera (deferredJoins) e recebe a
-        // captura nova: nada novo comeca no envio que o stopCapture vai desmontar
+        // pode ter entrado durante o getDisplayMedia (o envio H.264 dele ainda nao mandou nada), ou a placa travou nesse meio
+        // tempo (noGpuSendText: a captura nova recusaria todo mundo). Desiste sem mexer na captura no ar: so a nova para. Daqui
+        // ate a troca, quem pede para assistir espera (deferredJoins) e recebe a captura nova: nada novo comeca no envio que o
+        // stopCapture vai desmontar
         const onAir = rt.local;
-        const late = onAir && recaptureLock(qualityLockOf(onAir), onAir.source.id === source.id);
+        const late = onAir && (recaptureLock(qualityLockOf(onAir), onAir.source.id === source.id) ?? noGpuSendText());
         if (late) {
             stream.getTracks().forEach(t => t.stop());
             throw new Error(late);
@@ -1196,6 +1198,9 @@ function vp9ByHand(): boolean {
 /** Os mimeTypes do VP8/VP9 (o libvpx, por software). */
 const SOFTWARE_MIME = /^video\/vp[89]$/i;
 
+/** O nome de cada codec nos textos da barra ("H.264", nao "H264"). */
+const CODEC_LABEL: Record<VideoCodecName, string> = { h264: "H.264", ...HW_ONLY_LABEL, vp9: "VP9", vp8: "VP8" };
+
 /**
  * Uma decisao pela placa (H.264, H.265, AV1) com o VP8/VP9 (`mime`) no ar, sem o VP9 escolhido na mao: so o libvpx soltando
  * quadros tira o espectador (o VP9 pela placa, ou sem quadros ainda, espera a proxima rodada), entao o tick continua lendo
@@ -1313,16 +1318,29 @@ export function qualityChangeBlocked(): string | null {
     return rt.local ? qualityLockOf(rt.local) : null;
 }
 
+/** A troca de fonte ou de qualidade recusada com a placa travada nesta sessao (noGpuSendText): a live no ar fica como esta. */
+export const RECAPTURE_STUCK_TEXT = "A placa de vídeo travou nesta sessão: para trocar a fonte ou a qualidade, reinicie o Discord. Quem está assistindo continua como está.";
+
 /**
  * Por que este PC nao comeca a transmitir agora (o texto da barra; null = pode): sem nenhum encoder pela placa (whyNoGpuSendHere),
- * a nao ser com o VP9 escolhido na mao. O H.264 da placa travado (h264HwStuck) so bloqueia uma live nova: com uma no ar, a
- * troca segue as regras dela (recaptureLock). startStreaming e o seletor de fonte (actions.ts → noGpuSendText).
+ * a nao ser com o VP9 escolhido na mao. startStreaming e o seletor de fonte (actions.ts → noGpuSendText).
+ * - Com uma live no ar (trocar a fonte ou a qualidade), o H.264 da placa travado (h264HwStuck) nao entra no motivo de
+ *   sempre, mas se a captura nova nao teria caminho pela placa por causa dele (o sendTo recusaria cada espectador saudavel,
+ *   e o aviso nem iria para a barra: noteLeftOut), a troca e recusada (RECAPTURE_STUCK_TEXT). A live no ar nao e mexida.
+ * - Live nova num Discord sem H.264 (h264Unavailable) com o "travou" do H.265 salvo (h265StuckRecord): o H.265 e o unico
+ *   formato pela placa e esta desligado; a live nem comeca, com o botao que testa ele de novo (que a pagina mostra). Uma sonda
+ *   segurando a placa (h264HwProbing, ex.: esse teste rodando) nao bloqueia: so por enquanto, como no whyNoGpuSendHere.
  */
 export function noGpuSendText(): string | null {
     if (vp9ByHand()) return null;
     const caps = getLocalCaps();
-    const why = whyNoGpuSendHere(rt.local ? { ...caps, h264HwStuck: false } : caps, settings.store.codec as CodecSetting);
-    return why ? NO_GPU_SEND_TEXT(why) : null;
+    const setting = settings.store.codec as CodecSetting;
+    const why = whyNoGpuSendHere(rt.local ? { ...caps, h264HwStuck: false } : caps, setting);
+    if (why) return NO_GPU_SEND_TEXT(why);
+    if (rt.local) return whyNoGpuSendHere(caps, setting) ? RECAPTURE_STUCK_TEXT : null;
+    const h265 = h264Unavailable(caps) && !caps.h264HwProbing ? h265StuckRecord() : null;
+    return h265 ? NO_GPU_SEND_TEXT(`o H.265 da placa travou neste PC em ${shortDate(h265.at)}, e este Discord não oferece H.264. Dá para testar a placa de novo `
+        + "pelo botão \"Tentar a placa de vídeo de novo\" nas configurações do Telinha") : null;
 }
 
 /** Pedido para assistir com a sonda WebCodecs segurando a placa (waitForProbe): de quanto em quanto o sendTo tenta de novo, e ate quando. */
@@ -1399,9 +1417,13 @@ function sendTo(peerId: PeerId, carried?: CarriedCodec) {
         const choice = chooseGpuCodec(entry.presence?.caps, settings.store.codec as CodecSetting, getLocalCaps());
         if (choice.refused !== undefined) {
             // a sonda WebCodecs segura a placa so por enquanto: espera, em vez de recusar com um motivo que logo deixa de valer
-            if (isH264HwProbing() && waitForProbe(peerId, waitedSince)) return;
+            const probing = isH264HwProbing();
+            if (probing && waitForProbe(peerId, waitedSince)) return;
             logThrottled(`watch-nogpu:${peerId}`, "warn", `${peerLabel(peerId)} pediu para assistir, mas não há formato pela placa de vídeo para ele (${choice.refused}): recusado`);
-            noteLeftOut(`${nameOf(peerId)} ficou de fora da live: ${choice.refused}. Para ele assistir pelo processador, escolha VP9 em "Formato de vídeo".`);
+            // a espera pela sonda passou do limite: e temporario, entao o aviso pede para ele tentar de novo (nao o VP9 na mao)
+            noteLeftOut(probing
+                ? `${nameOf(peerId)} ficou de fora: a placa de vídeo estava sendo testada. Peça para ele tentar assistir de novo em alguns segundos.`
+                : `${nameOf(peerId)} ficou de fora da live: ${choice.refused}. Para ele assistir pelo processador, escolha VP9 em "Formato de vídeo".`);
             deny(peerId, "nogpu");
             return;
         }
@@ -2153,8 +2175,9 @@ function moveOffHwOnly(codec: HwOnlyCodec, peerId: PeerId, local: LocalCapture, 
         return;
     }
     log[level](`${head}; trocando para ${next.codec.toUpperCase()} só para ${peerLabel(peerId)}.`);
-    // o encoder no ar e o de software (libaom; o H.265 fora da placa): se a troca nao der, ele nao fica no processador
-    void switchSendCodec(peerId, local, send, next, `${dropWhy}, e a troca para ${next.codec.toUpperCase()} não deu certo`);
+    // o encoder no ar e o de software (libaom; o H.265 fora da placa): se a troca nao der, ele nao fica no processador. O
+    // texto vai para a barra: o rotulo com ponto (H.264, H.265)
+    void switchSendCodec(peerId, local, send, next, `${dropWhy}, e a troca para ${CODEC_LABEL[next.codec]} não deu certo`);
 }
 
 /**
@@ -2237,6 +2260,9 @@ async function switchSendCodec(peerId: PeerId, local: LocalCapture, send: Viewer
             error = errorText(e);
         }
     }
+    // a 2a tentativa esperou o setParameters: nesse meio tempo a qualidade ou a fonte mudou (stopCapture + sendTo: um envio
+    // novo e saudavel para ele) ou a transmissao parou. Este envio ja nao existe: nada de tirar o espectador do envio novo
+    if (sends.get(peerId) !== send || rt.local !== local) return false;
     if (softwareInAir && !vp9ByHand()) {
         log.warn(`Não deu para trocar ${label} para ${name} (${error}), e o encoder no ar é o do processador.`);
         dropNoGpu(peerId, softwareInAir);

@@ -19,9 +19,9 @@ import { pluginSettings } from "@test/fakes/vencord";
 import { negotiatedCodecs, rtpCapabilities, videoSenderStats } from "@test/fakes/webrtc";
 import { connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
 
-import { getLocalCaps, setH265ProbeOk } from "./codec";
+import { getLocalCaps, NO_GPU_SEND_TEXT, setH264HwProbing, setH265ProbeOk } from "./codec";
 import { rt } from "./context";
-import { onCodecRequest, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
+import { noGpuSendText, onCodecRequest, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
 import { h265ProbeRecord, resetHwOnlySendFailuresForTests } from "./stuckEncoder";
 
 const NVENC_HEVC = "MediaFoundationVideoEncodeAccelerator (NVIDIA HEVC Encoder MFT)";
@@ -197,4 +197,34 @@ test("quem assiste nao decodificou o H.265 e pediu VP9: sem reserva H.264 pela p
     assert.equal(w.sender.encoding.codec?.mimeType, "video/VP9");
     assert.ok(rt.local?.viewers.has(w.peerId));
     assert.equal(rt.lastError, null);
+});
+
+// por ultimo: para a transmissao do arquivo
+test("live nova com o \"travou\" do H.265 salvo (num Discord sem H.264, o unico formato pela placa): nem comeca, com o botao para testar de novo", async () => {
+    stopStreaming();
+    pluginSettings.set("hwH265Probe", { at: AT, env: {}, verdict: "broken", detail: "o encoder da placa de vídeo travou numa transmissão em H.265", codec: "hvc1.1.6.L123.B0", source: "stream", v: 2 });
+    setH265ProbeOk(false);
+    const text = NO_GPU_SEND_TEXT("o H.265 da placa travou neste PC em 02/11, e este Discord não oferece H.264. Dá para testar a placa de novo pelo botão "
+        + "\"Tentar a placa de vídeo de novo\" nas configurações do Telinha");
+    try {
+        // antes, a live comecava (o H.265 travado nao conta como h264HwStuck) e cada espectador era recusado
+        assert.equal(noGpuSendText(), text);
+        await assert.rejects(startStreaming(screenOptions()), { message: text });
+        assert.equal(rt.local, null, "nada no ar");
+        assert.equal(rt.lastError, text);
+        // uma sonda segurando a placa (ex.: o teste do botao rodando): so por enquanto, nao bloqueia
+        setH264HwProbing(true);
+        assert.equal(noGpuSendText(), null);
+        setH264HwProbing(false);
+        // com o VP9 escolhido na mao (o processador), comeca; com a live no ar, isto nao vale (so live nova)
+        vp9ByHand();
+        assert.equal(noGpuSendText(), null);
+        await startStreaming(screenOptions());
+        assert.ok(rt.local, "no ar com o VP9 na mao");
+        pluginSettings.set("codec", "auto");
+        assert.equal(noGpuSendText(), null, "so live nova");
+    } finally {
+        setH264HwProbing(false);
+        pluginSettings.set("codec", "auto");
+    }
 });

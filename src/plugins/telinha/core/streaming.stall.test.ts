@@ -26,13 +26,13 @@ import { rt } from "@plugins/telinha/core/context";
 import { pluginSettings } from "@test/fakes/vencord";
 import { type FakeRTCPeerConnection, type FakeRTCRtpSender, type StatsEntry, videoSenderStats } from "@test/fakes/webrtc";
 import {
-    connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, streamsTo, turns, videoSenderOf
+    connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, streamsTo, turns, videoSenderOf, windowOptions
 } from "@test/helpers/wpb-streaming";
 
-import { getLocalCaps, isH264HwStuck, setH264HwStuck } from "./codec";
+import { getLocalCaps, isH264HwStuck, NO_GPU_SEND_TEXT, setH264HwStuck } from "./codec";
 import { isContained } from "./peerConnection";
 import { STATS_LINE_RE } from "./statsLog";
-import { H264_STALL_MS, sendPlanFor, SENT_MIN_BYTES, startStreaming, stopStreaming } from "./streaming";
+import { H264_STALL_MS, noGpuSendText, RECAPTURE_STUCK_TEXT, sendPlanFor, SENT_MIN_BYTES, startStreaming, stopStreaming } from "./streaming";
 import { STUCK_NOTICE, STUCK_NOTICE_PINNED, stuckEncoderDiagnostics, stuckRecord } from "./stuckEncoder";
 
 /** O encoder do log das 02:54 (placa AMD, Telinha 0.2.6). */
@@ -281,8 +281,29 @@ describe("H.264 que nao sai do PC (checkStall)", () => {
         assert.deepEqual(repliesTo(rig.room, lateId).at(-1), { op: "denied", reason: "nogpu" });
         assert.ok(!rt.local?.viewers.has(lateId));
         assert.ok(since().some(l => l.includes("não há formato pela placa de vídeo para ele") && l.includes("recusado")));
+        // o motivo do travamento desta sessao manda reiniciar: o botao "Tentar a placa de vídeo de novo" so responderia "reinicie"
+        const refusal = since().find(l => l.startsWith(`depois (${lateId.slice(0, 6)}) pediu para assistir, mas não há formato`)) ?? "";
+        assert.ok(refusal.includes("a placa de vídeo travou nesta sessão e o H.264 dela fica desligado: reinicie o Discord (feche por completo e abra de novo)"), refusal);
+        assert.ok(!refusal.includes("Tentar a placa de vídeo de novo"), refusal);
         // com a placa travada nesta sessao, o aviso dela ("reinicie o Discord") fica na barra: o de quem ficou de fora vai so para o log
         assert.equal(rt.lastError, STUCK_NOTICE, "o aviso do travamento nao some da barra");
+        // uma live nova (depois de parar esta) tambem nao cita o botao: noGpuSendText sem a live no ar (whyNoGpuSendHere)
+        const onAir = rt.local;
+        rt.local = null;
+        try {
+            assert.equal(noGpuSendText(), NO_GPU_SEND_TEXT("a placa de vídeo travou nesta sessão e o H.264 dela fica desligado: reinicie o Discord (feche por completo e abra de novo)"));
+        } finally {
+            rt.local = onAir;
+        }
+        // com a live no ar, trocar a fonte (outra que a do ar) e recusado: a captura nova nao teria caminho pela placa e
+        // tiraria todo mundo (o "leo" saudavel continua); a live no ar fica como esta
+        const removalsLeo = removalsFrom(rig.room, other.peerId).length;
+        await assert.rejects(startStreaming(windowOptions()), { message: RECAPTURE_STUCK_TEXT });
+        assert.equal(rt.local, onAir, "nada capturado de novo");
+        assert.ok(rt.local?.viewers.has(other.peerId), "o saudavel continua assistindo");
+        assert.equal(removalsFrom(rig.room, other.peerId).length, removalsLeo);
+        assert.equal(rt.lastError, RECAPTURE_STUCK_TEXT);
+        rt.lastError = STUCK_NOTICE;
 
         // ele para de assistir: sem removeStream (a transmissao e so de tela, sem audio para cortar)
         stopWatching(v);

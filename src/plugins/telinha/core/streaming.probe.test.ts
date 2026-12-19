@@ -9,8 +9,8 @@
 // mas o encoder WebCodecs dela nunca solta um pacote (Worker falso, @test/fakes/worker). A parte nativa e antiga (sem
 // gpuEnvironment: o Discord ainda nao reiniciou depois da atualizacao), entao a placa vem do WebGPU. Resultado: antes da
 // 1a transmissao o PC ja esta marcado e a transmissao nem comeca (codec.ts → whyNoGpuSendHere: sem H.264 na placa nem um
-// espectador ideal teria formato pela placa; antes ela comecava e todo espectador era recusado, "nogpu"), com o motivo e o
-// botao para tentar de novo; nenhum encoder H.264 do WebRTC e criado; o Worker preso nunca e terminado. Enquanto a sonda
+// espectador ideal teria formato pela placa; antes ela comecava e todo espectador era recusado, "nogpu"), com o motivo e
+// "reinicie o Discord" (a sonda travou nesta sessao); nenhum encoder H.264 do WebRTC e criado; o Worker preso nunca e terminado. Enquanto a sonda
 // roda, o H.264 da placa tambem fica desligado.
 // Rodar:  pnpm test:file src/plugins/telinha/core/streaming.probe.test.ts  (todos: pnpm test:unit)
 
@@ -50,7 +50,7 @@ after(async () => {
     delete nav.gpu;
 });
 
-test("a sonda trava antes da 1a transmissao: o PC fica marcado e a transmissao nem comeca (sem formato pela placa, com o botao para tentar de novo); o Worker preso fica", async () => {
+test("a sonda trava antes da 1a transmissao: o PC fica marcado e a transmissao nem comeca (sem formato pela placa, com \"reinicie o Discord\"); o Worker preso fica", async () => {
     rig = createRig({
         beforeSession: rtc => {
             rtc.mediaCapabilities.hwEncode = ["42001f"];
@@ -90,14 +90,15 @@ test("a sonda trava antes da 1a transmissao: o PC fica marcado e a transmissao n
     assert.ok(stuckEncoderDiagnostics().includes("(placa via webgpu)"));
 
     // a 1a transmissao: este PC nao codifica pela placa nem para um espectador ideal (o H.264 travou; o H.265/AV1 dependem
-    // dele): a live nem comeca (antes comecava e todo espectador era recusado, "nogpu"), com o motivo e o botao para tentar de novo
-    const STUCK = "o H.264 da placa está desligado neste PC (a placa travou com ele; dá para tentar de novo pelo botão "
-        + "\"Tentar a placa de vídeo de novo\" nas configurações do Telinha)";
+    // dele): a live nem comeca (antes comecava e todo espectador era recusado, "nogpu"), com o motivo. A sonda travou NESTA
+    // sessao (um encoder dela pode estar preso na placa): o botao so responderia "reinicie", entao o motivo manda reiniciar
+    const STUCK = "a placa de vídeo travou nesta sessão e o H.264 dela fica desligado: reinicie o Discord (feche por completo e abra de novo)";
     await enterCall(rig, []);
     pluginSettings.set("requireVerifiedIdentity", false);
     await assert.rejects(startStreaming(screenOptions()), { message: NO_GPU_SEND_TEXT(STUCK) });
     assert.equal(rt.local, null, "nada no ar");
     assert.equal(rt.lastError, NO_GPU_SEND_TEXT(STUCK));
+    assert.ok(!rt.lastError?.includes("Tentar a placa de vídeo de novo"), "o botao so responderia \"reinicie\" nesta sessao");
     // com o VP9 escolhido na mao (o processador, a unica excecao), comeca
     pluginSettings.set("codec", "vp9");
     try {

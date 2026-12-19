@@ -104,8 +104,8 @@ describe("H.265 fixado: decisao e versoes", () => {
         assert.equal(chooseCodec(BOTH, "h265", old as LocalCodecCaps).codec, "h264");
     });
 
-    test("a placa travada, uma sonda segurando o H.264 ou as quedas (h264HwEncode false): VP9 (a placa AMD nunca cria um encoder H.265)", () => {
-        assert.equal(whyNoH265(BOTH, pc({ h264HwEncode: false })), "o H.264 da placa está desligado neste PC (travou, sonda rodando ou quedas para software), e o H.265 vai junto");
+    test("a placa travada ou uma sonda segurando o H.264 (h264HwEncode false): VP9 (a placa AMD nunca cria um encoder H.265)", () => {
+        assert.equal(whyNoH265(BOTH, pc({ h264HwEncode: false })), "o H.264 da placa está desligado neste PC (travou ou sonda rodando), e o H.265 vai junto");
     });
 });
 
