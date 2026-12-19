@@ -103,6 +103,40 @@ describe("startStreaming: validacao e erros de captura", () => {
         assert.equal(getStreamAccess(), null);
     });
 
+    // a call ja foi aberta pelo teste das opcoes invalidas (a sala segue ate o fim do arquivo)
+    describe("aceleracao de hardware do Discord", () => {
+        const HW_OFF = "A aceleração de hardware do Discord está desligada: sem ela, o Telinha não transmite. Ligue em Configurações > Avançado > Aceleração de hardware (o Discord reinicia).";
+        const g = globalThis as { DiscordNative?: unknown; };
+        afterEach(() => {
+            delete g.DiscordNative;
+            rig.rtc.mediaDevices.displayMediaCalls.length = 0; // os testes seguintes contam as capturas desde zero
+        });
+
+        test("desligada: recusa com o aviso e nao abre a captura", async () => {
+            g.DiscordNative = { gpuSettings: { getEnableHardwareAcceleration: () => false } };
+            const before = callsOf("prepareDisplayMedia").length;
+            const captures = rig.rtc.mediaDevices.displayMediaCalls.length;
+            await assert.rejects(startStreaming(screenOptions()), { message: HW_OFF });
+            assert.equal(getState().lastError, HW_OFF);
+            assert.equal(rig.rtc.mediaDevices.displayMediaCalls.length, captures);
+            assert.equal(callsOf("prepareDisplayMedia").length, before);
+            assert.equal(getState().local, null);
+        });
+
+        for (const [name, native] of [
+            ["ligada", { gpuSettings: { getEnableHardwareAcceleration: () => true } }],
+            ["desconhecida (null)", undefined]
+        ] as const) {
+            test(`${name}: transmite normalmente`, async () => {
+                if (native) g.DiscordNative = native;
+                const before = callsOf("prepareDisplayMedia").length;
+                await startStreaming(screenOptions());
+                assert.equal(callsOf("prepareDisplayMedia").length, before + 1);
+                assert.ok(getState().local);
+            });
+        }
+    });
+
     test("outro pedido enquanto a captura abre: 'ja esta sendo iniciada', e o primeiro segue", async () => {
         let release!: (ok: boolean) => void;
         rig.native.telinha.prepareDisplayMedia = () => new Promise<boolean>(resolve => {

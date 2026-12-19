@@ -9,6 +9,7 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import { FormSwitch } from "@components/FormSwitch";
 import { Paragraph } from "@components/Paragraph";
 import { getScreenAudioStatus, isPipeWireSource, listSources, recaptureLock, screenAudioSupported, startStreaming } from "@plugins/telinha/actions";
+import { discordHwAccelSetting } from "@plugins/telinha/core/hwAccel";
 import { HINT_2K, qualityOf, splitQuality } from "@plugins/telinha/core/quality/choice";
 import { onScreenAudioHelperProblem, refreshScreenAudioChromium, type ScreenAudioChromium, screenAudioFlagState } from "@plugins/telinha/core/screenAudioChromium";
 import { getState, useTelinhaState } from "@plugins/telinha/store";
@@ -18,9 +19,11 @@ import { Modal, openModal, Select, showToast, useEffect, useState } from "@webpa
 
 import { AccessPicker, accessReady } from "./AccessPicker";
 import { cl, defaultAccess, defaultQuality, errorText, FPS_OPTIONS, inVoiceChannel, logger, RESOLUTION_OPTIONS, shareAudioByDefault } from "./common";
+import { EnableHwAccelButton } from "./WatchGate";
 
 type Kind = CaptureSource["kind"];
 
+const HWACCEL_OFF_TEXT = "A aceleração de hardware do Discord está desligada: sem ela, o Telinha não transmite. Ligue-a para escolher o que transmitir.";
 const WINDOW_AUDIO_NOTE = "Envia junto o som do aplicativo dessa janela.";
 const CHROMIUM_AUDIO_NOTE = "Vai todo o som do PC, menos o do Discord (seus amigos não ouvem a própria voz). O som sai pelo próprio Discord.";
 const SCREEN_AUDIO_NOTE = "Vai todo o som do PC, menos o do Discord (seus amigos não ouvem a própria voz).";
@@ -171,8 +174,16 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
         }
     };
 
+    const hwAccelOff = discordHwAccelSetting() === false;
     let body;
-    if (!sources && loadError) {
+    if (hwAccelOff) {
+        body = (
+            <div className={cl("empty")} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+                <Paragraph>{HWACCEL_OFF_TEXT}</Paragraph>
+                <EnableHwAccelButton />
+            </div>
+        );
+    } else if (!sources && loadError) {
         body = <Paragraph className={cl("empty")}>Não foi possível listar telas e janelas: {loadError}</Paragraph>;
     } else if (!sources) {
         body = <Paragraph className={cl("empty")}>Carregando telas e janelas…</Paragraph>;

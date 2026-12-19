@@ -37,6 +37,7 @@ import {
 } from "./codec";
 import { blockOf, captureTrackOf, getPc, type LocalCapture, peerLabel, publish, rt, setLastError } from "./context";
 import { DUAL_GPU_BAR_SUFFIX } from "./gpuAdapters";
+import { discordHwAccelSetting } from "./hwAccel";
 import { isIdentityConfigured } from "./identity/config";
 import { type ApprovalInput, identityRequiresApproval } from "./identity/policy";
 import { currentLiveWeight, liveWeightTick, startLiveWeight, stopLiveWeight } from "./liveWeight";
@@ -354,6 +355,8 @@ async function recheckChromiumAudio(native: TelinhaNative, stream: MediaStream, 
     return true;
 }
 
+const HWACCEL_OFF_TEXT = "A aceleração de hardware do Discord está desligada: sem ela, o Telinha não transmite. Ligue em Configurações > Avançado > Aceleração de hardware (o Discord reinicia).";
+
 export async function startStreaming(opts: StreamOptions): Promise<void> {
     if (starting) {
         // vai para lastError como as outras recusas (a barra e o seletor de fonte mostram o motivo); a partida em curso o limpa ao terminar
@@ -365,6 +368,11 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         const msg = "Entre em um canal de voz para transmitir.";
         setLastError(msg);
         throw new Error(msg);
+    }
+
+    if (discordHwAccelSetting() === false) {
+        setLastError(HWACCEL_OFF_TEXT);
+        throw new Error(HWACCEL_OFF_TEXT);
     }
 
     const { source, profile, access: chosenAccess } = validateOptions(opts);

@@ -400,6 +400,48 @@ describe("SourcePickerModal: a lista e as opcoes", () => {
     });
 });
 
+describe("SourcePickerModal: aceleracao de hardware do Discord", () => {
+    const g = globalThis as { DiscordNative?: unknown; };
+    const gpu = (on: boolean) => ({ gpuSettings: { getEnableHardwareAcceleration: () => on, setEnableHardwareAcceleration: () => undefined } });
+
+    beforeEach(() => {
+        resetVencordFakes();
+        resetScreenAudioChromiumForTests();
+        resetState();
+        SelectedChannelStore.setVoiceChannel(VOICE_CHANNEL_ID);
+    });
+
+    afterEach(() => {
+        delete g.DiscordNative;
+        assert.deepEqual(caughtErrors, [], "nenhum componente quebrou");
+    });
+
+    function open(t: { after(fn: () => void): void; }) {
+        const native = installNative({ listSources: sources(SCREEN, GAME) });
+        t.after(() => native.restore());
+        return openInHost(openSourcePicker);
+    }
+
+    test("desligada: mostra o aviso e o botao de ligar, no lugar da grade", async t => {
+        g.DiscordNative = gpu(false);
+        open(t);
+        await settle();
+        screen.getByText(/A aceleração de hardware do Discord está desligada/);
+        screen.getByRole("button", { name: "Ligar aceleração e reiniciar o Discord" });
+        assert.ok(!screen.queryByTitle("Jogo"), "nao deveria existir: cartao 'Jogo'");
+    });
+
+    for (const [name, native] of [["ligada", gpu(true)], ["desconhecida", undefined]] as const) {
+        test(`${name}: o seletor mostra a grade como sempre`, async t => {
+            if (native) g.DiscordNative = native;
+            open(t);
+            await settle();
+            card("Jogo");
+            assert.ok(!screen.queryByRole("button", { name: "Ligar aceleração e reiniciar o Discord" }), "nao deveria existir: botao de ligar");
+        });
+    }
+});
+
 describe("SourcePickerModal: Trocar com a captura bloqueada (streaming.ts → recaptureLock)", () => {
     const STARTING = "A qualidade pode mudar assim que o vídeo começar a sair para todos (alguns segundos)";
     const STUCK = "A placa de vídeo travou num envio: a qualidade só pode mudar depois de reiniciar o Discord";
