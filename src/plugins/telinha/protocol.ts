@@ -67,6 +67,7 @@
 //        reason: "tooManyAttempts" } e a conexao e o discordUserId ficam bloqueados ate a transmissao acabar.
 //    - novos motivos de "denied": "friendsOnly" (verificado, mas nao e amigo), "notVerified" (modo
 //      "friends" e o espectador nao provou a identidade), "tooManyAttempts".
+//    - motivo "nogpu": nenhum formato pela placa de vídeo para este espectador (o Telinha não transmite pelo processador); Telinha antigo mostra o genérico "recusou".
 //    Compatibilidade: a v0.1.0 ignora `stream.access` e { op: "password" } (parseWatchReply dela so conhece
 //    pending/denied): como espectadora de uma transmissao com senha, o pedido dela expira sem resposta; os
 //    motivos novos viram "declined" nela.
@@ -287,7 +288,7 @@ export type WatchMessage =
     | { op: "stop"; };
 
 /** Motivo de uma recusa do transmissor (WatchReplyMessage "denied"). */
-export type WatchDeniedReason = "kicked" | "declined" | "timeout" | "duplicate" | "friendsOnly" | "notVerified" | "tooManyAttempts";
+export type WatchDeniedReason = "kicked" | "declined" | "timeout" | "duplicate" | "friendsOnly" | "notVerified" | "tooManyAttempts" | "nogpu";
 
 /** Resposta do transmissor para o espectador, na mesma acao "watch" (ver os passos 5 e 7 no topo). */
 export type WatchReplyMessage =
@@ -447,7 +448,7 @@ export function parseWatchRequest(data: unknown): WatchMessage | null {
     return typeof proof === "string" && PASSWORD_PROOF_RE.test(proof) ? { op: "start", proof } : { op: "start" };
 }
 
-const DENIED_REASONS: readonly WatchDeniedReason[] = ["kicked", "declined", "timeout", "duplicate", "friendsOnly", "notVerified", "tooManyAttempts"];
+const DENIED_REASONS: readonly WatchDeniedReason[] = ["kicked", "declined", "timeout", "duplicate", "friendsOnly", "notVerified", "tooManyAttempts", "nogpu"];
 
 /**
  * Valida a resposta do transmissor; motivo desconhecido (versao futura) vira "declined". { op: "password" } sem
