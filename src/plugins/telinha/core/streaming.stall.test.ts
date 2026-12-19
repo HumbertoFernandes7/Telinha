@@ -26,10 +26,10 @@ import { rt } from "@plugins/telinha/core/context";
 import { pluginSettings } from "@test/fakes/vencord";
 import { type FakeRTCPeerConnection, type FakeRTCRtpSender, type StatsEntry, videoSenderStats } from "@test/fakes/webrtc";
 import {
-    connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf
+    connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, streamsTo, turns, videoSenderOf
 } from "@test/helpers/wpb-streaming";
 
-import { getLocalCaps } from "./codec";
+import { getLocalCaps, isH264HwStuck, setH264HwStuck } from "./codec";
 import { isContained } from "./peerConnection";
 import { STATS_LINE_RE } from "./statsLog";
 import { H264_STALL_MS, sendPlanFor, SENT_MIN_BYTES, startStreaming, stopStreaming } from "./streaming";
@@ -51,6 +51,9 @@ interface TestViewer {
 /** Um espectador novo (decodifica H.264 por hardware) que pede para assistir. */
 async function watcher(name: string): Promise<TestViewer> {
     seq++;
+    // a placa marcada como travada por um teste anterior recusaria o espectador novo (so ha H.264 pela placa, ou recusa): volta
+    // a placa para cada espectador novo, e o teste mexe so no envio dele
+    if (isH264HwStuck()) setH264HwStuck(false);
     const peerId = `s${name}`;
     const pc = await connectViewer(rig, peerId, String(810_000_000_000_000_000n + BigInt(seq)), name, { h264HwDecode: true });
     rig.room.receive("watch", { op: "start" }, peerId);
@@ -269,9 +272,18 @@ describe("H.264 que nao sai do PC (checkStall)", () => {
 
         assert.ok(stuckEncoderDiagnostics().includes("travou nesta sessão: sim (1 conexão contida)"));
 
-        // os proximos ja comecam em VP9 (nenhum encoder H.264 da placa e criado)
-        const next = await watcher("depois");
-        assert.equal(sendPlanFor(next.peerId)?.codec, "vp9");
+        // os proximos nao comecam em VP9 por conta propria (nenhum encoder H.264 da placa e criado): sao recusados, "nogpu"
+        seq++;
+        const lateId = "sdepois";
+        await connectViewer(rig, lateId, String(810_000_000_000_000_000n + BigInt(seq)), "depois", { h264HwDecode: true });
+        const streamsBefore = streamsTo(rig.room, lateId).length;
+        rig.room.receive("watch", { op: "start" }, lateId);
+        await turns();
+        assert.equal(streamsTo(rig.room, lateId).length, streamsBefore, "nenhum stream para ele");
+        assert.deepEqual(repliesTo(rig.room, lateId).at(-1), { op: "denied", reason: "nogpu" });
+        assert.ok(!rt.local?.viewers.has(lateId));
+        assert.ok(since().some(l => l.includes("não há formato pela placa de vídeo para ele") && l.includes("recusado")));
+        assert.ok(rt.lastError?.includes("ficou de fora da live") && rt.lastError.includes("escolha VP9"), rt.lastError ?? "sem aviso");
 
         // ele para de assistir: sem removeStream (a transmissao e so de tela, sem audio para cortar)
         stopWatching(v);

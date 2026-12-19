@@ -8,8 +8,8 @@
 // runStartupProbe → encoderProbe.ts), num PC como o do amigo em 31/10: a sonda de codecs diz que a placa codifica H.264,
 // mas o encoder WebCodecs dela nunca solta um pacote (Worker falso, @test/fakes/worker). A parte nativa e antiga (sem
 // gpuEnvironment: o Discord ainda nao reiniciou depois da atualizacao), entao a placa vem do WebGPU. Resultado: antes da
-// 1a transmissao o PC ja esta marcado, o 1o espectador recebe VP9 e nenhum encoder H.264 do WebRTC e criado; o Worker
-// preso nunca e terminado. Enquanto a sonda roda, o automatico tambem vai de VP9.
+// 1a transmissao o PC ja esta marcado, o 1o espectador e recusado ("nogpu": sem H.264 na placa nao ha formato automatico) e nenhum encoder H.264 do WebRTC e criado; o Worker
+// preso nunca e terminado. Enquanto a sonda roda, o H.264 da placa tambem fica desligado.
 // Rodar:  pnpm test:file src/plugins/telinha/core/streaming.probe.test.ts  (todos: pnpm test:unit)
 
 import "@test/fakes/dom";
@@ -20,11 +20,12 @@ import { after, before, test } from "node:test";
 import { getEventLog } from "@plugins/telinha/store";
 import { pluginSettings } from "@test/fakes/vencord";
 import { installWorker, stuckProbe, type WorkerEnv } from "@test/fakes/worker";
-import { connectViewer, createRig, destroyRig, enterCall, screenOptions, type StreamingRig, turns } from "@test/helpers/wpb-streaming";
+import { connectViewer, createRig, destroyRig, enterCall, repliesTo, screenOptions, type StreamingRig, streamsTo, turns } from "@test/helpers/wpb-streaming";
 
 import { getLocalCaps } from "./codec";
+import { rt } from "./context";
 import { ENCODER_PROBE_TIMING } from "./encoderProbe";
-import { sendPlanFor, startStreaming, stopStreaming } from "./streaming";
+import { startStreaming, stopStreaming } from "./streaming";
 import { PROBE_START, probeRecord, stuckEncoderDiagnostics, stuckRecord } from "./stuckEncoder";
 
 let rig: StreamingRig;
@@ -47,7 +48,7 @@ after(async () => {
     delete nav.gpu;
 });
 
-test("a sonda trava antes da 1a transmissao: o PC fica marcado e o 1o espectador ja recebe VP9; o Worker preso fica", async () => {
+test("a sonda trava antes da 1a transmissao: o PC fica marcado e o 1o espectador e recusado (sem formato pela placa); o Worker preso fica", async () => {
     rig = createRig({
         beforeSession: rtc => {
             rtc.mediaCapabilities.hwEncode = ["42001f"];
@@ -86,13 +87,16 @@ test("a sonda trava antes da 1a transmissao: o PC fica marcado e o 1o espectador
     assert.ok(caps[0].includes("; sonda WebCodecs H.264 placa: travou (nenhum pacote em 10 s desde o 1º quadro (o flush() não terminou); confirmado na 2ª rodada)"), caps[0]);
     assert.ok(stuckEncoderDiagnostics().includes("(placa via webgpu)"));
 
-    // a 1a transmissao: o espectador decodifica H.264 na placa, mas recebe VP9
+    // a 1a transmissao: o espectador decodifica H.264 na placa, mas este PC nao codifica: recusado, sem VP9 pelo processador
     await enterCall(rig, []);
     pluginSettings.set("requireVerifiedIdentity", false);
     await startStreaming(screenOptions());
     await connectViewer(rig, "pviewer", "840000000000000001", "amigo", { h264HwDecode: true });
     rig.room.receive("watch", { op: "start" }, "pviewer");
     await turns();
-    assert.equal(sendPlanFor("pviewer")?.codec, "vp9");
-    assert.ok(getEventLog().some(e => e.msg === "Enviando para amigo (pviewe): codec VP9 (automático: este PC não codifica H.264 por hardware → VP9)"));
+    assert.equal(streamsTo(rig.room, "pviewer").length, 0, "nenhum stream para ele");
+    assert.deepEqual(repliesTo(rig.room, "pviewer").at(-1), { op: "denied", reason: "nogpu" });
+    assert.ok(!rt.local?.viewers.has("pviewer"));
+    assert.ok(getEventLog().some(e => e.msg.startsWith("amigo (pviewe) pediu para assistir, mas não há formato pela placa de vídeo para ele (") && e.msg.endsWith("): recusado")));
+    assert.ok(rt.lastError?.startsWith("amigo ficou de fora da live: ") && rt.lastError.endsWith('Para ele assistir pelo processador, escolha VP9 em "Formato de vídeo".'), rt.lastError ?? "sem aviso");
 });

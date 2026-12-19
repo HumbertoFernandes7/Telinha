@@ -63,6 +63,8 @@ const lastPresenceTo = (peerId: string) => rig.room.sentOn("presence", peerId).a
 
 before(() => {
     rig = createRig();
+    // este PC nao tem H.264 na placa: o envio so existe com o VP9 escolhido na mao (o automatico recusa quem pede para assistir)
+    pluginSettings.set("codec", "vp9");
 });
 
 after(() => destroyRig(rig));
@@ -226,7 +228,7 @@ describe("startStreaming: validacao e erros de captura", () => {
 describe("startStreaming: tela, janela e audio", () => {
     // as linhas de modo da captura abaixo sao as das opcoes da placa de video desligadas (os padroes agora sao ligados)
     beforeEach(() => {
-        pluginSettings.load({ gpuCapture: false, gpuPriorityMode: "off" });
+        pluginSettings.load({ gpuCapture: false, gpuPriorityMode: "off", codec: "vp9" });
     });
 
     afterEach(() => {
@@ -725,7 +727,7 @@ describe("pedidos para assistir e o envio para cada espectador", () => {
         assert.equal(sender.params.degradationPreference, "balanced", "VP9: encoder por software");
         assert.deepEqual(getState().local?.viewers, ["peerE"]);
         assert.deepEqual(since(), [
-            "Enviando para edu (peerE): codec VP9 (automático: este PC não codifica H.264 por hardware → VP9)",
+            "Enviando para edu (peerE): codec VP9 (fixado nas configurações)",
             "Envio para edu (peerE): 1080p 60 fps, até 20000 kbps, encoder por software: equilibra resolução e fps (num soluço os dois cedem um pouco)"
         ]);
 
@@ -741,6 +743,33 @@ describe("pedidos para assistir e o envio para cada espectador", () => {
         // "stop" de quem nao assiste: nada a tirar
         rig.room.receive("watch", { op: "stop" }, "peerE");
         assert.equal(removalsFrom(rig.room, "peerE").length, 1);
+    });
+
+    test("sem H.264 na placa e sem o VP9 na mao: o pedido e recusado (nogpu), sem stream nem espectador; o aviso diz como liberar; com o VP9 escolhido, o mesmo pedido vai", async () => {
+        await connectViewer(rig, "peerG", ID.g, "gil", { h264HwDecode: true });
+        await startStreaming(screenOptions());
+        pluginSettings.set("codec", "auto");
+        const since = logMark();
+        try {
+            rig.room.receive("watch", { op: "start" }, "peerG");
+            await turns();
+            assert.equal(streamsTo(rig.room, "peerG").length, 0, "nenhum addStream");
+            assert.deepEqual(repliesTo(rig.room, "peerG").at(-1), { op: "denied", reason: "nogpu" });
+            assert.deepEqual(getState().local?.viewers, []);
+            assert.deepEqual(since().filter(l => l.includes("gil (peerG)")), [
+                "gil (peerG) pediu para assistir, mas não há formato pela placa de vídeo para ele (automático: este PC não codifica H.264 por hardware): recusado"
+            ]);
+            assert.equal(getState().lastError, 'gil ficou de fora da live: automático: este PC não codifica H.264 por hardware. Para ele assistir pelo processador, escolha VP9 em "Formato de vídeo".');
+        } finally {
+            pluginSettings.set("codec", "vp9");
+        }
+
+        // o VP9 escolhido na mao: o mesmo pedido, agora, vai em VP9
+        rig.room.receive("watch", { op: "start" }, "peerG");
+        await turns();
+        assert.equal(streamsTo(rig.room, "peerG").length, 1);
+        assert.deepEqual(getState().local?.viewers, ["peerG"]);
+        assert.equal(sendPlanFor("peerG")?.codec, "vp9");
     });
 
     test("2K a 60 fps numa tela de 1080p: o envio sai em 1080p (sem ampliar), ate 20 Mbps, e o log avisa uma vez", async () => {

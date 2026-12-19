@@ -32,7 +32,7 @@ import { ScreenAudioHelperError, startScreenAudioCapture } from "./audio/screenA
 import { captureEndedText, noteCaptureStarted, noteCaptureStopped, textureCaptureActive } from "./captureBoost";
 import { copyOnArrival, startCaptureCopy } from "./captureCopy";
 import {
-    AV1_HW_MIN_HEIGHT, chooseCodec, type CodecDecision, type EncoderReport, getLocalCaps, h264ReserveOf, HW_ONLY_LABEL, isForeignEncoder, isOffHardwareHwOnly, isSoftwareH264, isTransientSoftwareH264, noteH264Fallback,
+    AV1_HW_MIN_HEIGHT, chooseCodec, chooseGpuCodec, type CodecDecision, type EncoderReport, getLocalCaps, h264ReserveOf, HW_ONLY_LABEL, isForeignEncoder, isOffHardwareHwOnly, isSoftwareH264, isTransientSoftwareH264, noteH264Fallback,
     pickNegotiatedCodec, softwareFallback, whyNoHwOnlyHere
 } from "./codec";
 import { blockOf, captureTrackOf, getPc, type LocalCapture, peerLabel, publish, rt, setLastError } from "./context";
@@ -1181,12 +1181,17 @@ type CarriedCodec = Pick<ViewerSend, "decision" | "fellBack" | "codecRequested">
  * H.264 (fallBack, onCodecRequest), para o envio novo comecar nele. Sem isso, quem foi para o VP9 porque nao decodifica o
  * H.264 recebia o H.264 de novo e ficava na tela preta ate o proximo pedido dele (~10 s ou mais). Quem continua em H.264
  * (inclusive o fixado, depois de uma queda) recomeca do zero, com a checagem do envio novo (checkEncoder, checkStall).
+ * Codec por software (VP9/VP8) so e levado se o VP9 foi escolhido na mao; senao o sendTo decide de novo pela placa (e
+ * recusa, se nao houver).
  */
 function carryCodecs(viewers: readonly PeerId[]): Map<PeerId, CarriedCodec> {
     const carried = new Map<PeerId, CarriedCodec>();
+    const manualSoftware = settings.store.codec === "vp9" || settings.store.codec === "vp8";
     for (const peerId of viewers) {
         const send = sends.get(peerId);
         if (!send || send.stuck || send.decision.codec === "h264" || isHwOnlyCodec(send.decision.codec) || !(send.fellBack || send.codecRequested)) continue;
+        // o que sobra aqui e codec por software (VP9/VP8): so vai se o VP9 foi escolhido na mao
+        if (!manualSoftware) continue;
         carried.set(peerId, { decision: send.decision, fellBack: send.fellBack, codecRequested: send.codecRequested });
     }
     return carried;
@@ -1277,7 +1282,17 @@ function sendTo(peerId: PeerId, carried?: CarriedCodec) {
         return;
     }
 
-    const decision = carried?.decision ?? chooseCodec(entry.presence?.caps, settings.store.codec as CodecSetting, getLocalCaps());
+    let decision = carried?.decision;
+    if (!decision) {
+        const choice = chooseGpuCodec(entry.presence?.caps, settings.store.codec as CodecSetting, getLocalCaps());
+        if (choice.refused !== undefined) {
+            logThrottled(`watch-nogpu:${peerId}`, "warn", `${peerLabel(peerId)} pediu para assistir, mas não há formato pela placa de vídeo para ele (${choice.refused}): recusado`);
+            setLastError(`${nameOf(peerId)} ficou de fora da live: ${choice.refused}. Para ele assistir pelo processador, escolha VP9 em "Formato de vídeo".`);
+            deny(peerId, "nogpu");
+            return;
+        }
+        decision = choice.decision;
+    }
     const send: ViewerSend = { ...carried, decision, expectedKind: expectedKindFor(decision), startedAt: performance.now() };
     sends.set(peerId, send);
     local.viewers.add(peerId);

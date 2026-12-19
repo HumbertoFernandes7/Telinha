@@ -22,9 +22,9 @@ import { getState } from "@plugins/telinha/store";
 import { installWebAudio } from "@test/fakes/audio";
 import { pluginSettings } from "@test/fakes/vencord";
 import { captureStream, type FakeMediaStream, type FakeRTCPeerConnection, videoSenderStats } from "@test/fakes/webrtc";
-import { connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, screenOptions, seconds, type StreamingRig, turns, videoSenderOf, windowOptions } from "@test/helpers/wpb-streaming";
+import { connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf, windowOptions } from "@test/helpers/wpb-streaming";
 
-import { getLocalCaps } from "./codec";
+import { getLocalCaps, setH264HwStuck } from "./codec";
 import { H264_STALL_MS, QUALITY_LOCK_STARTING, QUALITY_LOCK_STUCK, qualityChangeBlocked, sendPlanFor, SENT_MIN_BYTES, startStreaming, stopStreaming } from "./streaming";
 
 const NVENC = "MediaFoundationVideoEncodeAccelerator (NVIDIA H.264 Encoder MFT)";
@@ -105,8 +105,38 @@ after(async () => {
 });
 
 describe("trocar a qualidade no ar", () => {
-    test("quem ja foi para o VP9 continua no VP9 na captura nova; quem esta no H.264 recomeca nele", async () => {
+    test("com o VP9 escolhido na mao: quem ja foi para o VP9 continua no VP9 na captura nova (carryCodecs); quem esta no H.264 recomeca pela regra do VP9 na mao", async () => {
         const a = await watcher("pediuvp9", SENDING);
+        await seconds(rig, 2);
+        rig.room.receive("codec", { codec: "vp9" }, a.peerId);
+        await turns();
+        assert.equal(sendPlanFor(a.peerId)?.codec, "vp9");
+        assert.equal(qualityChangeBlocked(), null, "o envio ja manda video");
+
+        pluginSettings.set("codec", "vp8"); // o VP8 guardado de versoes antigas vale como o VP9 na mao
+        try {
+            const before = rt.local;
+            const since = logMark();
+            await changeStreamQuality("720p30");
+            assert.notEqual(rt.local, before, "capturou de novo");
+            assert.equal(sendPlanFor(a.peerId)?.codec, "vp9", "a captura nova comeca no VP9 para ele");
+            assert.ok(since().some(l => l.startsWith(`Enviando para ${a.label}: codec VP9 (o mesmo da captura anterior: `)), "o log diz de onde veio o codec");
+
+            // o pedido dele ja foi atendido: repetido, nada (nao volta a trocar)
+            const again = logMark();
+            await seconds(rig, 6);
+            rig.room.receive("codec", { codec: "vp9" }, a.peerId);
+            await turns();
+            assert.deepEqual(again().filter(l => l.includes(`${a.label} não decodificou`) || l.includes(`Pedido de VP9 de ${a.label}`)), []);
+        } finally {
+            pluginSettings.set("codec", "auto");
+        }
+        rig.room.receive("watch", { op: "stop" }, a.peerId);
+        await turns();
+    });
+
+    test("sem o VP9 na mao: o VP9 de quem pediu (ou caiu) nao vai para a captura nova; ele e decidido de novo pela placa e quem esta no H.264 recomeca nele", async () => {
+        const a = await watcher("pediuvp9b", SENDING);
         const b = await watcher("h264", SENDING);
         await seconds(rig, 2);
         rig.room.receive("codec", { codec: "vp9" }, a.peerId);
@@ -116,20 +146,16 @@ describe("trocar a qualidade no ar", () => {
 
         const before = rt.local;
         const since = logMark();
-        await changeStreamQuality("720p30");
+        await changeStreamQuality("1080p30");
         assert.notEqual(rt.local, before, "capturou de novo");
-        assert.equal(sendPlanFor(a.peerId)?.codec, "vp9", "a captura nova comeca no VP9 para ele");
+        assert.equal(sendPlanFor(a.peerId)?.codec, "h264", "decidido de novo: ha H.264 na placa");
         assert.equal(sendPlanFor(b.peerId)?.codec, "h264");
-        assert.ok(since().some(l => l.startsWith(`Enviando para ${a.label}: codec VP9 (o mesmo da captura anterior: `)), "o log diz de onde veio o codec");
-
-        // o pedido dele ja foi atendido: repetido, nada (nao volta a trocar)
-        const again = logMark();
-        await seconds(rig, 6);
-        rig.room.receive("codec", { codec: "vp9" }, a.peerId);
-        await turns();
-        assert.deepEqual(again().filter(l => l.includes(`${a.label} não decodificou`) || l.includes(`Pedido de VP9 de ${a.label}`)), []);
+        const lines = since();
+        assert.ok(lines.some(l => l.startsWith(`Enviando para ${a.label}: codec H264 (`) && !l.includes("o mesmo da captura anterior")), "nao e o codec carregado");
 
         // o envio novo do H.264 da placa ainda nao mandou video: a qualidade fica bloqueada ate ele mandar
+        a.out = { bytes: SENDING };
+        report(a);
         b.out = { bytes: 0 };
         report(b);
         await seconds(rig, 1);
@@ -138,6 +164,30 @@ describe("trocar a qualidade no ar", () => {
         await seconds(rig, 1);
         assert.equal(getState().local?.qualityLock, undefined, "liberada");
         for (const v of [a, b]) rig.room.receive("watch", { op: "stop" }, v.peerId);
+        await turns();
+    });
+
+    test("sem o VP9 na mao e sem a placa de video na hora da captura nova: quem tinha ido para o VP9 e recusado (nogpu) em vez de levar o VP9", async () => {
+        const a = await watcher("semplaca", SENDING);
+        await seconds(rig, 2);
+        rig.room.receive("codec", { codec: "vp9" }, a.peerId);
+        await turns();
+        assert.equal(sendPlanFor(a.peerId)?.codec, "vp9");
+        assert.equal(qualityChangeBlocked(), null);
+
+        setH264HwStuck(true);
+        try {
+            const before = rt.local;
+            const since = logMark();
+            await changeStreamQuality("720p30");
+            assert.notEqual(rt.local, before, "capturou de novo");
+            assert.ok(!rt.local?.viewers.has(a.peerId), "fora da captura nova");
+            assert.deepEqual(repliesTo(rig.room, a.peerId).at(-1), { op: "denied", reason: "nogpu" });
+            assert.ok(since().some(l => l.includes(`${a.label} pediu para assistir, mas não há formato pela placa de vídeo para ele`) && l.includes("recusado")));
+            assert.ok(rt.lastError?.includes("ficou de fora da live") && rt.lastError.includes("escolha VP9"), rt.lastError ?? "sem aviso");
+        } finally {
+            setH264HwStuck(false);
+        }
         await turns();
     });
 
@@ -288,20 +338,23 @@ describe("trocar a qualidade no ar", () => {
         stuck = v;
     });
 
-    test("codec fixado em H.264 com o da placa desligado (marca de travado): sem o encoder nas estatisticas, conta como da placa", async () => {
+    test("codec fixado em H.264 com o da placa desligado (marca de travado): o espectador novo e recusado (nogpu), sem envio software e sem trava de qualidade", async () => {
         assert.equal(getLocalCaps().h264HwEncode, false, "a marca do travado desligou o H.264 da placa");
         rig.room.receive("watch", { op: "stop" }, stuck!.peerId);
         await turns();
         assert.equal(qualityChangeBlocked(), null);
         pluginSettings.set("codec", "h264");
         try {
-            const v = await watcher("fixado", 0, false);
-            assert.equal(sendPlanFor(v.peerId)?.codec, "h264");
+            const peerId = "qfixado";
+            await connectViewer(rig, peerId, String(830_000_000_000_000_000n + BigInt(++seq)), "fixado", { h264HwDecode: true });
+            const since = logMark();
+            rig.room.receive("watch", { op: "start" }, peerId);
+            await turns();
+            assert.deepEqual(repliesTo(rig.room, peerId).at(-1), { op: "denied", reason: "nogpu" });
+            assert.ok(!rt.local?.viewers.has(peerId), "nao vira espectador");
+            assert.ok(since().some(l => l.includes("H.264 fixado nas configurações, mas este PC não codifica H.264 pela placa") && l.includes("recusado")));
             await seconds(rig, 2);
-            assert.equal(qualityChangeBlocked(), QUALITY_LOCK_STARTING, "o envio nasce software, mas o encoder pode ser o da placa");
-            v.out.bytes = SENDING;
-            await seconds(rig, 1);
-            assert.equal(qualityChangeBlocked(), null, "o video saiu: liberado");
+            assert.equal(qualityChangeBlocked(), null, "nenhum envio software que possa ser o da placa");
         } finally {
             pluginSettings.set("codec", "auto");
         }

@@ -46,6 +46,8 @@ async function textureCapture(on: boolean) {
 
 before(async () => {
     rig = createRig();
+    // este PC nao tem H.264 na placa: o envio so existe com o VP9 escolhido na mao (o automatico recusaria quem pede para assistir)
+    pluginSettings.set("codec", "vp9");
     // "Todos da call" sem pedir aprovacao a quem nao provou a identidade
     pluginSettings.set("requireVerifiedIdentity", false);
     await enterCall(rig, [FRIEND_ID, OTHER_ID]);
