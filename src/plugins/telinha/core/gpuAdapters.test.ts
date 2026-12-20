@@ -118,12 +118,15 @@ describe("describeAdapters e os textos", () => {
         assert.ok(disable[0].includes("a que vem dentro do processador (AMD Radeon(TM) Graphics) e a placa de vídeo separada (AMD Radeon RX 9070 XT)"));
         assert.ok(disable.some(p => p.endsWith("→ Desabilitar dispositivo → Sim.")));
 
+        // nunca "o automatico vai em VP9" (regra do dono, 19/12): pelo processador, so com o VP9 escolhido na mao
         const pinned = dualGpuParagraphs(dualGpuHint([UHD, RTX], true, true)!, { pinned: true }).join("\n");
-        assert.ok(pinned.includes("Para transmitir, escolha o codec Automático nas configurações do Telinha: ele vai em VP9 (pelo processador)."));
-        assert.ok(!pinned.includes("continua transmitindo"));
+        assert.ok(pinned.includes("Não desative nada. O formato de vídeo está em H.264: para transmitir pelo processador, escolha VP9 em \"Formato de vídeo\" nas configurações do Telinha."));
+        assert.ok(!pinned.includes("Automático") && !pinned.includes("gasta um pouco mais"));
 
         const internal = dualGpuParagraphs(dualGpuHint([UHD, RTX], true, true)!).join("\n");
-        assert.ok(internal.includes("Como ela também cuida da tela, não desative nada:") && internal.includes("continua transmitindo em VP9"));
+        assert.ok(internal.includes("Como ela também cuida da tela, não desative nada: para transmitir pelo processador, escolha VP9 em \"Formato de vídeo\" "
+            + "nas configurações do Telinha (gasta um pouco mais)."), internal);
+        assert.ok(!internal.includes("continua transmitindo"));
 
         const unknown = dualGpuParagraphs(dualGpuHint([UHD, RTX], null, true)!).join("\n");
         assert.ok(unknown.includes("Ela pode estar cuidando da tela, então não desative nada:") && !unknown.includes("Como ela também"));

@@ -96,8 +96,8 @@ export function dualGpuParagraphs(hint: DualGpuHint, opts?: { pinned?: boolean; 
         return [
             "Este PC tem duas placas de vídeo, e a de dentro do processador pode estar pegando a gravação da transmissão. "
             + (opts?.pinned
-                ? "Não desative nada. Para transmitir, escolha o codec Automático nas configurações do Telinha: ele vai em VP9 (pelo processador)."
-                : `${reason}o Telinha continua transmitindo em VP9 (pelo processador), só gasta um pouco mais.`)
+                ? "Não desative nada. O formato de vídeo está em H.264: para transmitir pelo processador, escolha VP9 em \"Formato de vídeo\" nas configurações do Telinha."
+                : `${reason}para transmitir pelo processador, escolha VP9 em "Formato de vídeo" nas configurações do Telinha (gasta um pouco mais).`)
         ];
     }
     return [

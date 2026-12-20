@@ -20,7 +20,7 @@ import { getEventLog, getState } from "@plugins/telinha/store";
 import { eventually } from "@test/fakes/clock";
 import { installNative, type NativeEnv } from "@test/fakes/native";
 import { trystero } from "@test/fakes/trystero";
-import { FluxDispatcher, FRIEND_ID, joinVoice, makeUser, ME_ID, UserStore, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
+import { FluxDispatcher, FRIEND_ID, joinVoice, makeUser, ME_ID, pluginSettings, UserStore, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
 import { type FakeRTCPeerConnection, installWebRtc, type WebRtcEnv } from "@test/fakes/webrtc";
 
 describe("harness: the core through the fakes", () => {
@@ -70,6 +70,8 @@ describe("harness: the core through the fakes", () => {
 
     test("stream, the friend asks to watch, approve: the stream goes to his connection", async () => {
         const room = trystero.lastRoom!;
+        // o rig nao tem placa de video: so transmite com o VP9 escolhido na mao (regra do dono, 19/12)
+        pluginSettings.set("codec", "vp9");
         await startStreaming({ source: { id: "screen:0:0", name: "Tela", kind: "screen" }, quality: "1080p60", withAudio: false, access: "all" });
         assert.deepEqual(native.calls.map(c => c.name).slice(0, 2), ["prepareDisplayMedia", "finishDisplayMedia"]);
         assert.equal(rtc.mediaDevices.displayMediaCalls.length, 1);

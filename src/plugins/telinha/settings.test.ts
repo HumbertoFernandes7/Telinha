@@ -28,7 +28,7 @@ import { OTHER_ID, pluginSettings, resetVencordFakes } from "@test/fakes/vencord
 import { type Call, friendArrives, goLive, joinCall } from "@test/helpers/wpc-session";
 import { OptionType } from "@utils/types";
 
-import { migrateAccessSettings, migrateGpuCaptureSettings, migrateGpuPrioritySettings, migrateQualitySettings, settings } from "./settings";
+import { migrateAccessSettings, migrateCodecSettings, migrateGpuCaptureSettings, migrateGpuPrioritySettings, migrateQualitySettings, settings } from "./settings";
 
 // defaultQuality ("Qualidade padrão", ate a v0.3.x) virou defaultResolution + defaultFps: migrateQualitySettings
 const STORED_KEYS = [
@@ -91,7 +91,8 @@ describe("as opcoes", () => {
                 assert.deepEqual([QUALITY[quality].height, QUALITY[quality].fps], [resolution, fps]);
             }
         }
-        assert.deepEqual(values("codec"), ["auto", "h265", "h264", "vp8", "vp9", "av1"]);
+        assert.deepEqual(values("codec"), ["auto", "h265", "h264", "vp9", "av1"]);
+        assert.ok(!values("codec").includes("vp8"));
     });
 
     test("'Resolução padrão' (720p · 1080p · 2K) e 'FPS padrão' (30 · 60): 1080p a 60 fps; o texto fala da tela 2K e do teto de 20 Mbps", () => {
@@ -273,6 +274,52 @@ describe("migracao de 'Qualidade padrão' (ate a v0.3.x) para 'Resolução padr�
         migrateQualitySettings();
         assert.equal(warned.mock.callCount(), 1);
         assert.match(String(warned.mock.calls[0].arguments[0]), /migração de "Qualidade padrão" falhou/);
+    });
+});
+
+describe("migracao de 'Formato de vídeo': o VP8 saiu da lista e vira VP9", () => {
+    function onDisk(values: Record<string, unknown>) {
+        pluginSettings.load(values, { lazy: true });
+    }
+
+    beforeEach(() => {
+        resetVencordFakes();
+    });
+
+    test("vp8 salvo vira vp9; rodar de novo nao muda nada", () => {
+        onDisk({ codec: "vp8", groupPassword: "x" });
+        migrateCodecSettings();
+        assert.equal(settings.plain.codec, "vp9");
+        migrateCodecSettings();
+        assert.equal(settings.plain.codec, "vp9");
+        assert.equal(settings.plain.groupPassword, "x", "o resto da configuracao fica como estava");
+    });
+
+    test("os outros valores (e nada salvo) ficam como estao", () => {
+        for (const codec of ["auto", "h265", "h264", "vp9", "av1"]) {
+            onDisk({ codec });
+            migrateCodecSettings();
+            assert.equal(settings.plain.codec, codec);
+        }
+        onDisk({});
+        migrateCodecSettings();
+        assert.ok(!("codec" in settings.plain));
+    });
+
+    test("nunca lanca: sem configuracoes carregadas nao ha o que migrar; uma falha vira so um aviso no console", t => {
+        const warn = t.mock.method(console, "warn", () => { });
+        t.mock.getter(settings, "plain", () => undefined as never);
+        migrateCodecSettings();
+        assert.equal(warn.mock.callCount(), 0);
+        t.mock.restoreAll();
+
+        const warned = t.mock.method(console, "warn", () => { });
+        t.mock.getter(settings, "plain", () => {
+            throw new Error("Cannot access settings before plugin is initialized");
+        });
+        migrateCodecSettings();
+        assert.equal(warned.mock.callCount(), 1);
+        assert.match(String(warned.mock.calls[0].arguments[0]), /migração de "Formato de vídeo" falhou/);
     });
 });
 

@@ -32,11 +32,13 @@ import { ScreenAudioHelperError, startScreenAudioCapture } from "./audio/screenA
 import { captureEndedText, noteCaptureStarted, noteCaptureStopped, textureCaptureActive } from "./captureBoost";
 import { copyOnArrival, startCaptureCopy } from "./captureCopy";
 import {
-    AV1_HW_MIN_HEIGHT, chooseCodec, type CodecDecision, type EncoderReport, getLocalCaps, h264ReserveOf, HW_ONLY_LABEL, isForeignEncoder, isOffHardwareHwOnly, isSoftwareH264, isTransientSoftwareH264, noteH264Fallback,
-    pickNegotiatedCodec, softwareFallback, whyNoHwOnlyHere
+    AV1_HW_MIN_HEIGHT, chooseCodec, chooseGpuCodec, type CodecDecision, type EncoderReport, getLocalCaps, type GpuCodecChoice, h264ReserveOf, h264Unavailable, HW_ONLY_LABEL,
+    isForeignEncoder, isH264HwProbing, isOffHardwareHwOnly, isSoftwareH264, isTransientSoftwareH264, NO_GPU_SEND_TEXT, noteH264Fallback, pickNegotiatedCodec, softwareFallback,
+    whyNoGpuSendHere, whyNoHwOnlyHere
 } from "./codec";
 import { blockOf, captureTrackOf, getPc, type LocalCapture, peerLabel, publish, rt, setLastError } from "./context";
 import { DUAL_GPU_BAR_SUFFIX } from "./gpuAdapters";
+import { discordHwAccelSetting } from "./hwAccel";
 import { isIdentityConfigured } from "./identity/config";
 import { type ApprovalInput, identityRequiresApproval } from "./identity/policy";
 import { currentLiveWeight, liveWeightTick, startLiveWeight, stopLiveWeight } from "./liveWeight";
@@ -50,11 +52,11 @@ import { QualityController } from "./quality/controller";
 import { encodingFor, LEVELS, levelText, scaledSize } from "./quality/levels";
 import { isHardwareEncoder } from "./quality/stats";
 import { onScreenAudioHelperProblem } from "./screenAudioChromium";
-import { h264ProfileLevelId, type HwOnlyCodec, isH264High, isHwOnlyCodec, sameH264Profile } from "./sdp";
+import { h264ProfileLevelId, type HwOnlyCodec, isH264High, isHwOnlyCodec, sameH264Profile, type VideoCodecName } from "./sdp";
 import { formatDuration } from "./statsLog";
 import {
-    dualGpuTipFor, type HwOnlyFailure, noteHighFailed, noteHwOnlyFailed, noteHwOnlySendFailure, noteStreamStarting, noteStuckEncoder, onStreamStopped, STUCK_NOTICE, STUCK_NOTICE_AV1, STUCK_NOTICE_H265, STUCK_NOTICE_HIGH,
-    STUCK_NOTICE_PINNED, stuckNoticeUnknown
+    dualGpuTipFor, h265StuckRecord, type HwOnlyFailure, noteHighFailed, noteHwOnlyFailed, noteHwOnlySendFailure, noteStreamStarting, noteStuckEncoder, onStreamStopped, shortDate, STUCK_NOTICE,
+    STUCK_NOTICE_AV1, STUCK_NOTICE_HIGH, STUCK_NOTICE_PINNED, stuckInThisSession, stuckNoticeH265, stuckNoticeUnknown
 } from "./stuckEncoder";
 
 export interface QualityProfile {
@@ -143,7 +145,8 @@ interface ViewerSend {
     transientSoftware?: boolean;
     /**
      * o H.264 High deste envio caiu para o software e o envio ja foi trocado para o Baseline da placa (fallBack): so ESTE
-     * espectador. NAO e fellBack: a checagem do encoder continua, para ver o Baseline cair tambem (ai vai para VP9)
+     * espectador. NAO e fellBack: a checagem do encoder continua, para ver o Baseline cair tambem (ai e a queda de sempre:
+     * sem o VP9 escolhido na mao, ele sai da live)
      */
     leftHigh?: boolean;
     /** leftHigh: quando trocou (performance.now()); ate assentar (leftHighPending) o relatorio e do encoder antigo */
@@ -354,6 +357,8 @@ async function recheckChromiumAudio(native: TelinhaNative, stream: MediaStream, 
     return true;
 }
 
+const HWACCEL_OFF_TEXT = "A aceleração de hardware do Discord está desligada: sem ela, o Telinha não transmite. Ligue em Configurações > Avançado > Aceleração de hardware (o Discord reinicia).";
+
 export async function startStreaming(opts: StreamOptions): Promise<void> {
     if (starting) {
         // vai para lastError como as outras recusas (a barra e o seletor de fonte mostram o motivo); a partida em curso o limpa ao terminar
@@ -365,6 +370,19 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         const msg = "Entre em um canal de voz para transmitir.";
         setLastError(msg);
         throw new Error(msg);
+    }
+
+    if (discordHwAccelSetting() === false) {
+        setLastError(HWACCEL_OFF_TEXT);
+        throw new Error(HWACCEL_OFF_TEXT);
+    }
+    // sem nenhum encoder pela placa neste PC, a live nem comeca (a nao ser com o VP9 escolhido na mao); vale tambem na troca de
+    // qualidade. Com uma live no ar e o H.264 da placa travado (h264HwStuck) sem outro caminho pela placa, a troca e recusada e a
+    // live fica como esta (noGpuSendText → RECAPTURE_STUCK_TEXT); o resto segue as regras dela (recaptureLock)
+    const noGpu = noGpuSendText();
+    if (noGpu) {
+        setLastError(noGpu);
+        throw new Error(noGpu);
     }
 
     const { source, profile, access: chosenAccess } = validateOptions(opts);
@@ -428,11 +446,12 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
             throw new Error("A captura veio sem vídeo.");
         }
         // de novo, antes do audio da tela (que toma o lugar do audio no ar: screenAudio.ts → superseded): um espectador
-        // pode ter entrado durante o getDisplayMedia (o envio H.264 dele ainda nao mandou nada). Desiste sem mexer na
-        // captura no ar: so a nova para. Daqui ate a troca, quem pede para assistir espera (deferredJoins) e recebe a
-        // captura nova: nada novo comeca no envio que o stopCapture vai desmontar
+        // pode ter entrado durante o getDisplayMedia (o envio H.264 dele ainda nao mandou nada), ou a placa travou nesse meio
+        // tempo (noGpuSendText: a captura nova recusaria todo mundo). Desiste sem mexer na captura no ar: so a nova para. Daqui
+        // ate a troca, quem pede para assistir espera (deferredJoins) e recebe a captura nova: nada novo comeca no envio que o
+        // stopCapture vai desmontar
         const onAir = rt.local;
-        const late = onAir && recaptureLock(qualityLockOf(onAir), onAir.source.id === source.id);
+        const late = onAir && (recaptureLock(qualityLockOf(onAir), onAir.source.id === source.id) ?? noGpuSendText());
         if (late) {
             stream.getTracks().forEach(t => t.stop());
             throw new Error(late);
@@ -730,6 +749,8 @@ export function stopStreaming(reason = "parada pelo usuário") {
     const { local } = rt;
     if (!local) return;
     stopCapture(local, reason);
+    // quem esperava a sonda da placa para assistir (waitForProbe) nao espera mais
+    for (const peerId of [...probeWaits.keys()]) endProbeWait(peerId);
     // "Prioridade da captura na placa de vídeo": o Discord volta para a classe que tinha (core/captureBoost.ts)
     noteCaptureStopped();
     stopLiveWeight();
@@ -756,7 +777,8 @@ const DENY_TEXT: Record<WatchDeniedReason, string> = {
     ...REFUSAL_TEXT,
     timeout: "o pedido de aprovação expirou",
     friendsOnly: "a transmissão é só para amigos e essa pessoa não é sua amiga no Discord",
-    notVerified: "a transmissão é só para amigos e essa pessoa não provou a identidade do Discord (não verificado)"
+    notVerified: "a transmissão é só para amigos e essa pessoa não provou a identidade do Discord (não verificado)",
+    nogpu: "sem formato pela placa de vídeo"
 };
 
 const BLOCK_TEXT: Record<BlockReason, { why: string; until: string; rank: number; }> = {
@@ -1164,6 +1186,61 @@ function retract(room: Room, local: LocalCapture, peerId: PeerId) {
     log.info(`Envio para ${peerLabel(peerId)} desfeito (ele deixou de ser espectador enquanto a mídia era preparada)`);
 }
 
+/**
+ * O VP9 escolhido na mao em "Formato de vídeo" (o "vp8" de versoes antigas vale como VP9): a unica forma de quem transmite
+ * codificar pelo processador (regra do dono, 19/12; codec.ts → chooseGpuCodec).
+ */
+function vp9ByHand(): boolean {
+    const { codec } = settings.store;
+    return codec === "vp9" || codec === "vp8";
+}
+
+/** Os mimeTypes do VP8/VP9 (o libvpx, por software). */
+const SOFTWARE_MIME = /^video\/vp[89]$/i;
+
+/** O nome de cada codec nos textos da barra ("H.264", nao "H264"). */
+const CODEC_LABEL: Record<VideoCodecName, string> = { h264: "H.264", ...HW_ONLY_LABEL, vp9: "VP9", vp8: "VP8" };
+
+/**
+ * Uma decisao pela placa (H.264, H.265, AV1) com o VP8/VP9 (`mime`) no ar, sem o VP9 escolhido na mao: so o libvpx soltando
+ * quadros tira o espectador (o VP9 pela placa, ou sem quadros ainda, espera a proxima rodada), entao o tick continua lendo
+ * as estatisticas mesmo com o VP8/VP9 no 1o relato.
+ */
+function gpuDecisionOnVpx(send: ViewerSend, mime: string): boolean {
+    return HW_SEND_MIME.test(`video/${send.decision.codec}`) && SOFTWARE_MIME.test(mime) && !vp9ByHand();
+}
+
+/**
+ * Regra do dono (19/12): no meio da live, um envio que sai da placa de video sem outro formato pela placa para o espectador
+ * (e sem o VP9 escolhido na mao: vp9ByHand) nunca passa sozinho para o processador. O espectador SAI da live como quem e
+ * expulso: o envio e desmontado (removeFrom), ele recebe { op: "denied", reason: "nogpu" } (viewing.ts fecha o video e
+ * mostra o motivo) e quem transmite ve o nome e o motivo na barra (noteLeftOut), com a dica do VP9 na mao. So para um encoder
+ * saudavel (o de software no ar: OpenH264, libvpx, libaom; ou um envio cujo video ja sai): um envio contido (containStuck) nunca
+ * e desmontado (o removeStream travaria o Discord), entao ai so loga. `why`: o motivo curto, sem ponto.
+ */
+function dropNoGpu(peerId: PeerId, why: string) {
+    const label = peerLabel(peerId);
+    if (contained(peerId) || sends.get(peerId)?.stuck) {
+        log.warn(`${label} ficaria de fora da live (${why}), mas o envio para ele está contido (a placa de vídeo travou nele): fica como está até o Discord reiniciar`);
+        return;
+    }
+    log.warn(`${label} saiu da live: ${why}. Não há outro formato pela placa de vídeo para ele, e o Telinha só codifica pelo processador com o VP9 `
+        + "escolhido na mão em \"Formato de vídeo\"");
+    deny(peerId, "nogpu");
+    removeFrom(peerId, "sem formato pela placa de vídeo");
+    noteLeftOut(`${nameOf(peerId)} saiu da live: ${why}. Para ele assistir pelo processador, escolha VP9 em "Formato de vídeo".`);
+}
+
+/**
+ * O aviso de quem ficou de fora ou saiu da live (dropNoGpu, sendTo) na barra (setLastError, um espaco so), menos com a placa
+ * travada nesta sessao (stuckEncoder.ts → stuckInThisSession, ou um envio contido sem culpado: containStuck sem `blame`): ai
+ * o aviso do travamento ("reinicie o Discord") fica na barra e este vai so para o log, onde quem chama ja o escreveu.
+ */
+function noteLeftOut(text: string) {
+    if (stuckInThisSession() || [...sends.values()].some(s => s.stuck)) return;
+    setLastError(text);
+}
+
 /** O codec de um envio que ja saiu do H.264 (queda do encoder ou pedido de quem assiste): carryCodecs → sendTo. */
 type CarriedCodec = Pick<ViewerSend, "decision" | "fellBack" | "codecRequested">;
 
@@ -1172,12 +1249,17 @@ type CarriedCodec = Pick<ViewerSend, "decision" | "fellBack" | "codecRequested">
  * H.264 (fallBack, onCodecRequest), para o envio novo comecar nele. Sem isso, quem foi para o VP9 porque nao decodifica o
  * H.264 recebia o H.264 de novo e ficava na tela preta ate o proximo pedido dele (~10 s ou mais). Quem continua em H.264
  * (inclusive o fixado, depois de uma queda) recomeca do zero, com a checagem do envio novo (checkEncoder, checkStall).
+ * Codec por software (VP9/VP8) so e levado se o VP9 foi escolhido na mao; senao o sendTo decide de novo pela placa (e
+ * recusa, se nao houver).
  */
 function carryCodecs(viewers: readonly PeerId[]): Map<PeerId, CarriedCodec> {
     const carried = new Map<PeerId, CarriedCodec>();
+    const manualSoftware = vp9ByHand();
     for (const peerId of viewers) {
         const send = sends.get(peerId);
         if (!send || send.stuck || send.decision.codec === "h264" || isHwOnlyCodec(send.decision.codec) || !(send.fellBack || send.codecRequested)) continue;
+        // o que sobra aqui e codec por software (VP9/VP8): so vai se o VP9 foi escolhido na mao
+        if (!manualSoftware) continue;
         carried.set(peerId, { decision: send.decision, fellBack: send.fellBack, codecRequested: send.codecRequested });
     }
     return carried;
@@ -1236,11 +1318,73 @@ export function qualityChangeBlocked(): string | null {
     return rt.local ? qualityLockOf(rt.local) : null;
 }
 
+/** A troca de fonte ou de qualidade recusada com a placa travada nesta sessao (noGpuSendText): a live no ar fica como esta. */
+export const RECAPTURE_STUCK_TEXT = "A placa de vídeo travou nesta sessão: para trocar a fonte ou a qualidade, reinicie o Discord. Quem está assistindo continua como está.";
+
+/**
+ * Por que este PC nao comeca a transmitir agora (o texto da barra; null = pode): sem nenhum encoder pela placa (whyNoGpuSendHere),
+ * a nao ser com o VP9 escolhido na mao. startStreaming e o seletor de fonte (actions.ts → noGpuSendText).
+ * - Com uma live no ar (trocar a fonte ou a qualidade), o H.264 da placa travado (h264HwStuck) nao entra no motivo de
+ *   sempre, mas se a captura nova nao teria caminho pela placa por causa dele (o sendTo recusaria cada espectador saudavel,
+ *   e o aviso nem iria para a barra: noteLeftOut), a troca e recusada (RECAPTURE_STUCK_TEXT). A live no ar nao e mexida.
+ * - Live nova num Discord sem H.264 (h264Unavailable) com o "travou" do H.265 salvo (h265StuckRecord): o H.265 e o unico
+ *   formato pela placa e esta desligado; a live nem comeca, com o botao que testa ele de novo (que a pagina mostra). Uma sonda
+ *   segurando a placa (h264HwProbing, ex.: esse teste rodando) nao bloqueia: so por enquanto, como no whyNoGpuSendHere.
+ */
+export function noGpuSendText(): string | null {
+    if (vp9ByHand()) return null;
+    const caps = getLocalCaps();
+    const setting = settings.store.codec as CodecSetting;
+    const why = whyNoGpuSendHere(rt.local ? { ...caps, h264HwStuck: false } : caps, setting);
+    if (why) return NO_GPU_SEND_TEXT(why);
+    if (rt.local) return whyNoGpuSendHere(caps, setting) ? RECAPTURE_STUCK_TEXT : null;
+    const h265 = h264Unavailable(caps) && !caps.h264HwProbing ? h265StuckRecord() : null;
+    return h265 ? NO_GPU_SEND_TEXT(`o H.265 da placa travou neste PC em ${shortDate(h265.at)}, e este Discord não oferece H.264. Dá para testar a placa de novo `
+        + "pelo botão \"Tentar a placa de vídeo de novo\" nas configurações do Telinha") : null;
+}
+
+/** Pedido para assistir com a sonda WebCodecs segurando a placa (waitForProbe): de quanto em quanto o sendTo tenta de novo, e ate quando. */
+export const PROBE_WAIT_RETRY_MS = 2000;
+// abaixo dos 20 s que quem assiste espera a resposta (viewing.ts → RESPONSE_TIMEOUT_MS): ele recebe a recusa, nao o "nao respondeu"
+export const PROBE_WAIT_MAX_MS = 18_000;
+/** quem pediu para assistir enquanto a sonda roda (waitForProbe): desde quando (performance.now()) e o timer da proxima tentativa */
+const probeWaits = new Map<PeerId, { since: number; timer: ReturnType<typeof setTimeout>; }>();
+
+/** Acaba a espera deste peer pela sonda (o timer junto); devolve desde quando ele esperava (undefined = nao esperava). */
+function endProbeWait(peerId: PeerId): number | undefined {
+    const wait = probeWaits.get(peerId);
+    if (!wait) return undefined;
+    clearTimeout(wait.timer);
+    probeWaits.delete(peerId);
+    return wait.since;
+}
+
+/**
+ * A recusa do sendTo vem da sonda WebCodecs segurando a placa (isH264HwProbing: o H.264 dela volta quando a sonda acaba, de
+ * ~3 s a ~35 s no inicio do Discord): o pedido espera, sem resposta, e o sendTo tenta de novo a cada PROBE_WAIT_RETRY_MS (um
+ * timer por vez; endProbeWait o limpa: no proximo sendTo, ao parar de transmitir, se o peer sair ou deixar de pedir).
+ * Passado PROBE_WAIT_MAX_MS desde o 1o pedido (`since`), false: o sendTo recusa com o motivo. Loga uma vez, no comeco.
+ * Quem espera ja passou por "Quem pode assistir" (como quem ja assiste, uma troca do modo no meio nao o tira); expulso,
+ * recusado, duplicado ou fora da call valem de novo a cada tentativa (sendTo → refusalFor).
+ */
+function waitForProbe(peerId: PeerId, since: number | undefined): boolean {
+    const now = performance.now();
+    if (since !== undefined && now - since >= PROBE_WAIT_MAX_MS) return false;
+    if (since === undefined) {
+        log.info(`${peerLabel(peerId)} pediu para assistir enquanto a placa de vídeo é testada (sonda WebCodecs): o pedido espera a sonda acabar `
+            + `(até ${PROBE_WAIT_MAX_MS / 1000} s)`);
+    }
+    probeWaits.set(peerId, { since: since ?? now, timer: setTimeout(() => sendTo(peerId), PROBE_WAIT_RETRY_MS) });
+    return true;
+}
+
 /**
  * Comeca a mandar a captura atual para um espectador. `carried`: o codec dele na captura anterior (carryCodecs), quando
  * ele ja tinha saido do H.264.
  */
 function sendTo(peerId: PeerId, carried?: CarriedCodec) {
+    // a espera pela sonda (waitForProbe) acaba aqui; se a recusa ainda for so a sonda, ela volta com o mesmo comeco
+    const waitedSince = endProbeWait(peerId);
     const { local, room } = rt;
     const entry = rt.peers.get(peerId);
     if (!local || !room || !entry) return;
@@ -1268,7 +1412,23 @@ function sendTo(peerId: PeerId, carried?: CarriedCodec) {
         return;
     }
 
-    const decision = carried?.decision ?? chooseCodec(entry.presence?.caps, settings.store.codec as CodecSetting, getLocalCaps());
+    let decision = carried?.decision;
+    if (!decision) {
+        const choice = chooseGpuCodec(entry.presence?.caps, settings.store.codec as CodecSetting, getLocalCaps());
+        if (choice.refused !== undefined) {
+            // a sonda WebCodecs segura a placa so por enquanto: espera, em vez de recusar com um motivo que logo deixa de valer
+            const probing = isH264HwProbing();
+            if (probing && waitForProbe(peerId, waitedSince)) return;
+            logThrottled(`watch-nogpu:${peerId}`, "warn", `${peerLabel(peerId)} pediu para assistir, mas não há formato pela placa de vídeo para ele (${choice.refused}): recusado`);
+            // a espera pela sonda passou do limite: e temporario, entao o aviso pede para ele tentar de novo (nao o VP9 na mao)
+            noteLeftOut(probing
+                ? `${nameOf(peerId)} ficou de fora: a placa de vídeo estava sendo testada. Peça para ele tentar assistir de novo em alguns segundos.`
+                : `${nameOf(peerId)} ficou de fora da live: ${choice.refused}. Para ele assistir pelo processador, escolha VP9 em "Formato de vídeo".`);
+            deny(peerId, "nogpu");
+            return;
+        }
+        decision = choice.decision;
+    }
     const send: ViewerSend = { ...carried, decision, expectedKind: expectedKindFor(decision), startedAt: performance.now() };
     sends.set(peerId, send);
     local.viewers.add(peerId);
@@ -1278,7 +1438,7 @@ function sendTo(peerId: PeerId, carried?: CarriedCodec) {
     log.info(`Enviando para ${peerLabel(peerId)}: codec ${decision.codec.toUpperCase()} (${carried ? `o mesmo da captura anterior: ${decision.reason}` : decision.reason})`);
     if (decision.codec === "h264" && entry.presence?.caps.h264HwDecode !== true) {
         if (send.expectedKind !== "hardware") log.warn(`${peerLabel(peerId)} não decodifica H.264 por hardware: o início pode travar por 15+ s`);
-        else log.info(`${peerLabel(peerId)} decodifica H.264 por software: vai o H.264 da placa; se não abrir em 10 s, ele pede VP9`);
+        else log.info(`${peerLabel(peerId)} decodifica H.264 por software: vai o H.264 da placa; se não abrir em 10 s, ele pede VP9; sem VP9 escolhido na mão em "Formato de vídeo", ele sai da live`);
     }
     publish();
 
@@ -1457,14 +1617,14 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
  *   placa). Um tamanho impar tambem nao e a placa falhando: so loga. Ate RESIZE_GRACE_MS depois da mudanca, OpenH264
  *   num tamanho que a placa aceita e a reducao antiga sendo reaplicada: so loga.
  *
- * Queda de verdade (OpenH264 num tamanho que a placa aceita, fora do tempo de reaplicar): so ESTE espectador passa para o
- * codec que chooseCodec escolher sem a placa (VP9); os proximos ainda tentam a placa. Na 2a queda da sessao do Discord
- * (noteH264Fallback), o H.264 automatico desliga para os proximos. Uma vez por espectador (send.fellBack): nunca volta e
- * repete. Codec fixado em H.264: continua H.264.
+ * Queda de verdade (OpenH264 num tamanho que a placa aceita, fora do tempo de reaplicar): sem outro formato pela placa, so
+ * ESTE espectador sai da live (fallBack → dropNoGpu; com o VP9 escolhido na mao, ele passa para o VP9), tambem com o codec
+ * fixado em H.264; os proximos sempre tentam a placa (noteH264Fallback so conta, para o log). Uma vez por espectador
+ * (send.fellBack): nunca volta e repete.
  *
  * Excecao, 1a queda num envio em High (blameOf "high"): a culpa e do High (noteHighFailed), nao do H.264 da placa, e o
  * Baseline da placa (ja negociado, a reserva) esta disponivel: so ESTE espectador troca para ele (send.leftHigh, sem
- * fellBack, sem noteH264Fallback). Se o Baseline tambem cair, vale a regra acima (VP9, fellBack). Logo depois da troca
+ * fellBack, sem noteH264Fallback). Se o Baseline tambem cair, vale a regra acima (fellBack). Logo depois da troca
  * o relatorio ainda e do encoder antigo: ignorado ate a troca assentar (leftHighPending).
  */
 function checkEncoder(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: EncoderReport) {
@@ -1510,7 +1670,7 @@ const LEFT_HIGH_MAX_MS = 8000;
 /**
  * A troca High → Baseline da placa (send.leftHigh) ainda nao assentou: o relatorio e do encoder antigo. Assenta com o perfil
  * em uso fora do High e LEFT_HIGH_MIN_MS passados, ou com LEFT_HIGH_MAX_MS passados (a troca falhou: o OpenH264 segue a
- * checagem normal, VP9). Enquanto pendente, nem checkEncoder nem checkStall agem.
+ * checagem normal, fallBack). Enquanto pendente, nem checkEncoder nem checkStall agem.
  */
 function leftHighPending(send: ViewerSend): boolean {
     if (!send.leftHigh || send.leftHighSettled) return false;
@@ -1527,10 +1687,11 @@ function leftHighPending(send: ViewerSend): boolean {
  * que esta no ar e o OpenH264, saudavel, entao trocar o codec e seguro).
  * - 1a queda num envio em High: registra a culpa do High (noteHighFailed; o H.264 da placa nao conta em noteH264Fallback)
  *   e passa so ESTE espectador para o Baseline da placa (mesmo codec, outro perfil), sem fellBack: a checagem continua.
- * - Senao (Baseline caindo, ou o High que ja saiu do High): conta a queda na sessao do Discord
- *   (noteH264Fallback: na 2a, o H.264 automatico desliga para os proximos)
- *   e passa so ESTE espectador para `next` (o que chooseCodec escolhe sem a placa: VP9), sem reconectar. Com o codec fixado
- *   em H.264 (`next` tambem H.264), so loga. Uma vez por espectador (send.fellBack). `why`: a frase do problema, sem ponto.
+ * - Senao (Baseline caindo, ou o High que ja saiu do High): conta a queda na sessao do Discord (noteH264Fallback, so para o
+ *   log: os proximos sempre tentam a placa). `next` (o que chooseCodec escolhe sem a placa) e o VP9/VP8 por software: so
+ *   com o VP9 escolhido na mao ESTE espectador passa para ele, sem reconectar; senao ele sai da live (dropNoGpu), tambem com
+ *   o codec fixado em H.264 (regra do dono, 19/12: o OpenH264 seria o processador). Uma vez por espectador (send.fellBack).
+ *   `why`: a frase do problema, sem ponto.
  */
 function fallBack(peerId: PeerId, local: LocalCapture, send: ViewerSend, next: CodecDecision, why: string) {
     const label = peerLabel(peerId);
@@ -1542,7 +1703,7 @@ function fallBack(peerId: PeerId, local: LocalCapture, send: ViewerSend, next: C
         log.warn(`O H.264 High (perfil ${high}) para ${label} caiu para o software: o High fica desligado neste PC até o driver, o Chromium ou a placa mudarem`);
         // o Baseline da placa (a reserva negociada com ele): so este espectador, e a checagem continua (sem fellBack)
         const baseline = getLocalCaps().h264HwProfile;
-        // (com o H.264 da placa desligado na sessao, h264HwEncode, nao ha Baseline da placa: caminho de sempre, VP9)
+        // (com o H.264 da placa desligado na sessao, h264HwEncode, nao ha Baseline da placa: o caminho de sempre, abaixo)
         if (!send.leftHigh && baseline && !isH264High(baseline) && getLocalCaps().h264HwEncode && send.decision.codec === "h264") {
             send.leftHigh = true;
             send.leftHighAt = performance.now();
@@ -1554,7 +1715,7 @@ function fallBack(peerId: PeerId, local: LocalCapture, send: ViewerSend, next: C
             send.stall = undefined;
             syncQualityLock(local);
             log.warn(`O H.264 High para ${label} caiu para o software: trocando para o H.264 Baseline da placa (perfil ${baseline}) só para ${label}.`);
-            // troca recusada: assenta na hora (a checagem normal volta e o OpenH264 segue para VP9)
+            // troca recusada: assenta na hora (a checagem normal volta e o OpenH264 segue o caminho de sempre, abaixo)
             void switchSendCodec(peerId, local, send, {
                 codec: "h264", h264Profile: baseline,
                 reason: `H.264 Baseline da placa (perfil ${baseline}): o High caiu para o software neste envio`
@@ -1565,17 +1726,18 @@ function fallBack(peerId: PeerId, local: LocalCapture, send: ViewerSend, next: C
         }
     }
     send.fellBack = true;
-    const name = next.codec.toUpperCase();
-    const { count, disabledNow } = noteH264Fallback();
-    if (next.codec === send.decision.codec) {
-        const session = disabledNow ? ` Foi a ${count}ª queda nesta sessão: o H.264 automático fica desligado.` : "";
-        log.warn(`${why}. Continua em H.264 porque o codec está fixado nas configurações.${session}`);
+    // so conta (para o log): uma queda nunca desliga o H.264 da placa na sessao
+    const count = noteH264Fallback();
+    // `next` aqui e o VP9/VP8 por software (chooseCodec sem o H.264 da placa), ou o H.264 de novo com ele fixado: o processador
+    // nos dois casos (o OpenH264 continuaria no ar), que so vale com o VP9 escolhido na mao. Sem ele, ESTE espectador sai
+    if (!vp9ByHand()) {
+        const others = getLocalCaps().h264HwEncode
+            ? ` Os próximos espectadores ainda tentam a placa de vídeo${count > 1 ? ` (foi a ${count}ª queda nesta sessão)` : ""}.` : "";
+        log.warn(`${why}.${others}`);
+        dropNoGpu(peerId, "o H.264 para ele saiu da placa de vídeo e foi para o processador");
         return;
     }
-    const others = disabledNow
-        ? ` Foi a ${count}ª queda nesta sessão: os próximos espectadores vão receber ${name}.`
-        : getLocalCaps().h264HwEncode ? " Os próximos espectadores ainda tentam a placa de vídeo." : "";
-    log.warn(`${why}: trocando para ${name} só para ${label}.${others}`);
+    log.warn(`${why}: trocando para ${next.codec.toUpperCase()} só para ${label} (VP9 escolhido na mão em "Formato de vídeo").`);
     void switchSendCodec(peerId, local, send, next);
 }
 
@@ -1629,7 +1791,8 @@ function videoLeaving(encoded: number, sent: SentCounters) {
  * entregando quadros (capturedFrames subindo; parada por SOURCE_IDLE_MS, a janela recomeca: janela minimizada nao e o
  * encoder), H264_STALL_MS com pelo menos STALL_MIN_SOURCE_FRAMES quadros da captura sem nada do video sair = a placa de
  * video travou: containStuck (desde a v0.2.9 NUNCA troca o codec de um encoder da placa, ou nao informado; ver la). Com o
- * OpenH264 no ar (software), continua a troca so para esse espectador (fallBack), que e segura. "Nada sair" = framesEncoded
+ * OpenH264 no ar (software), vale a queda so desse espectador (fallBack: sem outro formato pela placa, ele sai da live),
+ * que e segura. "Nada sair" = framesEncoded
  * ainda 0, ou o bytesSent (sem ele, o framesSent) parado a janela toda: qualquer quadro que sai, ate o de uma tela preta
  * parada, faz o bytesSent andar, e cada vez que ele anda a janela recomeca. O framesSent sozinho nao basta porque o
  * libwebrtc o conta na hora de codificar. Um encoder lento que solta o 1o quadro antes de 8 s, ou uma tela parada com
@@ -1708,14 +1871,13 @@ function checkStall(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
     if (hwOnly && (enc.powerEfficient === false || (hwOnly === "av1" && /libaom|svt|rav1e/i.test(enc.implementation ?? "")))) {
         // AV1 abaixo de 270p (AV1_HW_MIN_HEIGHT): o libaom e de proposito (o mesmo corte do isOffHardwareAv1), nao e a placa travada:
         // nada fica marcado (sem noteHwOnlySendFailure). Mas o libaom parado deixa o espectador no preto, e um encoder de software e
-        // seguro de trocar: so este espectador passa para a reserva H.264 (ou o que o automatico escolhe sem o AV1)
+        // seguro de trocar: so este espectador passa para a reserva H.264 (sem nada pela placa, ele sai da live: moveOffHwOnly)
         if (hwOnly === "av1" && enc.height && enc.height < AV1_HW_MIN_HEIGHT) {
             if (send.fellBack) return;
             send.fellBack = true;
-            const next = h264ReserveOf(send.decision, "a reserva do AV1, que parou por software abaixo de 270p") ?? chooseWithout("av1", peerId);
-            log.info(`${what} (${enc.height}p, abaixo de ${AV1_HW_MIN_HEIGHT}p o AV1 por software é de propósito): não é a placa de vídeo, nada fica marcado; `
-                + `trocando para ${next.codec.toUpperCase()} só para ${label}`);
-            void switchSendCodec(peerId, local, send, next);
+            moveOffHwOnly("av1", peerId, local, send, "a reserva do AV1, que parou por software abaixo de 270p",
+                `${what} (${enc.height}p, abaixo de ${AV1_HW_MIN_HEIGHT}p o AV1 por software é de propósito): não é a placa de vídeo, nada fica marcado`, "info",
+                `o AV1 para ele parou no processador (abaixo de ${AV1_HW_MIN_HEIGHT}p)`);
             return;
         }
         // H.265/AV1 fora da placa (o H.265 nao tem software; o AV1 sim, o libaom): um encoder que nao e o da placa e seguro de trocar.
@@ -1800,12 +1962,12 @@ function containStuck(peerId: PeerId, local: LocalCapture, send: ViewerSend, why
     log.warn(`${why}: a placa de vídeo travou com ${what}. O envio para ${label} fica como está até o Discord reiniciar (trocar o codec, `
         + "parar ou fechar a conexão travaria o Discord inteiro). "
         + (!blame ? "O encoder nunca foi identificado: nada fica marcado neste PC (o H.264 e o High não levam a culpa)."
-            : hwOnly ? `O ${what} fica desligado neste PC até o driver, o Chromium ou a placa mudarem (o H.264 não leva a culpa); nesta sessão, o automático vai em VP9.`
-            : high ? "O High fica desligado neste PC até o driver, o Chromium ou a placa mudarem; nesta sessão, o automático vai em VP9."
+            : hwOnly ? `O ${what} fica desligado neste PC até o driver, o Chromium ou a placa mudarem (o H.264 não leva a culpa); nesta sessão, os próximos espectadores ficam de fora (a não ser com VP9 escolhido na mão em "Formato de vídeo").`
+            : high ? "O High fica desligado neste PC até o driver, o Chromium ou a placa mudarem; nesta sessão, os próximos espectadores ficam de fora (a não ser com VP9 escolhido na mão em \"Formato de vídeo\")."
                 : "O H.264 automático fica desligado neste PC até o driver, o Chromium ou a placa mudarem."));
     // so o aviso do H.264 Baseline leva a dica das duas placas (High, H.265 e AV1 nunca)
     const baseline = blame && !hwOnly && !high;
-    const notice = !blame ? stuckNoticeUnknown(label) : hwOnly === "h265" ? STUCK_NOTICE_H265 : hwOnly === "av1" ? STUCK_NOTICE_AV1 : high ? STUCK_NOTICE_HIGH : pinned ? STUCK_NOTICE_PINNED : STUCK_NOTICE;
+    const notice = !blame ? stuckNoticeUnknown(label) : hwOnly === "h265" ? stuckNoticeH265() : hwOnly === "av1" ? STUCK_NOTICE_AV1 : high ? STUCK_NOTICE_HIGH : pinned ? STUCK_NOTICE_PINNED : STUCK_NOTICE;
     setLastError(baseline && dualGpuTipFor(true) ? notice + DUAL_GPU_BAR_SUFFIX : notice);
     reply(peerId, { op: "stuck" });
 }
@@ -1859,6 +2021,10 @@ function hwOnlyOfMime(mime: string): HwOnlyCodec | null {
  *   ar (a reserva H.264, com as checagens dele do zero).
  * - Outro codec no ar sem ele negociado (o outro lado nao aceitou): nada fica marcado; so o envio passa a ser tratado como
  *   o codec que esta no ar.
+ * Nos dois, com o VP8/VP9 no ar (o libvpx, por software) e sem o VP9 escolhido na mao, o espectador sai da live
+ * (dropNoGpu): o encoder no ar ja e o de software e solta quadros, entao tirar o envio e seguro. So com o libvpx de fato
+ * (powerEfficientEncoder nao true, com quadros): o VP9 pela placa (Intel) nao e o processador; ai nada muda e a proxima
+ * rodada confere de novo (o tick continua lendo: gpuDecisionOnVpx).
  */
 function checkHwOnly(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: EncoderReport) {
     const { codec } = send.decision;
@@ -1878,6 +2044,8 @@ function checkHwOnly(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc:
         return;
     }
     if ((enc.framesEncoded ?? 0) <= 0) return;
+    // o VP8/VP9 pela placa (Intel: powerEfficientEncoder true) nao e o processador: espera a proxima rodada, sem mexer
+    if (SOFTWARE_MIME.test(enc.mimeType) && !vp9ByHand() && enc.powerEfficient === true) return;
     let negotiated = send.hwOnlySeen === true;
     if (!negotiated) {
         try {
@@ -1888,12 +2056,20 @@ function checkHwOnly(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc:
     const reserve = /^video\/h264$/i.test(enc.mimeType)
         ? h264ReserveOf(send.decision, `a reserva do ${name} (${send.decision.reason})`) ?? { codec: "h264" as const, h264Profile: getLocalCaps().h264HwProfile, reason: `a reserva do ${name}` }
         : null;
+    // VP8/VP9 no ar: o processador, que so vale com o VP9 escolhido na mao
+    const leave = SOFTWARE_MIME.test(enc.mimeType) && !vp9ByHand();
     if (negotiated) {
         const resize = resizeSuspect(send);
         const outcome = noteHwOnlySendFailure(codec, `o WebRTC trocou o ${name} por ${inUse} numa transmissão (${label})${resize ? `, ${resize.slice(0, 80)}` : ""}`);
         log.warn(`O ${name} para ${label} saiu do ar: o WebRTC trocou sozinho para ${inUse} (o encoder ${name} da placa de vídeo falhou). ${capitalize(hwOnlyFailureText(name, outcome, resize))}.`);
-    } else {
+    } else if (!leave) {
         log.info(`${label} não negociou ${name}: o vídeo para ele vai em ${inUse}${reserve ? " (a reserva)" : ""}; nada fica marcado neste PC`);
+    }
+    if (leave) {
+        dropNoGpu(peerId, negotiated
+            ? `o ${name} para ele saiu da placa de vídeo e o WebRTC passou o envio para ${inUse}, pelo processador`
+            : `ele não negociou ${name} e o envio para ele ficou em ${inUse}, pelo processador`);
+        return;
     }
     // o envio passa a ser o que esta no ar: as checagens do H.264 (checkEncoder, checkStall) recomecam para esse encoder
     send.decision = reserve ?? { codec: inUse.toLowerCase() as CodecDecision["codec"], reason: `no ar no lugar do ${name} (${send.decision.reason})` };
@@ -1957,8 +2133,8 @@ function offHardwareContext(peerId: PeerId, local: LocalCapture, send: ViewerSen
 /**
  * O H.265/AV1 deste envio saiu da placa de video no ar (checkHwOnly, checkStall): culpa dele (noteHwOnlySendFailure: a 1a
  * falha da sessao fica so nesta sessao, a 2a desliga de vez neste PC; nunca o registro do H.264 nem a contagem de quedas
- * dele) e so ESTE espectador passa para a reserva H.264 da decisao (ou, sem
- * ela, o que chooseCodec escolhe sem ele), sem reconectar. O encoder no ar nao e o da placa (no AV1, o libaom), entao
+ * dele) e so ESTE espectador passa para a reserva H.264 da decisao, sem reconectar; sem ela e sem outro formato pela
+ * placa, ele sai da live (moveOffHwOnly). O encoder no ar nao e o da placa (no AV1, o libaom), entao
  * trocar e seguro. Uma vez por espectador (send.fellBack). `why`: a frase do problema, sem ponto. `offHardware`: o Chromium
  * trocou a placa pelo software (checkHwOnly; so o AV1 tem software): conta como "offHw" (salvo na confirmacao, o botao da
  * placa limpa), nao "broken".
@@ -1980,9 +2156,28 @@ function leaveHwOnly(codec: HwOnlyCodec, peerId: PeerId, local: LocalCapture, se
     let outcome: HwOnlyFailure | "stalled" = "stalled";
     if (stalled) noteHwOnlyFailed(codec, detail, verdict);
     else outcome = noteHwOnlySendFailure(codec, detail, verdict);
-    const next = h264ReserveOf(send.decision, `a reserva do ${name}, que saiu da placa de vídeo`) ?? chooseWithout(codec, peerId);
-    log.warn(`${why}${context ? ` — no momento: ${context.text}` : ""}: ${hwOnlyFailureText(name, outcome, resize)}; trocando para ${next.codec.toUpperCase()} só para ${label}.`);
-    void switchSendCodec(peerId, local, send, next);
+    moveOffHwOnly(codec, peerId, local, send, `a reserva do ${name}, que saiu da placa de vídeo`,
+        `${why}${context ? ` — no momento: ${context.text}` : ""}: ${hwOnlyFailureText(name, outcome, resize)}`, "warn",
+        `o ${name} para ele saiu da placa de vídeo`);
+}
+
+/**
+ * Tira um envio do H.265/AV1 (o encoder no ar e de software, seguro de trocar), sem reconectar: vai a reserva H.264 da placa
+ * da decisao (h264ReserveOf, `reserveReason`) ou, sem ela, o que a decisao so pela placa escolhe sem ele (chooseWithout; com
+ * o VP9 escolhido na mao, o VP9). Sem nada pela placa, so este espectador sai da live (dropNoGpu, `dropWhy`). `head`: o
+ * comeco da linha do log (o problema e o que fica marcado), sem ponto; `level`: warn (o codec falhou) ou info (de proposito).
+ */
+function moveOffHwOnly(codec: HwOnlyCodec, peerId: PeerId, local: LocalCapture, send: ViewerSend, reserveReason: string, head: string, level: "warn" | "info", dropWhy: string) {
+    const next = h264ReserveOf(send.decision, reserveReason) ?? chooseWithout(codec, peerId).decision;
+    if (!next) {
+        log[level](`${head}.`);
+        dropNoGpu(peerId, dropWhy);
+        return;
+    }
+    log[level](`${head}; trocando para ${next.codec.toUpperCase()} só para ${peerLabel(peerId)}.`);
+    // o encoder no ar e o de software (libaom; o H.265 fora da placa): se a troca nao der, ele nao fica no processador. O
+    // texto vai para a barra: o rotulo com ponto (H.264, H.265)
+    void switchSendCodec(peerId, local, send, next, `${dropWhy}, e a troca para ${CODEC_LABEL[next.codec]} não deu certo`);
 }
 
 /**
@@ -2010,11 +2205,14 @@ function hwOnlyFailureText(name: string, outcome: HwOnlyFailure | "stalled", res
     return `só este espectador sai do ${name} (1ª falha nesta sessão: os próximos continuam recebendo ${name}); desliga de vez só se falhar de novo`;
 }
 
-/** O que chooseCodec escolhe para este espectador sem o H.265/AV1 (fixado nele = o automatico; a sonda dele como nao passou). */
-function chooseWithout(codec: HwOnlyCodec, peerId: PeerId): CodecDecision {
+/**
+ * O que a decisao so pela placa (chooseGpuCodec) escolhe para este espectador sem o H.265/AV1 (fixado nele = o automatico; a
+ * sonda dele como nao passou): o H.264 da placa, o VP9 escolhido na mao, ou a recusa (nada pela placa).
+ */
+function chooseWithout(codec: HwOnlyCodec, peerId: PeerId): GpuCodecChoice {
     const setting = settings.store.codec as CodecSetting;
     const local = { ...getLocalCaps(), ...(codec === "av1" ? { av1ProbeOk: false } : { h265ProbeOk: false }) };
-    return chooseCodec(rt.peers.get(peerId)?.presence?.caps, setting === codec ? "auto" : setting, local);
+    return chooseGpuCodec(rt.peers.get(peerId)?.presence?.caps, setting === codec ? "auto" : setting, local);
 }
 
 /**
@@ -2022,10 +2220,12 @@ function chooseWithout(codec: HwOnlyCodec, peerId: PeerId): CodecDecision {
  * escolhido entre os codecs ja negociados com ele (a negociacao sempre leva todos; so a ordem muda). Conferido num
  * loopback no Chromium 152: H.264 → VP9 na hora, o receiver continua decodificando a mesma faixa e o codec fica nos
  * setParameters seguintes (qualidade automatica). Se o Chromium recusar (ex.: colidiu com um setParameters da
- * qualidade automatica), tenta mais uma vez; falhando de novo, so avisa. So para um encoder saudavel (o video ja sai, ou
- * o OpenH264): nunca num envio travado (containStuck). Devolve true se trocou, false se nao deu.
+ * qualidade automatica), tenta mais uma vez (2 tentativas, 500 ms entre elas; o codec nao negociado com ele, 1 so); falhando
+ * de novo, so avisa. `softwareInAir` (o motivo curto, sem ponto): o encoder no ar e o de software (libaom, OpenH264, libvpx) e
+ * ficaria la; sem o VP9 escolhido na mao, o espectador sai da live (dropNoGpu). So para um encoder saudavel (o video ja sai,
+ * ou o de software): nunca num envio travado (containStuck). Devolve true se trocou, false se nao deu.
  */
-async function switchSendCodec(peerId: PeerId, local: LocalCapture, send: ViewerSend, next: CodecDecision): Promise<boolean> {
+async function switchSendCodec(peerId: PeerId, local: LocalCapture, send: ViewerSend, next: CodecDecision, softwareInAir?: string): Promise<boolean> {
     if (send.stuck || contained(peerId)) return false;
     const label = peerLabel(peerId);
     const name = next.codec.toUpperCase();
@@ -2060,6 +2260,14 @@ async function switchSendCodec(peerId: PeerId, local: LocalCapture, send: Viewer
             error = errorText(e);
         }
     }
+    // a 2a tentativa esperou o setParameters: nesse meio tempo a qualidade ou a fonte mudou (stopCapture + sendTo: um envio
+    // novo e saudavel para ele) ou a transmissao parou. Este envio ja nao existe: nada de tirar o espectador do envio novo
+    if (sends.get(peerId) !== send || rt.local !== local) return false;
+    if (softwareInAir && !vp9ByHand()) {
+        log.warn(`Não deu para trocar ${label} para ${name} (${error}), e o encoder no ar é o do processador.`);
+        dropNoGpu(peerId, softwareInAir);
+        return false;
+    }
     log.warn(`Não deu para trocar ${label} para ${name} (${error}). Peça para ele parar de assistir e assistir de novo: vai receber ${name}.`);
     return false;
 }
@@ -2068,10 +2276,11 @@ async function switchSendCodec(peerId: PeerId, local: LocalCapture, send: Viewer
 
 /**
  * Acao "codec" (protocol.ts, passo 8): quem assiste recebeu o stream e nao decodificou nenhum quadro, com o video em H.264
- * ou sem nenhum pacote de video (viewing.ts → askForVp9). Atendido so com o codec no automatico, para quem esta recebendo
- * a transmissao em H.264, com a captura entregando quadros (captureLive), uma vez por envio: troca so o envio para ele
- * (switchSendCodec, como uma queda), mas NAO conta como queda do H.264 deste PC (noteH264Fallback): os quadros podem estar
- * saindo e o problema ser o decodificador dele. Captura sem quadro novo em CODEC_REQUEST_CAPTURE_MS, ou sem contador:
+ * ou sem nenhum pacote de video (viewing.ts → askForVp9). Atendido para quem esta recebendo a transmissao em H.264 (ou
+ * H.265/AV1), com a captura entregando quadros (captureLive), uma vez por envio: troca so o envio para ele (switchSendCodec,
+ * como uma queda) para a reserva H.264 da placa (H.265/AV1) ou, com o VP9 escolhido na mao, para o VP9; sem nada disso, ele
+ * sai da live (dropNoGpu: o resto seria o processador). NAO conta como queda do H.264 deste PC (noteH264Fallback): os
+ * quadros podem estar saindo e o problema ser o decodificador dele. Captura sem quadro novo em CODEC_REQUEST_CAPTURE_MS, ou sem contador:
  * ignorado com uma linha no log (no maximo uma por minuto) e sem marcar, para o proximo pedido dele valer. Codec
  * fixado em H.264: so loga. Um pedido a cada CODEC_REQUEST_MIN_MS por conexao; quem nao esta recebendo a transmissao e
  * ignorado.
@@ -2119,12 +2328,19 @@ export function onCodecRequest(peerId: PeerId, request: CodecRequestMessage) {
     const hwOnly = isHwOnlyCodec(send.decision.codec) ? send.decision.codec : null;
     const name = hwOnly ? HW_ONLY_LABEL[hwOnly] : "H.264";
     const why = `${label} não decodificou nenhum quadro do vídeo em ${name} e pediu ${wanted}`;
-    // H.265/AV1: o decodificador dele pode nao ser o da placa; vai a reserva H.264 (nada fica marcado neste PC)
+    // H.265/AV1: o decodificador dele pode nao ser o da placa; vai o que a decisao so pela placa escolhe sem ele (a reserva
+    // H.264; undefined = nada pela placa). H.264: sem a placa sobra o VP9/VP8 por software, que so vale com o VP9 escolhido na
+    // mao (fixado em H.264, fica). Nada fica marcado neste PC; sem nada pela placa, ele sai da live (dropNoGpu)
     const next = hwOnly
-        ? chooseWithout(hwOnly, peerId)
+        ? chooseWithout(hwOnly, peerId).decision
         : chooseCodec(rt.peers.get(peerId)?.presence?.caps, settings.store.codec as CodecSetting, { ...getLocalCaps(), h264HwEncode: false, h264HwOff: true });
-    if (next.codec === send.decision.codec) {
+    if (next?.codec === send.decision.codec) {
         log.warn(`${why}: continua em H.264 porque o codec está fixado nas configurações`);
+        return;
+    }
+    if (!next || (!hwOnly && !vp9ByHand())) {
+        log.warn(`${why}. Não conta como queda do ${name} deste PC (pode ser o decodificador dele).`);
+        dropNoGpu(peerId, `ele não conseguiu abrir o vídeo em ${name}`);
         return;
     }
     send.fellBack = true;
@@ -2135,6 +2351,7 @@ export function onCodecRequest(peerId: PeerId, request: CodecRequestMessage) {
 export function onWatchRequest(peerId: PeerId, request: WatchMessage) {
     if (request.op === "stop") {
         challenges.delete(peerId);
+        endProbeWait(peerId);
         if (cancelPending(peerId, null)) log.info(`${peerLabel(peerId)} desistiu do pedido para assistir`);
         removeFrom(peerId, "parou de assistir");
         return;
@@ -2161,6 +2378,7 @@ export function onWatchRequest(peerId: PeerId, request: WatchMessage) {
 }
 
 export function onPeerGone(peerId: PeerId) {
+    endProbeWait(peerId);
     sends.delete(peerId);
     codecRequestAt.delete(peerId);
     rt.approved.delete(peerId);
@@ -2215,8 +2433,10 @@ export function tick() {
         const send = sends.get(peerId);
         // depois de logar o codec real, so o envio que esta de fato em H.264 continua sendo conferido (o Chromium pode
         // trocar o encoder da placa de video pelo OpenH264 no meio, ex.: quando o WebRTC reduz a resolucao; ver checkEncoder)
-        // envio travado (containStuck): nao e mais lido nem conferido
-        if (!send || send.stuck || (send.reportedCodec && (!HW_SEND_MIME.test(send.reportedCodec) || send.fellBack))) continue;
+        // envio travado (containStuck): nao e mais lido nem conferido. Uma decisao pela placa com o VP8/VP9 no ar, sem o VP9 na
+        // mao, continua sendo lida ate dar para saber se e o libvpx (gpuDecisionOnVpx)
+        if (!send || send.stuck || (send.reportedCodec
+            && (send.fellBack || (!HW_SEND_MIME.test(send.reportedCodec) && !gpuDecisionOnVpx(send, send.reportedCodec))))) continue;
         const sender = videoSender(peerId, local);
         if (!sender) continue;
         sender.getStats().then(report => {
@@ -2253,6 +2473,8 @@ export function tick() {
             send.foreignOut = undefined;
             // decisao H.265/AV1: o codec de fato no ar (o outro lado sem ele, o WebRTC trocou sozinho, o libaom) vem antes do log
             checkHwOnly(peerId, local, send, enc);
+            // ele saiu da live (dropNoGpu)
+            if (sends.get(peerId) !== send) return;
             if (send.fellBack && !isHwOnlyCodec(send.decision.codec) && hwOnlyOfMime(codec)) return;
             if (!send.reportedCodec) {
                 send.reportedCodec = codec;
@@ -2270,6 +2492,17 @@ export function tick() {
                 if (enc.implementation || typeof enc.powerEfficient === "boolean")
                     send.encoderKind = isHardwareEncoder(enc.powerEfficient, enc.implementation) ? "hardware" : "software";
             }
+            // decisao H.264 (pela placa) com o VP8/VP9 no ar sem ninguem pedir (a negociacao caiu nele, ex.: o outro lado sem
+            // H.264): o processador, que so vale com o VP9 escolhido na mao. Ele sai da live sem culpar a placa (nao e queda). O
+            // libvpx no ar e de software: tirar o envio e seguro. So com o libvpx de fato soltando quadros: o VP9 pela placa (Intel,
+            // powerEfficientEncoder true) fica, e sem quadros ainda a proxima rodada confere de novo
+            if (send.decision.codec === "h264" && SOFTWARE_MIME.test(codec) && !vp9ByHand() && enc.powerEfficient !== true && (enc.framesEncoded ?? 0) > 0) {
+                dropNoGpu(peerId, `o vídeo para ele ficou em ${codec.replace(/^video\//i, "").toUpperCase()}, pelo processador, em vez do H.264 da placa de vídeo`);
+                return;
+            }
+            // decisao pela placa com o VP8/VP9 no ar que ainda nao deu para julgar (sem quadros) ou que e o da placa: espera a
+            // proxima rodada, sem mexer no envio (como antes, nada do H.264 vale para ele)
+            if (gpuDecisionOnVpx(send, codec)) return;
             // aplicada para outro tipo de encoder: reaplica. No H.264 so com o video ja saindo (checkStall → sending): um
             // setParameters num encoder da placa que ainda nao soltou nada pode ser no travado (core/stuckEncoder.ts)
             if (send.degradation && send.degradation.kind !== encoderKindOf(send) && (!HW_SEND_MIME.test(codec) || send.sending))

@@ -259,7 +259,7 @@ describe("runHighProbe", () => {
             `info: Sonda WebCodecs do H.264 High (perfil 640032) da placa de vídeo: travou (${STUCK}); confirmando em 0 s`,
             hung,
             `warn: A sonda WebCodecs do H.264 High (perfil 640032) travou neste PC (${detail}): o High fica desligado neste ambiente (só o Baseline) e, `
-            + "com um encoder H.264 preso na placa de vídeo, o automático vai em VP9 nesta sessão"
+            + "com um encoder H.264 preso na placa de vídeo, nada vai pela placa nesta sessão"
         ]);
         workers.restore();
 
@@ -287,7 +287,7 @@ describe("runHighProbe", () => {
         await runHighProbe(NV_ENV, "640032", 0);
         assert.equal(highProbeRecord(), null);
         assert.equal(getLocalCaps().h264HwEncode, false);
-        assert.ok(highLine()!.includes(`sonda WebCodecs High: travou uma vez (${STUCK}); a 2ª rodada não conseguiu dizer (sem suporte: a placa não aceita avc1.640032): VP9 nesta sessão`));
+        assert.ok(highLine()!.includes(`sonda WebCodecs High: travou uma vez (${STUCK}); a 2ª rodada não conseguiu dizer (sem suporte: a placa não aceita avc1.640032): nada pela placa nesta sessão`));
         workers.restore();
         setH264HwStuck(false);
 
@@ -303,7 +303,7 @@ describe("runHighProbe", () => {
         assert.equal(workers.instances.length, 1);
         assert.equal(highProbeRecord(), null);
         assert.equal(getLocalCaps().h264HwEncode, false);
-        assert.ok(highLine()!.includes(`travou uma vez (${STUCK}), sem confirmar (uma transmissão começou): VP9 nesta sessão`));
+        assert.ok(highLine()!.includes(`travou uma vez (${STUCK}), sem confirmar (uma transmissão começou): nada pela placa nesta sessão`));
         workers.restore();
         setH264HwStuck(false);
     });

@@ -56,7 +56,10 @@ test("o Baseline trava (confirmado): o PC fica marcado, a sonda do High nunca ro
     assert.equal(getLocalCaps().h264HighHwProfile, "640032", "a placa diz que codifica High...");
     assert.equal(getLocalCaps().h264HighProbeOk, false, "...mas a sonda dele nao roda");
     const viewer = { h264HwDecode: true, hwDecode: { v: 1, h264High: true } };
-    assert.deepEqual(chooseCodec(viewer, "auto"), { codec: "vp9", reason: "automático: este PC não codifica H.264 por hardware → VP9" });
+    const choice = chooseCodec(viewer, "auto");
+    assert.equal(choice.codec, "vp9");
+    // a sonda travou nesta sessao: o motivo manda reiniciar (o botao so responderia "reinicie")
+    assert.ok(choice.reason.startsWith("automático: a placa de vídeo travou nesta sessão e o H.264 dela fica desligado: reinicie o Discord"), choice.reason);
     assert.ok(lines[0].includes("; sonda WebCodecs H.264 High: não feita (o H.264 da placa está desligado neste PC); H.264 automático desligado: "), lines[0]);
     assert.ok(stuckEncoderDiagnostics().includes("sonda WebCodecs High: não feita (o H.264 da placa está desligado neste PC); High automático desligado\n"));
 });

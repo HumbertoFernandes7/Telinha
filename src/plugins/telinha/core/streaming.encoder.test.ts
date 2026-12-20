@@ -11,8 +11,10 @@
 // placa" pela sonda falsa (mediaCapabilities.hwEncode, antes de startSession) e o espectador anuncia h264HwDecode na
 // presenca. O comportamento real do encoder do Chromium nao da para medir aqui: os casos reproduzem o que foi medido e
 // esta descrito no comentario de checkEncoder.
-// A queda do H.264 conta por sessao do Discord (codec.ts → noteH264Fallback, estado do processo): a ordem dos testes
-// de queda importa (a 1a queda, a 2a que desliga o H.264 automatico, as seguintes).
+// A queda do H.264 conta por sessao do Discord (codec.ts → noteH264Fallback, estado do processo, so para o log): a ordem
+// dos testes de queda importa (o numero da queda no log). Nenhuma queda desliga o H.264 da placa. Sem o VP9 escolhido na
+// mao, quem cai sai da live (regra do dono, 19/12: nada vai pelo processador sozinho), tambem com o H.264 fixado; com ele,
+// quem cai passa para o VP9.
 // Rodar:  pnpm test:file src/plugins/telinha/core/streaming.encoder.test.ts  (todos: pnpm test:unit)
 
 import "@test/fakes/dom";
@@ -23,10 +25,10 @@ import { after, afterEach, before, describe, test } from "node:test";
 import { getState } from "@plugins/telinha/store";
 import { pluginSettings } from "@test/fakes/vencord";
 import { DEFAULT_VIDEO_CODECS, EncoderSim, type FakeMediaStreamTrack, type FakeRTCPeerConnection, type FakeRTCRtpSender, negotiatedCodecs, type StatsEntry, videoSenderStats } from "@test/fakes/webrtc";
-import { connectViewer, createRig, destroyRig, enterCall, logMark, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
+import { connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, streamsTo, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
 
 import { getLocalCaps } from "./codec";
-import { rt } from "./context";
+import { rt, setLastError } from "./context";
 import { scaledSize } from "./quality/levels";
 import { STATS_LINE_RE } from "./statsLog";
 import { connectionInfo, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
@@ -43,6 +45,11 @@ const softStats = (over: Parameters<typeof videoSenderStats>[0] = {}) =>
 
 let rig: StreamingRig;
 let seq = 0;
+/**
+ * Depois da 2a queda da sessao os testes seguintes testam a troca para o VP9 (so com ele escolhido na mao, a unica forma de
+ * ir pelo processador) e so precisam de um envio qualquer para mexer nos parametros dele: la o VP9 e escolhido na mao.
+ */
+let softwareByHand = false;
 
 interface TestViewer {
     peerId: string;
@@ -53,6 +60,7 @@ interface TestViewer {
 /** Um espectador novo que pede para assistir; `hw`: decodifica H.264 por hardware (presenca). */
 async function watcher(name: string, opts: { hw?: boolean; stats?: StatsEntry[]; } = {}): Promise<TestViewer> {
     seq++;
+    if (softwareByHand) pluginSettings.set("codec", "vp9");
     const peerId = `e${name}`;
     const pc = await connectViewer(rig, peerId, String(800_000_000_000_000_000n + BigInt(seq)), name, { h264HwDecode: opts.hw ?? true });
     rig.room.receive("watch", { op: "start" }, peerId);
@@ -94,9 +102,20 @@ describe("checagem do encoder H.264 no ar (tick)", () => {
     // espectadores H.264 que ja estao no ar antes de o H.264 automatico desligar (2a queda da sessao)
     const early: Record<string, TestViewer> = {};
 
+    // o log de quando o espectador do H.264 fixado entrou (criado antes das quedas: depois delas o H.264 da placa esta desligado)
+    let fixedJoinLog: string[] = [];
+
     before(async () => {
         await startStreaming(screenOptions());
-        for (const name of ["gpu", "band", "cpu", "other", "leozzyy", "gupi", "odd", "resize", "retry", "twice", "nocodec", "gone"])
+        pluginSettings.set("codec", "h264");
+        try {
+            const joined = logMark();
+            early.fixed = await watcher("fixed", { hw: false, stats: [] });
+            fixedJoinLog = joined();
+        } finally {
+            pluginSettings.set("codec", "auto");
+        }
+        for (const name of ["gpu", "band", "cpu", "other", "leozzyy", "gupi", "odd", "resize", "vp8air", "vp8hand", "vp9gpu", "retry", "hand", "handvp9", "twice", "nocodec", "gone"])
             early[name] = await watcher(name, { stats: gpuStats() });
     });
 
@@ -201,7 +220,7 @@ describe("checagem do encoder H.264 no ar (tick)", () => {
         assert.equal(getLocalCaps().h264HwEncode, true);
     });
 
-    test("OpenH264 logo depois de a janela mudar de tamanho: so loga; passado o tempo de reaplicar, e queda: troca para VP9 sem reconectar", async () => {
+    test("OpenH264 logo depois de a janela mudar de tamanho: so loga; passado o tempo de reaplicar, e queda: sem outro formato pela placa, ele sai da live", async () => {
         const v = early.resize;
         const track = rt.local!.stream.getVideoTracks()[0] as FakeMediaStreamTrack;
         track.setSettings({ width: 1904, height: 1040 });
@@ -213,37 +232,142 @@ describe("checagem do encoder H.264 no ar (tick)", () => {
             + "mudar de tamanho: a redução de resolução está sendo recalculada em tamanho par e ele volta para a placa de vídeo. Não é queda."
         ]);
         assert.equal(v.sender.encoding.codec, undefined);
+        const removed = removalsFrom(rig.room, v.peerId).length;
 
-        // 5 s depois da mudanca, ainda no OpenH264 num tamanho que a placa aceita: queda de verdade (a 1a da sessao)
+        // 5 s depois da mudanca, ainda no OpenH264 num tamanho que a placa aceita: queda de verdade (a 1a da sessao). Sem o VP9
+        // escolhido na mao, nada vai pelo processador sozinho: ele sai da live (sem troca de codec), com o aviso dos dois lados
         await seconds(rig, 2);
-        assert.deepEqual(v.sender.encoding.codec, { mimeType: "video/VP9", clockRate: 90000, sdpFmtpLine: "profile-id=0" });
-        assert.equal(sendPlanFor(v.peerId)?.codec, "vp9", "renegociacoes futuras ja vao com VP9");
+        assert.equal(v.sender.encoding.codec, undefined, "sem troca para VP9");
+        assert.ok(!rt.local?.viewers.has(v.peerId), "saiu da live");
+        assert.equal(sendPlanFor(v.peerId)?.codec, null, "nenhum envio para ele");
+        assert.equal(removalsFrom(rig.room, v.peerId).length, removed + 1, "o stream foi tirado dele");
+        assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
         assert.equal(getLocalCaps().h264HwEncode, true, "uma queda so nao desliga o H.264 automatico");
         assert.deepEqual(about(since(), v).slice(1), [
-            `O H.264 para ${v.label} está sendo codificado por software (OpenH264, 1904x1040), não pela placa de vídeo, e a imagem pode travar: `
-            + `trocando para VP9 só para ${v.label}. Os próximos espectadores ainda tentam a placa de vídeo.`,
-            `${v.label} agora recebe VP9 (trocado sem reconectar)`
+            `O H.264 para ${v.label} está sendo codificado por software (OpenH264, 1904x1040), não pela placa de vídeo, e a imagem pode travar. `
+            + "Os próximos espectadores ainda tentam a placa de vídeo.",
+            `${v.label} saiu da live: o H.264 para ele saiu da placa de vídeo e foi para o processador. Não há outro formato pela placa de vídeo para ele, `
+            + "e o Telinha só codifica pelo processador com o VP9 escolhido na mão em \"Formato de vídeo\"",
+            `${v.label} deixou de receber a transmissão (sem formato pela placa de vídeo)`
         ]);
-
-        // o Chromium trocou: 2 s depois o codec real e logado de novo, e o VP9 nao e mais conferido
-        v.sender.stats = videoSenderStats();
+        assert.equal(rt.lastError, "resize saiu da live: o H.264 para ele saiu da placa de vídeo e foi para o processador. "
+            + "Para ele assistir pelo processador, escolha VP9 em \"Formato de vídeo\".");
+        // nada mais e conferido para ele
         await seconds(rig, 3);
-        // o encoder agora e por software (libvpx): a degradationPreference troca para a dele (DEGRADATION_FOR)
-        assert.deepEqual(about(since(), v).slice(3), [
-            `Codificando para ${v.label}: video/VP9 (libvpx)`,
-            `Envio para ${v.label}: tamanho codificado 1920x1080 → 1904x1040 aplicado (1080p 60 fps, até 20000 kbps)`,
-            `Envio para ${v.label}: 1080p 60 fps, até 20000 kbps, encoder por software: equilibra resolução e fps (num soluço os dois cedem um pouco)`
-        ]);
-        const calls = v.sender.getStatsCalls;
-        await seconds(rig, 2);
-        assert.ok(v.sender.getStatsCalls - calls <= 1, "so a leitura da qualidade automatica (1 a cada 2 s)");
+        assert.deepEqual(about(since(), v).slice(4), []);
         // a captura volta ao tamanho de antes (e o tempo de reaplicar passa) para os proximos testes
         track.setSettings({ width: 1920, height: 1080 });
         await seconds(rig, 6);
     });
 
-    test("2a queda da sessao (com o setParameters recusado uma vez): troca na 2a tentativa e desliga o H.264 automatico para os proximos", async () => {
+    test("VP8 no ar sem ninguem pedir (a negociacao caiu nele) numa decisao H.264: sai da live sem culpar a placa; com o VP9 na mao, fica", async () => {
+        const { vp8air, vp8hand } = early;
+        setLastError(null);
+        // sem quadros ainda: nao da para dizer que e o libvpx soltando video; espera a proxima rodada
+        vp8air.sender.stats = videoSenderStats({ mimeType: "video/VP8", framesEncoded: 0 });
+        const since = logMark();
+        await seconds(rig, 2);
+        assert.ok(rt.local?.viewers.has(vp8air.peerId), "sem quadros: continua");
+        // sem o framesEncoded no relatorio: tambem nao da para julgar
+        vp8air.sender.stats = videoSenderStats({ mimeType: "video/VP8", omit: ["framesEncoded"] });
+        await seconds(rig, 2);
+        assert.ok(rt.local?.viewers.has(vp8air.peerId), "sem framesEncoded: continua");
+        assert.deepEqual(about(since(), vp8air), []);
+        // o libvpx soltando quadros: o processador
+        vp8air.sender.stats = videoSenderStats({ mimeType: "video/VP8", framesEncoded: 60 });
+        await seconds(rig, 2);
+        assert.ok(!rt.local?.viewers.has(vp8air.peerId), "saiu da live");
+        assert.deepEqual(repliesTo(rig.room, vp8air.peerId).at(-1), { op: "denied", reason: "nogpu" });
+        // (o codec real ja foi logado quando era o H.264 da placa: so a saida)
+        assert.deepEqual(about(since(), vp8air), [
+            `${vp8air.label} saiu da live: o vídeo para ele ficou em VP8, pelo processador, em vez do H.264 da placa de vídeo. Não há outro formato pela placa `
+            + "de vídeo para ele, e o Telinha só codifica pelo processador com o VP9 escolhido na mão em \"Formato de vídeo\"",
+            `${vp8air.label} deixou de receber a transmissão (sem formato pela placa de vídeo)`
+        ]);
+        assert.ok(rt.lastError?.startsWith("vp8air saiu da live: o vídeo para ele ficou em VP8"), rt.lastError ?? "sem aviso");
+        assert.equal(getLocalCaps().h264HwEncode, true, "nao conta como queda (a 2a desligaria o H.264 automatico)");
+        assert.ok(!since().some(l => l.includes("está sendo codificado por software")), "a placa nao leva a culpa");
+
+        // com o VP9 escolhido na mao, o processador vale: com o mesmo VP8 no ar, ele continua assistindo
+        pluginSettings.set("codec", "vp9");
+        try {
+            vp8hand.sender.stats = videoSenderStats({ mimeType: "video/VP8", framesEncoded: 60 });
+            await seconds(rig, 2);
+            assert.ok(rt.local?.viewers.has(vp8hand.peerId), "continua assistindo");
+            assert.deepEqual(about(since(), vp8hand), []);
+            assert.deepEqual(repliesTo(rig.room, vp8hand.peerId).filter(r => r.op === "denied"), []);
+        } finally {
+            pluginSettings.set("codec", "auto");
+        }
+    });
+
+    test("VP9 no ar pela placa (powerEfficientEncoder true, ex.: Intel) numa decisao H.264: nao e o processador, ele fica", async () => {
+        const v = early.vp9gpu;
+        v.sender.stats = videoSenderStats({ mimeType: "video/VP9", encoderImplementation: "MediaFoundationVideoEncodeAccelerator (Intel VP9)", powerEfficientEncoder: true, framesEncoded: 600 });
+        const since = logMark();
+        await seconds(rig, 3);
+        assert.ok(rt.local?.viewers.has(v.peerId), "continua assistindo");
+        assert.deepEqual(repliesTo(rig.room, v.peerId).filter(r => r.op === "denied"), []);
+        assert.deepEqual(about(since(), v), []);
+        // continua sendo conferido: se virar o libvpx soltando quadros, ai sai
+        v.sender.stats = videoSenderStats({ mimeType: "video/VP9", framesEncoded: 60 });
+        await seconds(rig, 2);
+        assert.ok(!rt.local?.viewers.has(v.peerId), "o libvpx: saiu da live");
+        assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
+    });
+
+    test("VP9 ja no 1o relato, ainda sem quadros, numa decisao H.264: loga, espera e continua conferindo; com quadros do libvpx, sai", async () => {
+        const v = await watcher("vp9late", { stats: videoSenderStats({ mimeType: "video/VP9", framesEncoded: 0 }) });
+        const since = logMark();
+        await seconds(rig, 3);
+        assert.deepEqual(about(since(), v), [`Codificando para ${v.label}: video/VP9 (libvpx) — esperado H264`]);
+        assert.ok(rt.local?.viewers.has(v.peerId), "sem quadros: continua");
+        const calls = v.sender.getStatsCalls;
+        v.sender.stats = videoSenderStats({ mimeType: "video/VP9", framesEncoded: 60 });
+        await seconds(rig, 2);
+        assert.ok(v.sender.getStatsCalls > calls, "o tick continua lendo (antes: parava no 1o relato do VP9)");
+        assert.ok(!rt.local?.viewers.has(v.peerId), "saiu da live");
+        assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
+    });
+
+    test("2a queda da sessao: so ele sai da live; o H.264 da placa continua e os proximos ainda tentam a placa", async () => {
         const v = early.retry;
+        v.sender.stats = softStats();
+        const since = logMark();
+        await seconds(rig, 1);
+        assert.equal(v.sender.encoding.codec, undefined, "sem troca para VP9");
+        assert.ok(!rt.local?.viewers.has(v.peerId), "saiu da live");
+        assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
+        assert.deepEqual(about(since(), v), [
+            `O H.264 para ${v.label} está sendo codificado por software (OpenH264, 1920x1080), não pela placa de vídeo, e a imagem pode travar. `
+            + "Os próximos espectadores ainda tentam a placa de vídeo (foi a 2ª queda nesta sessão).",
+            `${v.label} saiu da live: o H.264 para ele saiu da placa de vídeo e foi para o processador. Não há outro formato pela placa de vídeo para ele, `
+            + "e o Telinha só codifica pelo processador com o VP9 escolhido na mão em \"Formato de vídeo\"",
+            `${v.label} deixou de receber a transmissão (sem formato pela placa de vídeo)`
+        ]);
+        assert.equal(getLocalCaps().h264HwEncode, true, "a 2a queda nao desliga mais o H.264 da placa (regra do dono, 19/12)");
+        assert.ok(!getLocalCaps().h264HwOff);
+
+        // o proximo espectador ainda recebe o H.264 da placa (antes: recusado, "nogpu", ate reiniciar o Discord)
+        seq++;
+        const nextId = "enext";
+        await connectViewer(rig, nextId, String(800_000_000_000_000_000n + BigInt(seq)), "next", { h264HwDecode: true });
+        const streamsBefore = streamsTo(rig.room, nextId).length;
+        rig.room.receive("watch", { op: "start" }, nextId);
+        await turns();
+        assert.equal(streamsTo(rig.room, nextId).length, streamsBefore + 1, "o stream foi para ele");
+        assert.ok(rt.local?.viewers.has(nextId));
+        assert.equal(sendPlanFor(nextId)?.codec, "h264");
+        assert.deepEqual(repliesTo(rig.room, nextId).filter(r => r.op === "denied"), []);
+        rig.room.receive("watch", { op: "stop" }, nextId);
+        await turns();
+        // daqui em diante o VP9 escolhido na mao: a unica forma de quem cai ir para o processador
+        softwareByHand = true;
+        pluginSettings.set("codec", "vp9");
+    });
+
+    test("com o VP9 escolhido na mao, a queda troca so ele para VP9 sem reconectar (setParameters recusado uma vez: troca na 2a tentativa)", async () => {
+        const v = early.hand;
         let refusals = 0;
         v.sender.setParametersImpl = params => {
             if ((params.encodings[0] as { codec?: unknown; }).codec && refusals++ === 0) throw new DOMException("colidiu com outro setParameters", "InvalidStateError");
@@ -254,23 +378,36 @@ describe("checagem do encoder H.264 no ar (tick)", () => {
         assert.equal(v.sender.encoding.codec, undefined, "a 1a tentativa foi recusada");
         rig.clock.tick(500);
         await turns();
-        assert.equal(codecOf(v)?.mimeType, "video/VP9", "a 2a tentativa, 500 ms depois, passou");
+        assert.deepEqual(v.sender.encoding.codec, { mimeType: "video/VP9", clockRate: 90000, sdpFmtpLine: "profile-id=0" }, "a 2a tentativa, 500 ms depois, passou");
+        assert.equal(sendPlanFor(v.peerId)?.codec, "vp9", "renegociacoes futuras ja vao com VP9");
+        assert.ok(rt.local?.viewers.has(v.peerId), "continua assistindo");
         assert.deepEqual(about(since(), v), [
             `O H.264 para ${v.label} está sendo codificado por software (OpenH264, 1920x1080), não pela placa de vídeo, e a imagem pode travar: `
-            + `trocando para VP9 só para ${v.label}. Foi a 2ª queda nesta sessão: os próximos espectadores vão receber VP9.`,
+            + `trocando para VP9 só para ${v.label} (VP9 escolhido na mão em "Formato de vídeo").`,
             `${v.label} agora recebe VP9 (trocado sem reconectar)`
         ]);
-        assert.equal(getLocalCaps().h264HwEncode, false);
 
         // o Chromium ainda nao trocou (as estatisticas seguem em H.264): avisa a diferenca, sem cair de novo
         await seconds(rig, 3);
         // e nao reaplica os parametros: nada desse H.264 saiu do PC (pode ser o encoder travado, core/stuckEncoder.ts)
         assert.deepEqual(about(since(), v).slice(2), [`Codificando para ${v.label}: video/H264 (OpenH264) — esperado VP9`]);
 
-        // os proximos espectadores ja recebem VP9, mesmo decodificando H.264 por hardware
-        const next = await watcher("next");
-        assert.equal(sendPlanFor(next.peerId)?.codec, "vp9");
-        assert.ok(since().includes(`Enviando para ${next.label}: codec VP9 (automático: este PC não codifica H.264 por hardware → VP9)`));
+        // outro espectador que cai: o Chromium troca logo, e 2 s depois o codec real e logado de novo; o VP9 nao e mais conferido
+        const w = early.handvp9;
+        w.sender.stats = softStats();
+        await seconds(rig, 1);
+        assert.equal(codecOf(w)?.mimeType, "video/VP9");
+        w.sender.stats = videoSenderStats();
+        await seconds(rig, 3);
+        // o encoder agora e por software (libvpx): a degradationPreference troca para a dele (DEGRADATION_FOR)
+        assert.deepEqual(about(since(), w).slice(2), [
+            `Codificando para ${w.label}: video/VP9 (libvpx)`,
+            `Envio para ${w.label}: 1080p 60 fps, até 20000 kbps, encoder por software: equilibra resolução e fps (num soluço os dois cedem um pouco)`
+        ]);
+        const calls = w.sender.getStatsCalls;
+        await seconds(rig, 2);
+        assert.ok(w.sender.getStatsCalls - calls <= 1, "so a leitura da qualidade automatica (1 a cada 2 s)");
+        assert.equal(getLocalCaps().h264HwEncode, true, "as quedas nao desligam o H.264 da placa");
     });
 
     test("troca recusada duas vezes: avisa o que fazer (parar e assistir de novo) e nao tenta mais", async () => {
@@ -286,7 +423,7 @@ describe("checagem do encoder H.264 no ar (tick)", () => {
         assert.equal(v.sender.encoding.codec, undefined);
         assert.deepEqual(about(since(), v), [
             `O H.264 para ${v.label} está sendo codificado por software (OpenH264, tamanho desconhecido), não pela placa de vídeo, e a imagem pode travar: `
-            + `trocando para VP9 só para ${v.label}.`,
+            + `trocando para VP9 só para ${v.label} (VP9 escolhido na mão em "Formato de vídeo").`,
             `Não deu para trocar ${v.label} para VP9 (InvalidModificationError: recusado). Peça para ele parar de assistir e assistir de novo: vai receber VP9.`
         ]);
         await seconds(rig, 3);
@@ -325,26 +462,30 @@ describe("checagem do encoder H.264 no ar (tick)", () => {
         assert.deepEqual(about(since(), v).filter(l => l.startsWith("Não deu")), []);
     });
 
-    test("codec fixado em H.264: quem cai para software continua em H.264 (e quem nao decodifica por hardware e avisado)", async () => {
+    test("codec fixado em H.264: quem cai para software de verdade sai da live (o OpenH264 e o processador; e quem nao decodifica por hardware e avisado)", async () => {
         pluginSettings.set("codec", "h264");
         try {
-            const joined = logMark();
-            const v = await watcher("fixed", { hw: false, stats: softStats() });
+            const v = early.fixed;
+            v.sender.stats = softStats();
+            const lines = fixedJoinLog;
             assert.equal(sendPlanFor(v.peerId)?.codec, "h264");
-            const lines = joined();
             assert.ok(lines.includes(`Enviando para ${v.label}: codec H264 (fixado nas configurações)`));
-            assert.ok(lines.includes(`${v.label} não decodifica H.264 por hardware: o início pode travar por 15+ s`));
+            // fixado em H.264, este PC codifica na placa (sem placa o espectador seria recusado): o aviso e o do H.264 da placa
+            assert.ok(lines.includes(`${v.label} decodifica H.264 por software: vai o H.264 da placa; se não abrir em 10 s, ele pede VP9; sem VP9 escolhido na mão em "Formato de vídeo", ele sai da live`));
             const since = logMark();
             await seconds(rig, 1);
             assert.equal(v.sender.encoding.codec, undefined, "sem troca");
-            assert.deepEqual(about(since(), v), [
-                `Codificando para ${v.label}: video/H264 (OpenH264)`,
-                `O H.264 para ${v.label} está sendo codificado por software (OpenH264, 1920x1080), não pela placa de vídeo, e a imagem pode travar. `
-                + "Continua em H.264 porque o codec está fixado nas configurações."
-            ]);
-            // uma vez por espectador: nao avisa de novo
+            const out = about(since(), v);
+            assert.equal(out.length, 4, out.join("\n"));
+            assert.equal(out[0], `Codificando para ${v.label}: video/H264 (OpenH264)`);
+            assert.match(out[1], /^O H\.264 para fixed \(efixed\) está sendo codificado por software \(OpenH264, 1920x1080\), não pela placa de vídeo, e a imagem pode travar\. Os próximos espectadores ainda tentam a placa de vídeo \(foi a \d+ª queda nesta sessão\)\.$/);
+            assert.ok(!out.some(l => l.includes("Continua em H.264")), "o OpenH264 nao continua no ar");
+            assert.ok(out[2].startsWith(`${v.label} saiu da live: o H.264 para ele saiu da placa de vídeo e foi para o processador.`), out[2]);
+            assert.ok(!rt.local?.viewers.has(v.peerId), "saiu da live");
+            assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
+            // fora da live: nada mais e conferido para ele
             await seconds(rig, 2);
-            assert.equal(about(since(), v).length, 2);
+            assert.equal(about(since(), v).length, 4);
         } finally {
             pluginSettings.set("codec", "auto");
         }

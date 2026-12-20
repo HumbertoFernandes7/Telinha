@@ -22,7 +22,7 @@ import { eventually } from "@test/fakes/clock";
 import { type FetchEnv, installFetch } from "@test/fakes/fetch";
 import { installNative, type NativeEnv } from "@test/fakes/native";
 import { type FakeRoom, trystero } from "@test/fakes/trystero";
-import { FRIEND_ID, joinVoice, ME_ID, modals, setVoiceMembers, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
+import { FRIEND_ID, joinVoice, ME_ID, modals, pluginSettings, setVoiceMembers, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
 import { FakeRTCCertificate, FakeRTCPeerConnection, installWebRtc, type WebRtcEnv } from "@test/fakes/webrtc";
 import { hello, logged, logMark } from "@test/helpers/wpa-session";
 
@@ -127,11 +127,14 @@ describe("sem Client ID: o recurso de identidade desligado (v0.1.0)", () => {
         });
 
         test("transmissao: 'exigir identidade verificada' nao vale; 'so quem eu aprovar' espera Permitir, sem selo", async () => {
+            // o rig nao tem placa de video: so transmite com o VP9 escolhido na mao (regra do dono, 19/12)
+            pluginSettings.set("codec", "vp9");
             await startStreaming({ ...SCREEN, access: "all" });
             room.receive("watch", { op: "start" }, AMIGO);
             await eventually(() => rt.local?.viewers.has(AMIGO));
             stopStreaming();
 
+            pluginSettings.set("codec", "vp9");
             await startStreaming({ ...SCREEN, access: "approval" });
             room.receive("watch", { op: "start" }, AMIGO);
             const pending = await eventually(() => getState().local?.pendingViewers?.[0]);

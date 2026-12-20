@@ -91,7 +91,7 @@ describe("placa de video que trava com H.264: lembrada neste PC", () => {
         assert.match(lines[0], /^Capacidades locais: H\.264 por hardware — decodifica: sim, codifica: sim \(perfil 42001f\); envia: /);
         assert.ok(lines[0].endsWith("; placa de vídeo 1002:7550, driver 32.0.21001.9024; Chromium 152.0.7444.59; Discord 1.0.9266; "
             + "sonda WebCodecs H.264 placa: não feita (a placa já travou neste PC); "
-            + "H.264 automático desligado: a placa de vídeo travou com H.264 neste PC em 31/10 (usando VP9)"), lines[0]);
+            + "H.264 automático desligado: a placa de vídeo travou com H.264 neste PC em 31/10 (os espectadores ficam de fora, a não ser com VP9 escolhido na mão)"), lines[0]);
         assert.deepEqual(native.calls.filter(c => c.name === "gpuEnvironment").length, 1);
         await startLocalCaps(line => lines.push(line));
         assert.equal(lines.length, 1, "uma vez por sessao do Discord");
@@ -101,7 +101,7 @@ describe("placa de video que trava com H.264: lembrada neste PC", () => {
 
     test("a linha da pagina do plugin e o diagnostico", () => {
         const record = stuckRecord()!;
-        assert.equal(stuckLine(record), "A placa de vídeo travou com H.264 neste PC em 31/10; usando VP9.");
+        assert.equal(stuckLine(record), "A placa de vídeo travou com H.264 neste PC em 31/10; o H.264 dela está desligado. Para transmitir pelo processador, escolha VP9 em \"Formato de vídeo\".");
         const diag = stuckEncoderDiagnostics().split("\n");
         assert.deepEqual(diag.slice(0, 4), [
             "ambiente do encoder: placa de vídeo 1002:7550, driver 32.0.21001.9024; Chromium 152.0.7444.59; Discord 1.0.9266 (placa via main)",
@@ -202,9 +202,11 @@ describe("sonda WebCodecs (runStartupProbe)", () => {
         assert.equal(getLocalCaps().h264HwEncode, false, "VP9 nesta sessao");
         assert.equal(stuckRecord(), null, "nada salvo");
         assert.equal(probeRecord(), null);
-        assert.ok(stuckEncoderDiagnostics().includes(`sonda WebCodecs H.264 placa: travou uma vez (${STUCK_DETAIL}), sem confirmar (uma transmissão começou): VP9 nesta sessão`));
+        assert.ok(stuckEncoderDiagnostics().includes(`sonda WebCodecs H.264 placa: travou uma vez (${STUCK_DETAIL}), sem confirmar (uma transmissão começou): nada pela placa nesta sessão`));
         workers.restore();
-        assert.equal(forgetStuckEncoder(), "now", "sem Worker agora: volta ja");
+        // a sonda travou nesta sessao (um encoder dela pode estar preso na placa): como um envio que travou
+        assert.equal(forgetStuckEncoder(), "restart", "so depois de reiniciar o Discord");
+        assert.equal(getLocalCaps().h264HwEncode, false, "nada e solto agora");
     });
 
     test("travou e a 2a rodada fica presa no isConfigSupported (o driver travado pelo encoder da 1a): confirmado, fica salvo", async () => {
@@ -215,7 +217,8 @@ describe("sonda WebCodecs (runStartupProbe)", () => {
         assert.deepEqual({ ...probeRecord()!, at: 0 }, { at: 0, env: AMD_ENV, verdict: "broken", detail: "isConfigSupported sem resposta em 0.04 s; confirmado na 2ª rodada" });
         assert.equal(getLocalCaps().h264HwEncode, false);
         workers.restore();
-        assert.equal(forgetStuckEncoder(), "now");
+        assert.equal(forgetStuckEncoder(), "restart", "a sonda travou nesta sessao");
+        assert.equal(getLocalCaps().h264HwEncode, false);
     });
 
     test("travou e a 2a rodada e inconclusiva sem nada preso: nao confirma nem libera (VP9 nesta sessao, nada salvo)", async () => {
@@ -226,9 +229,9 @@ describe("sonda WebCodecs (runStartupProbe)", () => {
         assert.equal(stuckRecord(), null, "nada salvo");
         assert.equal(probeRecord(), null);
         assert.ok(stuckEncoderDiagnostics().includes(`sonda WebCodecs H.264 placa: travou uma vez (${STUCK_DETAIL}); a 2ª rodada não conseguiu dizer `
-            + "(sem suporte: a placa não aceita avc1.42001f): VP9 nesta sessão"));
+            + "(sem suporte: a placa não aceita avc1.42001f): nada pela placa nesta sessão"));
         workers.restore();
-        assert.equal(forgetStuckEncoder(), "now");
+        assert.equal(forgetStuckEncoder(), "restart", "travou uma vez nesta sessao: tambem so depois de reiniciar");
     });
 
     test("travou duas vezes (o 31/10 no navegador): marca o PC antes de qualquer transmissao, e os Workers presos ficam (nunca terminados)", async () => {
@@ -249,7 +252,7 @@ describe("sonda WebCodecs (runStartupProbe)", () => {
             `info: Sonda WebCodecs do H.264 da placa de vídeo: travou (${STUCK_DETAIL}); confirmando em 0 s`,
             hung,
             `warn: A sonda WebCodecs mostrou que o H.264 da placa de vídeo trava neste PC (${STUCK_DETAIL}; confirmado na 2ª rodada): `
-            + "o automático vai em VP9, sem criar o encoder H.264 da placa, até o driver, o Chromium ou a placa mudarem"
+            + "o H.264 da placa fica desligado, sem criar o encoder H.264 dela, até o driver, o Chromium ou a placa mudarem"
         ]);
         assert.ok(stuckEncoderDiagnostics().includes("[visto pela sonda]"));
         assert.equal(stuckInThisSession(), false);
@@ -266,7 +269,7 @@ describe("sonda WebCodecs (runStartupProbe)", () => {
         assert.ok(stuckRecord(), "inconclusiva: continua lembrado");
         assert.equal(probeRecord(), null, "e a inconclusiva nao fica salva: a sonda roda de novo na proxima abertura");
         assert.equal(getLocalCaps().h264HwEncode, false);
-        assert.ok(since().some(l => l.endsWith("mas a sonda deste ambiente não confirmou que ela funciona (inconclusiva): continua em VP9")));
+        assert.ok(since().some(l => l.endsWith("mas a sonda deste ambiente não confirmou que ela funciona (inconclusiva): o H.264 da placa continua desligado")));
         workers.restore();
 
         workers = installWorker(healthyProbe(30));

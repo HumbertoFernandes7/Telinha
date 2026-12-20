@@ -126,6 +126,7 @@ export function deniedTitle(reason: ViewDeniedReason, streamerName: string): str
         case "friendsOnly": return `Esta transmissão é só para amigos de ${streamerName}`;
         case "notVerified": return "Autorize o Telinha no Discord para assistir";
         case "tooManyAttempts": return "Senha errada vezes demais";
+        case "nogpu": return "Sem formato pela placa de vídeo";
         default: return "O transmissor recusou sua visualização";
     }
 }

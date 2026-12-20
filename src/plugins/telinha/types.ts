@@ -119,7 +119,7 @@ export interface IdentityAlert {
 }
 
 /** Por que o transmissor nao manda (ou parou de mandar) a transmissao para voce. */
-export type ViewDeniedReason = "kicked" | "declined" | "timeout" | "duplicate" | "friendsOnly" | "notVerified" | "tooManyAttempts";
+export type ViewDeniedReason = "kicked" | "declined" | "timeout" | "duplicate" | "friendsOnly" | "notVerified" | "tooManyAttempts" | "nogpu";
 
 export interface CaptureSource {
     id: string;

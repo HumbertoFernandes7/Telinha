@@ -222,7 +222,8 @@ describe("ui/common: textos e valores padrao", () => {
             duplicate: "Transmissão bloqueada por segurança",
             friendsOnly: "Esta transmissão é só para amigos de Ana",
             notVerified: "Autorize o Telinha no Discord para assistir",
-            tooManyAttempts: "Senha errada vezes demais"
+            tooManyAttempts: "Senha errada vezes demais",
+            nogpu: "Sem formato pela placa de vídeo"
         };
         for (const [reason, title] of Object.entries(reasons)) assert.equal(deniedTitle(reason as ViewDeniedReason, "Ana"), title, reason);
         assert.equal(deniedTitle("outro" as ViewDeniedReason, "Ana"), "O transmissor recusou sua visualização", "motivo novo cai no generico");

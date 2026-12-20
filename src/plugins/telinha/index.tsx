@@ -23,7 +23,7 @@ import { refreshScreenAudioChromium, screenAudioChromiumDiagnostics } from "./co
 import { peerIdentityDiagnostics } from "./core/session";
 import { stuckEncoderDiagnostics } from "./core/stuckEncoder";
 import { refreshUpdateLog, refreshUpdateStatus, startUpdateChecks, stopUpdateChecks, updateDiagnostics } from "./core/update";
-import { migrateAccessSettings, migrateGpuCaptureSettings, migrateGpuPrioritySettings, migrateQualitySettings, settings } from "./settings";
+import { migrateAccessSettings, migrateCodecSettings, migrateGpuCaptureSettings, migrateGpuPrioritySettings, migrateQualitySettings, settings } from "./settings";
 import { formatDiagnostics } from "./store";
 import { callViewPatches, renderCallTileStream, stopCallView, TrayVolume } from "./ui/callView";
 import { runAction } from "./ui/common";
@@ -136,6 +136,8 @@ export default definePlugin({
         migrateAccessSettings();
         // ate a v0.3.x: "Qualidade padrão" vira "Resolução padrão" + "FPS padrão"
         migrateQualitySettings();
+        // "Formato de vídeo": o VP8 saiu da lista (processador, como o VP9); quem o tinha passa a VP9
+        migrateCodecSettings();
         // "Prioridade da captura na placa de vídeo": o liga/desliga virou Desligada / Alta / Tempo real (o padrao)
         migrateGpuPrioritySettings();
         // "Captura pela placa de vídeo": ligada por padrao (uma vez); o startCaptureBoost abaixo grava o arquivo do loader

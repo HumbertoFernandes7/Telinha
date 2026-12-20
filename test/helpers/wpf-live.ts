@@ -26,7 +26,7 @@ import { eventually } from "@test/fakes/clock";
 import { installNative, type NativeEnv } from "@test/fakes/native";
 import { act } from "@test/fakes/render";
 import { type FakeRoom, trystero } from "@test/fakes/trystero";
-import { clipboard, FRIEND_ID, joinVoice, makeUser, modals, OTHER_ID, toasts, UserStore, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
+import { clipboard, FRIEND_ID, joinVoice, makeUser, modals, OTHER_ID, pluginSettings, toasts, UserStore, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
 import { type FakeRTCPeerConnection, installWebRtc, type WebRtcEnv } from "@test/fakes/webrtc";
 
 export interface GoLiveOptions {
@@ -69,6 +69,8 @@ export interface LiveScene {
 
 /** Joins the voice channel with two friends in it and waits for the room. */
 export async function openLiveScene(): Promise<LiveScene> {
+    // o rig nao tem placa de video: so transmite com o VP9 escolhido na mao (regra do dono, 19/12)
+    pluginSettings.set("codec", "vp9");
     const rtc = installWebRtc();
     const native = installNative();
     UserStore.addUsers(makeUser(FRIEND_ID, "amigo", { globalName: "Amigo" }), makeUser(OTHER_ID, "outro"));

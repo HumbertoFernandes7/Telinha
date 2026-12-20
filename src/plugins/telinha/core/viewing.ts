@@ -37,7 +37,8 @@ const DENIED_TEXT: Record<ViewDeniedReason, string> = {
     duplicate: "Outra conexão na call diz ser você, então o transmissor bloqueou as duas por segurança. Se você acabou de reabrir o Discord, espere alguns segundos e tente de novo.",
     friendsOnly: "Quem transmite escolheu \"Só meus amigos do Discord\": só amigos dessa pessoa no Discord, com a identidade verificada, assistem.",
     notVerified: "Esta transmissão é só para amigos com a identidade do Discord verificada. Autorize o Telinha no Discord (uma vez só) e tente de novo.",
-    tooManyAttempts: "Você errou a senha vezes demais. Só dá para tentar de novo quando esta transmissão acabar (ou se o transmissor liberar você)."
+    tooManyAttempts: "Você errou a senha vezes demais. Só dá para tentar de novo quando esta transmissão acabar (ou se o transmissor liberar você).",
+    nogpu: "Quem transmite não conseguiu mandar a live para você pela placa de vídeo, e o Telinha não transmite pelo processador."
 };
 
 /** Senha aceita por transmissor (conexao), so enquanto a transmissao dele durar. */

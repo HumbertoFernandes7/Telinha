@@ -28,7 +28,7 @@ import {
     videoSenderOf, windowOptions
 } from "@test/helpers/wpb-streaming";
 
-import { getLocalCaps } from "./codec";
+import { getLocalCaps, setH264HwStuck } from "./codec";
 import { DUAL_GPU_BAR_SUFFIX } from "./gpuAdapters";
 import { containedCount, isContained } from "./peerConnection";
 import { H264_STALL_MS, kickViewer, sendPlanFor, setStreamAccess, startStreaming, stopStreaming } from "./streaming";
@@ -62,6 +62,9 @@ interface TestViewer {
 /** Um espectador novo que assiste (H.264, fixado) e cuja 1a negociacao ja aconteceu (o SDP dele passou pelo nosso ajuste). */
 async function watcher(name: string): Promise<TestViewer> {
     seq++;
+    // a marca de "placa travada" de um envio anterior desliga a placa para os espectadores NOVOS (so ha H.264 pela placa, ou
+    // recusa); aqui cada espectador novo nasce com a placa de volta, para o teste mexer so no envio travado
+    setH264HwStuck(false);
     const peerId = `t${name}`;
     const discordUserId = String(830_000_000_000_000_000n + BigInt(seq));
     const pc = await connectViewer(rig, peerId, discordUserId, name, { h264HwDecode: true });

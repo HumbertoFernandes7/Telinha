@@ -21,7 +21,7 @@ import type { RemotePeer, TelinhaState } from "@plugins/telinha/types";
 import { installWebAudio } from "@test/fakes/audio";
 import { eventually, flushPromises, useFakeClock } from "@test/fakes/clock";
 import { installNative } from "@test/fakes/native";
-import { FluxDispatcher, FRIEND_ID, modals, OTHER_ID, resetVencordFakes } from "@test/fakes/vencord";
+import { FluxDispatcher, FRIEND_ID, modals, OTHER_ID, pluginSettings, resetVencordFakes } from "@test/fakes/vencord";
 import { videoSenderStats } from "@test/fakes/webrtc";
 import { discordOAuth } from "@test/helpers/wpc-oauth";
 import { type Call, friendArrives, goLive, joinCall } from "@test/helpers/wpc-session";
@@ -207,6 +207,8 @@ describe("dentro de uma call", () => {
 
     before(async () => {
         resetVencordFakes();
+        // o rig nao tem placa de video: so transmite com o VP9 escolhido na mao (regra do dono, 19/12)
+        pluginSettings.set("codec", "vp9");
         call = await joinCall({ users: [FRIEND_ID, OTHER_ID] });
     });
 
