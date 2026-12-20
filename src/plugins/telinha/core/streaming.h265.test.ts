@@ -314,6 +314,21 @@ test("H.265 fora da placa (powerEfficientEncoder false): so ele vai para a reser
     assert.equal(stuckRecord(), null);
 });
 
+test("H.265 fora da placa com o H.264 da placa travado nesta sessao: a reserva H.264 nao vale (nenhum encoder H.264 da placa e criado), ele sai da live", async () => {
+    const v = await watcher("foratravado", BOTH);
+    setH264HwStuck(true, true);
+    v.sender.stats = h265Stats({ powerEfficientEncoder: false, encoderImplementation: "?" });
+    const since = logMark();
+    await seconds(rig, 2);
+    const lines = since();
+    assert.ok(lines.includes(`O H.265 para ${v.label} não está sendo codificado pela placa de vídeo (?): ${FIRST}.`), lines.join("\n"));
+    assert.ok(lines.some(l => l.startsWith(`${v.label} saiu da live: o H.265 para ele saiu da placa de vídeo. `)), lines.join("\n"));
+    assert.ok(!lines.some(l => l.includes("trocando para H264")), lines.join("\n"));
+    await turns();
+    assert.equal(sendPlanFor(v.peerId)?.codec, null, "nenhum envio para ele");
+    assert.notEqual(v.sender.encoding.codec?.mimeType, "video/H264", "nada trocado para o H.264 da placa travada");
+});
+
 test("quem assiste nao decodificou o H.265 e pediu VP9: vai a reserva H.264 so para ele; nada fica marcado neste PC", async () => {
     const v = await watcher("naodecod", BOTH);
     let frames = 0;
