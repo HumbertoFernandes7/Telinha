@@ -2163,12 +2163,15 @@ function leaveHwOnly(codec: HwOnlyCodec, peerId: PeerId, local: LocalCapture, se
 
 /**
  * Tira um envio do H.265/AV1 (o encoder no ar e de software, seguro de trocar), sem reconectar: vai a reserva H.264 da placa
- * da decisao (h264ReserveOf, `reserveReason`) ou, sem ela, o que a decisao so pela placa escolhe sem ele (chooseWithout; com
+ * da decisao (h264ReserveOf, `reserveReason`; so com o H.264 da placa liberado agora) ou, sem ela, o que a decisao so pela placa escolhe sem ele (chooseWithout; com
  * o VP9 escolhido na mao, o VP9). Sem nada pela placa, so este espectador sai da live (dropNoGpu, `dropWhy`). `head`: o
  * comeco da linha do log (o problema e o que fica marcado), sem ponto; `level`: warn (o codec falhou) ou info (de proposito).
  */
 function moveOffHwOnly(codec: HwOnlyCodec, peerId: PeerId, local: LocalCapture, send: ViewerSend, reserveReason: string, head: string, level: "warn" | "info", dropWhy: string) {
-    const next = h264ReserveOf(send.decision, reserveReason) ?? chooseWithout(codec, peerId).decision;
+    // a reserva H.264 da negociacao so vale com o H.264 da placa liberado agora: travado (ou com a sonda rodando) nenhum
+    // encoder H.264 da placa e criado (setH264HwStuck), e a decisao sem ele (chooseWithout) ja sabe disso
+    const reserve = getLocalCaps().h264HwEncode ? h264ReserveOf(send.decision, reserveReason) : null;
+    const next = reserve ?? chooseWithout(codec, peerId).decision;
     if (!next) {
         log[level](`${head}.`);
         dropNoGpu(peerId, dropWhy);
