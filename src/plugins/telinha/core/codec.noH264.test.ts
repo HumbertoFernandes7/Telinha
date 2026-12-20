@@ -7,7 +7,7 @@
 // Um Discord sem H.264 no sender (1.0.9269 no Windows: veio sem o OpenH264 e o Chromium dele tirou o H.264 inteiro do
 // RTCRtpSender.getCapabilities), com o estado do modulo (core/codec.ts → probeLocalCaps memoriza por processo): a medicao
 // diz "codifica: não (este Discord não oferece H.264)", o H.265 vale no automatico (hwOnlyWanted com as capacidades ja
-// medidas) e so as travas de verdade da placa (setH264HwStuck, setH264HwProbing, noteH264Fallback → h264HwOff) tiram o
+// medidas) e so as travas de verdade da placa (setH264HwStuck, setH264HwProbing → h264HwOff) tiram o
 // H.265 do automatico. A ordem importa.
 // Rodar:  pnpm test:file src/plugins/telinha/core/codec.noH264.test.ts  (todos: pnpm test:unit)
 
@@ -26,7 +26,7 @@ const h264 = (profile: string): Codec => ({ mimeType: "video/H264", clockRate: 9
 const SENDER: Codec[] = [plain("VP8"), plain("AV1", "level-idx=5;profile=0;tier=0"), plain("VP9", "profile-id=0"), plain("H265", H265_SEND)];
 const RECEIVER: Codec[] = [plain("VP8"), h264("42001f"), plain("VP9", "profile-id=0"), plain("H265", H265_SEND)];
 const VIEWER = { h264HwDecode: true, hwDecode: { v: 1, h264High: true, h265: true } };
-const OFF = "a placa de vídeo está desligada neste PC (travou, sonda rodando ou quedas para software), e o H.265 vai junto";
+const OFF = "a placa de vídeo está desligada neste PC (travou ou sonda rodando), e o H.265 vai junto";
 const vp9Because = (no: string) => ({ codec: "vp9", reason: `automático: este Discord não oferece H.264, e o H.265 da placa não vai (${no}) → VP9` });
 
 function install() {
@@ -87,14 +87,12 @@ describe("Discord sem H.264: a medicao, a sonda do H.265 no automatico e as trav
         assert.equal(getLocalCaps().h264HwOff, false, "sem mudanca");
     });
 
-    test("as quedas para software: a 2a desliga a placa (h264HwOff) no resto da sessao, sem 'desligou agora' (o H.264 ja nao estava ligado)", () => {
-        assert.deepEqual(noteH264Fallback(), { count: 1, disabledNow: false });
+    test("as quedas para software so contam (para o log): nenhuma desliga a placa (h264HwOff) para os proximos", () => {
+        assert.equal(noteH264Fallback(), 1);
         assert.equal(chooseCodec(VIEWER, "auto").codec, "h265");
-        assert.deepEqual(noteH264Fallback(), { count: 2, disabledNow: false });
-        assert.equal(getLocalCaps().h264HwOff, true);
-        assert.deepEqual(chooseCodec(VIEWER, "auto"), vp9Because(OFF));
-        setH264HwStuck(false);
-        assert.equal(getLocalCaps().h264HwOff, true, "as quedas continuam valendo");
+        assert.equal(noteH264Fallback(), 2);
+        assert.ok(!getLocalCaps().h264HwOff);
+        assert.equal(chooseCodec(VIEWER, "auto").codec, "h265", "a 2a queda nao tira o H.265 dos proximos");
     });
 
     test("o atalho 'a placa saiu' (softwareFallback) marca h264HwOff: sem H.264 neste Discord ele vai VP9, nao H.265", () => {

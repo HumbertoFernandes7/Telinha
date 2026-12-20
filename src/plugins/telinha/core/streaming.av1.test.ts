@@ -18,12 +18,13 @@ import "@test/fakes/dom";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 
+import { changeStreamQuality } from "@plugins/telinha/actions";
 import { pluginSettings } from "@test/fakes/vencord";
 import { DEFAULT_VIDEO_CODECS, negotiatedCodecs, rtpCapabilities, videoSenderStats } from "@test/fakes/webrtc";
-import { connectViewer, createRig, destroyRig, enterCall, logMark, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
+import { connectViewer, createRig, destroyRig, enterCall, logMark, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
 
 import { getLocalCaps, setAv1HwFeature, setAv1ProbeOk, setH264HighProbeOk, setH264HwStuck } from "./codec";
-import { rt } from "./context";
+import { rt, setLastError } from "./context";
 import { formatOffHardwareContext, H264_STALL_MS, onCodecRequest, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
 import { av1ProbeRecord, highProbeRecord, noteHwOnlySendFailure, resetHwOnlySendFailuresForTests, STUCK_NOTICE_AV1, stuckEncoderDiagnostics, stuckRecord } from "./stuckEncoder";
 
@@ -212,6 +213,119 @@ test("o libaom sem o powerEfficientEncoder (so o nome): tambem sai do AV1 (1a fa
     assert.equal(av1ProbeRecord()?.verdict, "ok");
 });
 
+test("o libaom no ar e a troca para a reserva H.264 recusada nas 2 tentativas: sem o VP9 na mao, ele sai da live (o libaom e o processador)", async () => {
+    const v = await watcher("libaomfalha", BOTH);
+    let attempts = 0;
+    v.sender.setParametersImpl = params => {
+        if (!(params.encodings[0] as { codec?: unknown; }).codec) return;
+        attempts++;
+        throw new DOMException("recusado", "InvalidModificationError");
+    };
+    v.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom" });
+    const since = logMark();
+    await seconds(rig, 2);
+    rig.clock.tick(500);
+    await turns();
+    assert.equal(attempts, 2, "as 2 tentativas, 500 ms entre elas");
+    assert.ok(!rt.local?.viewers.has(v.peerId), "saiu da live");
+    assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
+    const lines = since().filter(l => l.includes(v.label));
+    assert.ok(lines.includes(`Não deu para trocar ${v.label} para H264 (InvalidModificationError: recusado), e o encoder no ar é o do processador.`), lines.join("\n"));
+    assert.ok(!lines.some(l => l.includes("Peça para ele parar de assistir")), "nao fica no libaom esperando ele assistir de novo");
+    assert.ok(lines.some(l => l.startsWith(`${v.label} saiu da live: o AV1 para ele saiu da placa de vídeo, e a troca para H.264 não deu certo.`)), lines.join("\n"));
+    assert.ok(rt.lastError?.startsWith("libaomfalha saiu da live: o AV1 para ele saiu da placa de vídeo, e a troca para H.264 não deu certo."), rt.lastError ?? "sem aviso");
+    setLastError(null);
+});
+
+/**
+ * Uma live so com este espectador (os dos testes de antes nao seguram a troca de qualidade), o libaom no ar e a troca para a
+ * reserva H.264: a 1a tentativa recusada e a 2a esperando o setParameters (`fail` o recusa depois).
+ */
+async function pendingSwitch(name: string) {
+    stopStreaming();
+    await startStreaming(screenOptions());
+    const v = await watcher(name, BOTH);
+    let attempts = 0;
+    let reject!: (e: Error) => void;
+    v.sender.setParametersImpl = params => {
+        if (!(params.encodings[0] as { codec?: unknown; }).codec) return;
+        if (++attempts === 1) throw new DOMException("recusado", "InvalidModificationError");
+        return new Promise<void>((_, no) => { reject = no; });
+    };
+    v.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom" });
+    await seconds(rig, 2);
+    rig.clock.tick(500);
+    await turns();
+    assert.equal(attempts, 2, "a 2a tentativa esperando o setParameters");
+    return { v, fail: () => reject(new DOMException("recusado", "InvalidModificationError")) };
+}
+
+test("a qualidade muda enquanto a 2a tentativa da troca do libaom espera: a falha dela depois nao tira o espectador do envio novo", async () => {
+    const { v, fail } = await pendingSwitch("libaomqual");
+    const before = rt.local;
+    await changeStreamQuality("720p30");
+    assert.notEqual(rt.local, before, "capturou de novo");
+    assert.ok(rt.local?.viewers.has(v.peerId), "um envio novo e saudavel para ele");
+    const since = logMark();
+    fail();
+    await turns();
+    assert.ok(rt.local?.viewers.has(v.peerId), "continua no envio novo");
+    assert.equal(plan(v.peerId).codec, "av1", "o envio novo, decidido de novo");
+    assert.ok(!repliesTo(rig.room, v.peerId).some(r => r.op === "denied"), "nao saiu da live");
+    assert.ok(!since().some(l => l.includes(`${v.label} saiu da live`) || l.includes(`Não deu para trocar ${v.label}`)), since().join("\n"));
+    assert.equal(rt.lastError, null);
+});
+
+test("\"Parar transmissão\" enquanto a 2a tentativa da troca do libaom espera: a falha dela depois nao recusa ninguem nem avisa na barra", async () => {
+    const { v, fail } = await pendingSwitch("libaomparou");
+    stopStreaming();
+    const since = logMark();
+    fail();
+    await turns();
+    assert.ok(!repliesTo(rig.room, v.peerId).some(r => r.op === "denied"), "nenhum \"nogpu\" depois de parar");
+    assert.ok(!since().some(l => l.includes(`${v.label} saiu da live`)), since().join("\n"));
+    assert.equal(rt.lastError, null);
+    // a transmissao dos proximos testes
+    await startStreaming(screenOptions());
+});
+
+test("com o VP9 escolhido na mao, a troca do libaom recusada so avisa (o processador vale): ele continua", async () => {
+    const v = await watcher("libaommao", BOTH);
+    v.sender.setParametersImpl = params => {
+        if ((params.encodings[0] as { codec?: unknown; }).codec) throw new DOMException("recusado", "InvalidModificationError");
+    };
+    v.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom" });
+    const since = logMark();
+    await seconds(rig, 1);
+    pluginSettings.set("codec", "vp9");
+    try {
+        rig.clock.tick(500);
+        await turns();
+        assert.ok(rt.local?.viewers.has(v.peerId), "continua assistindo");
+        assert.ok(!repliesTo(rig.room, v.peerId).some(r => r.op === "denied"));
+        assert.ok(since().includes(`Não deu para trocar ${v.label} para H264 (InvalidModificationError: recusado). Peça para ele parar de assistir e assistir de novo: vai receber H264.`));
+    } finally {
+        pluginSettings.set("codec", "av1");
+    }
+});
+
+test("decisao AV1 com o VP9 no ar: sem quadros ou pela placa (powerEfficientEncoder true), espera; o libvpx soltando quadros, sem o VP9 na mao, sai da live", async () => {
+    const v = await watcher("vp9noar", BOTH);
+    v.sender.stats = videoSenderStats({ mimeType: "video/VP9", framesEncoded: 0 });
+    await seconds(rig, 2);
+    assert.ok(rt.local?.viewers.has(v.peerId), "sem quadros: continua");
+    v.sender.stats = videoSenderStats({ mimeType: "video/VP9", encoderImplementation: "MediaFoundationVideoEncodeAccelerator (Intel VP9)", powerEfficientEncoder: true, framesEncoded: 600 });
+    await seconds(rig, 3);
+    assert.ok(rt.local?.viewers.has(v.peerId), "o VP9 pela placa: continua");
+    assert.equal(plan(v.peerId).codec, "av1", "nada mudou no envio");
+    assert.ok(!repliesTo(rig.room, v.peerId).some(r => r.op === "denied"));
+    v.sender.stats = videoSenderStats({ mimeType: "video/VP9", framesEncoded: 60 });
+    await seconds(rig, 2);
+    assert.ok(!rt.local?.viewers.has(v.peerId), "o libvpx: saiu da live");
+    assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
+    setLastError(null);
+});
+
 test("o outro lado nao negociou AV1 (H.264 no ar, o AV1 nem na lista negociada): o envio vira a reserva; nada fica marcado", async () => {
     pluginSettings.set("hwAv1Probe", { at: AT, env: {}, verdict: "ok", detail: OK, codec: "av01.0.05M.08" });
     const v = await watcher("semav1", BOTH);
@@ -301,7 +415,7 @@ test("AV1 por software abaixo de 270p parado (checkStall): o libaom e de proposi
     const lines = since();
     assert.ok(lines.some(l => l.includes("240p, abaixo de 270p o AV1 por software é de propósito") && l.includes("nada fica marcado")), lines.join("\n"));
     assert.ok(!lines.some(l => l.includes("a placa de vídeo travou") || l.includes("fora da placa de vídeo")), lines.join("\n"));
-    assert.ok(lines.some(l => l.endsWith(`trocando para H264 só para ${v.label}`)), lines.join("\n"));
+    assert.ok(lines.some(l => l.endsWith(`trocando para H264 só para ${v.label}.`)), lines.join("\n"));
     await turns();
     assert.equal(plan(v.peerId).codec, "h264", "o libaom parado deixaria o espectador no preto: vai a reserva H.264");
     assert.equal(av1ProbeRecord()?.verdict, "ok", "o AV1 nao leva a culpa");
@@ -324,7 +438,7 @@ test("um envio em AV1 que trava (nada sai, o encoder da placa): contido; marca o
     const lines = since();
     assert.ok(lines.some(l => l.includes(`O encoder AV1 para ${v.label} não codificou nenhum quadro`)
         && l.includes(`: a placa de vídeo travou com AV1. O envio para ${v.label} fica como está até o Discord reiniciar `)
-        && l.endsWith("O AV1 fica desligado neste PC até o driver, o Chromium ou a placa mudarem (o H.264 não leva a culpa); nesta sessão, o automático vai em VP9.")), lines.join("\n"));
+        && l.endsWith("O AV1 fica desligado neste PC até o driver, o Chromium ou a placa mudarem (o H.264 não leva a culpa); nesta sessão, os próximos espectadores ficam de fora (a não ser com VP9 escolhido na mão em \"Formato de vídeo\").")), lines.join("\n"));
     assert.equal(rt.lastError, STUCK_NOTICE_AV1);
     assert.equal(plan(v.peerId).codec, "av1", "contido: nada troca o codec");
     await turns();

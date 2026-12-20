@@ -9,8 +9,9 @@
 // quadro foi decodificado em NO_FRAME_HINT_MS: pede ao transmissor para mandar VP9, e repete a cada NO_FRAME_HINT_MS
 // enquanto nenhum quadro chega (o transmissor pode ter ignorado: a captura dele parada naquela hora), no maximo 4 ate o
 // aviso de 45 s; o pedido e por stream (um stream novo pode pedir de novo). Video em outro codec, nao pede. O aviso de
-// 45 s continua igual. O lado de quem transmite (so troca um envio em H.264, com o codec no automatico e a captura no
-// ar) fica em streaming.codecRequest.test.ts.
+// 45 s continua igual. Sem outro formato pela placa (e sem o VP9 escolhido na mao), quem transmite responde "denied"
+// "nogpu" e tira o stream: o video fecha, o motivo aparece e os pedidos param. O lado de quem transmite (so troca um
+// envio em H.264 com o VP9 na mao e a captura no ar; no automatico, ele sai da live) fica em streaming.codecRequest.test.ts.
 // Rodar:  pnpm test:file src/plugins/telinha/core/viewing.codecRequest.test.ts  (todos: pnpm test:unit)
 
 import assert from "node:assert/strict";
@@ -23,7 +24,7 @@ import type { FakeRoom } from "@test/fakes/trystero";
 import { audioReceiverStats, videoReceiverStats } from "@test/fakes/webrtc";
 import { addStreamer, closeRoom, incomingStream, logMark, openRoom, receiveOn, viewerOf } from "@test/helpers/wpc-viewing";
 
-import { NO_FRAME_HINT_MS, onPeerStream, unwatch, watch } from "./viewing";
+import { NO_FRAME_HINT_MS, onPeerStream, onWatchReply, unwatch, watch } from "./viewing";
 
 let room: FakeRoom;
 
@@ -197,4 +198,26 @@ test("sem pedido: o video em VP9 ou o 1o quadro antes de 10 s", async t => {
     assert.equal((await viewerOf("peerA"))?.status, "playing");
     await clock.tickAsync(NO_FRAME_HINT_MS + 1000, 150);
     assert.deepEqual(requests(), [], "o quadro chegou");
+});
+
+test("pediu VP9 e quem transmite nao tem outro formato pela placa (\"denied\" \"nogpu\" com a live aberta): fecha o video, mostra o motivo e para de pedir", async t => {
+    const clock = useFakeClock(t);
+    streamArrives({ mimeType: "video/H264", framesDecoded: 0, framesReceived: 0, bytesReceived: 250_000, decoderImplementation: "D3D11VideoDecoder" });
+    await clock.tickAsync(NO_FRAME_HINT_MS + 150, 150);
+    assert.deepEqual(requests(), [[{ codec: "vp9" }, "peerA"]]);
+
+    // quem transmite tira ele da live (streaming.ts → dropNoGpu): o "denied" chega com o stream ainda aberto aqui
+    onWatchReply("peerA", { op: "denied", reason: "nogpu" });
+    const v = await viewerOf("peerA");
+    assert.equal(v?.status, "error");
+    assert.equal(v?.stream, null, "o video fechou");
+    assert.equal(v?.stats, undefined);
+    assert.equal(v?.denied, "nogpu");
+    assert.equal(v?.error, "Quem transmite não conseguiu mandar a live para você pela placa de vídeo, e o Telinha não transmite pelo processador.");
+
+    // nada de novos pedidos nem do aviso de 45 s por cima do motivo
+    await clock.tickAsync(60_000, 150);
+    assert.equal(requests().length, 1, "parou de pedir");
+    assert.equal((await viewerOf("peerA"))?.denied, "nogpu");
+    assert.equal((await viewerOf("peerA"))?.error, v?.error);
 });

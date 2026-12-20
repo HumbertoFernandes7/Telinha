@@ -373,7 +373,7 @@ describe("protocolo: mensagens novas da acao \"watch\" e stream.access", () => {
     });
 
     test("motivos novos de \"denied\"; desconhecido continua virando \"declined\"", () => {
-        for (const reason of ["friendsOnly", "notVerified", "tooManyAttempts", "kicked", "declined", "timeout", "duplicate"] as const)
+        for (const reason of ["friendsOnly", "notVerified", "tooManyAttempts", "kicked", "declined", "timeout", "duplicate", "nogpu"] as const)
             assert.deepEqual(parseWatchReply({ op: "denied", reason }), { op: "denied", reason });
         assert.deepEqual(parseWatchReply({ op: "denied", reason: "somethingNew" }), { op: "denied", reason: "declined" });
         assert.deepEqual(parseWatchReply({ op: "denied" }), { op: "denied", reason: "declined" });

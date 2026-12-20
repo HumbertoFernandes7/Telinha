@@ -19,7 +19,7 @@ import type { StreamOptions } from "@plugins/telinha/types";
 import { eventually } from "@test/fakes/clock";
 import { installNative, type NativeEnv } from "@test/fakes/native";
 import { type FakeRoom, trystero } from "@test/fakes/trystero";
-import { FRIEND_ID, joinVoice, makeUser, UserStore, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
+import { FRIEND_ID, joinVoice, makeUser, pluginSettings, UserStore, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
 import { type FakeRTCPeerConnection, installWebRtc, type WebRtcEnv } from "@test/fakes/webrtc";
 
 export interface Call {
@@ -32,6 +32,8 @@ export interface Call {
 
 /** Starts the plugin, joins the voice channel with `users` and waits for the room. */
 export async function joinCall(opts: { users?: string[]; native?: Parameters<typeof installNative>[0]; } = {}): Promise<Call> {
+    // o rig nao tem placa de video: so transmite com o VP9 escolhido na mao (regra do dono, 19/12)
+    pluginSettings.set("codec", "vp9");
     const rtc = installWebRtc();
     const native = installNative(opts.native);
     UserStore.addUsers(makeUser(FRIEND_ID, "amigo"));

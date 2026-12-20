@@ -119,17 +119,17 @@ export const settings = definePluginSettings({
     codec: {
         type: OptionType.SELECT,
         displayName: "Formato de vídeo (codec)",
-        description: "Codec de vídeo ao transmitir. Automático: H.264 quando o seu PC codifica e o do amigo decodifica por hardware; "
-            + "num Discord sem H.264, H.265 quando a placa de vídeo dos dois lados tem; senão VP9. "
+        description: "Codec de vídeo ao transmitir. Automático: sempre pela placa de vídeo. H.264 quando o seu PC codifica e o do amigo decodifica pela placa; "
+            + "num Discord sem H.264, H.265 quando a placa dos dois lados tem. Se não der pela placa, o amigo não assiste (o Telinha não transmite pelo processador sozinho). "
             + "H.265 só ajuda com internet boa; com internet fraca pode perder fps. "
             + "AV1: só com placa RTX 40/50 (ou Radeon RX 7000, Intel Arc) de quem transmite e RTX 30 ou mais nova de quem assiste; depois de escolher, reinicie o Discord. "
             + "Os dois só vão com a placa de vídeo dos dois lados; senão, vai o do automático. "
+            + "VP9: pelo processador. Escolha só se o seu PC não tem placa de vídeo que codifique; pesa no jogo e a qualidade cai. "
             + "Escolhido durante uma transmissão, o teste da placa roda quando ela acabar.",
         options: [
             { label: "Automático (recomendado)", value: "auto", default: true },
             { label: "H.265", value: "h265" },
             { label: "H.264", value: "h264" },
-            { label: "VP8", value: "vp8" },
             { label: "VP9", value: "vp9" },
             { label: "AV1", value: "av1" }
         ],
@@ -228,6 +228,20 @@ export function migrateQualitySettings(): void {
         if (fps) settings.store.defaultFps = fps;
     } catch (e) {
         console.warn("[Telinha] migração de \"Qualidade padrão\" falhou", e);
+    }
+}
+
+/**
+ * O VP8 saiu de "Formato de vídeo" (codifica pelo processador, como o VP9, que ficou como unica escolha manual dessa
+ * familia): quem o tinha salvo passa a ter VP9. Idempotente. Chamado no start() do plugin. Nunca lanca.
+ */
+export function migrateCodecSettings(): void {
+    try {
+        const plain = settings.plain as Record<string, unknown> | undefined;
+        if (!plain) return;
+        if (plain.codec === "vp8") settings.store.codec = "vp9";
+    } catch (e) {
+        console.warn("[Telinha] migração de \"Formato de vídeo\" falhou", e);
     }
 }
 

@@ -26,13 +26,13 @@ import { rt } from "@plugins/telinha/core/context";
 import { pluginSettings } from "@test/fakes/vencord";
 import { type FakeRTCPeerConnection, type FakeRTCRtpSender, type StatsEntry, videoSenderStats } from "@test/fakes/webrtc";
 import {
-    connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf
+    connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, streamsTo, turns, videoSenderOf, windowOptions
 } from "@test/helpers/wpb-streaming";
 
-import { getLocalCaps } from "./codec";
+import { getLocalCaps, isH264HwStuck, NO_GPU_SEND_TEXT, setH264HwStuck } from "./codec";
 import { isContained } from "./peerConnection";
 import { STATS_LINE_RE } from "./statsLog";
-import { H264_STALL_MS, sendPlanFor, SENT_MIN_BYTES, startStreaming, stopStreaming } from "./streaming";
+import { H264_STALL_MS, noGpuSendText, RECAPTURE_STUCK_TEXT, sendPlanFor, SENT_MIN_BYTES, startStreaming, stopStreaming } from "./streaming";
 import { STUCK_NOTICE, STUCK_NOTICE_PINNED, stuckEncoderDiagnostics, stuckRecord } from "./stuckEncoder";
 
 /** O encoder do log das 02:54 (placa AMD, Telinha 0.2.6). */
@@ -51,6 +51,9 @@ interface TestViewer {
 /** Um espectador novo (decodifica H.264 por hardware) que pede para assistir. */
 async function watcher(name: string): Promise<TestViewer> {
     seq++;
+    // a placa marcada como travada por um teste anterior recusaria o espectador novo (so ha H.264 pela placa, ou recusa): volta
+    // a placa para cada espectador novo, e o teste mexe so no envio dele
+    if (isH264HwStuck()) setH264HwStuck(false);
     const peerId = `s${name}`;
     const pc = await connectViewer(rig, peerId, String(810_000_000_000_000_000n + BigInt(seq)), name, { h264HwDecode: true });
     rig.room.receive("watch", { op: "start" }, peerId);
@@ -214,29 +217,27 @@ describe("H.264 que nao sai do PC (checkStall)", () => {
         assert.equal(rt.lastError, null, "nenhum aviso de placa travada");
     });
 
-    test("OpenH264 (software, num tamanho que a placa nao aceita) que codifica e nada sai: so esse espectador vai para VP9, sem conter nem marcar a placa", async () => {
+    test("OpenH264 (software, num tamanho que a placa nao aceita) que codifica e nada sai: sem outro formato pela placa, so esse espectador sai da live, sem conter nem marcar a placa", async () => {
         const v = await watcher("software");
-        let n = 0;
-        v.sender.stats = () => {
-            n++;
-            const entries = videoSenderStats({
-                mimeType: "video/H264", encoderImplementation: "OpenH264", powerEfficientEncoder: false, framesEncoded: 60 * n, bytesSent: 0,
-                frameWidth: 480, frameHeight: 270, sourceFrames: 60 * n, sourceFps: 60
-            });
-            entries[0].framesSent = 0;
-            return entries;
-        };
+        v.sender.stats = openH264Stalled();
         const since = logMark();
         await seconds(rig, H264_STALL_MS / 1000 + 1);
-        assert.equal(sentCodec(v.sender), "video/VP9", "trocado sem reconectar (o encoder no ar e de software: seguro)");
+        assert.equal(sentCodec(v.sender), undefined, "sem troca para VP9 (nada vai pelo processador sozinho)");
+        assert.ok(!rt.local?.viewers.has(v.peerId), "saiu da live (o encoder no ar e de software: tirar o envio e seguro)");
+        assert.equal(removalsFrom(rig.room, v.peerId).length, 1, "o stream foi tirado dele");
+        assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
         assert.equal(isContained(v.pc as unknown as RTCPeerConnection), false);
-        assert.equal(rt.lastError, null, "nenhum aviso de placa travada");
+        assert.equal(rt.lastError, "software saiu da live: o H.264 para ele saiu da placa de vídeo e foi para o processador. "
+            + "Para ele assistir pelo processador, escolha VP9 em \"Formato de vídeo\".", "o aviso de quem saiu, nao o de placa travada");
         assert.equal(stuckRecord(), null, "a placa nao fica marcada");
         assert.equal(getLocalCaps().h264HwEncode, true, "uma queda so nao desliga o H.264 automatico");
         const lines = stalls(since(), v);
         assert.equal(lines.length, 1);
-        assert.ok(lines[0].endsWith(`encoder OpenH264, 480x270): trocando para VP9 só para ${v.label}. Os próximos espectadores ainda tentam a placa de vídeo.`), lines[0]);
+        assert.ok(lines[0].endsWith("encoder OpenH264, 480x270). Os próximos espectadores ainda tentam a placa de vídeo."), lines[0]);
+        assert.ok(about(since(), v).includes(`${v.label} deixou de receber a transmissão (sem formato pela placa de vídeo)`));
         assert.deepEqual(repliesTo(rig.room, v.peerId).filter(m => m.op === "stuck"), []);
+        // o proximo teste confere que nenhum aviso aparece antes da hora
+        rt.lastError = null;
     });
 
     test("log de 31/10 (0.2.6): nenhum quadro em 8 s com a captura no ar → travou, contido (sem trocar o codec); o H.264 automatico desliga ja na 1a", async () => {
@@ -269,9 +270,40 @@ describe("H.264 que nao sai do PC (checkStall)", () => {
 
         assert.ok(stuckEncoderDiagnostics().includes("travou nesta sessão: sim (1 conexão contida)"));
 
-        // os proximos ja comecam em VP9 (nenhum encoder H.264 da placa e criado)
-        const next = await watcher("depois");
-        assert.equal(sendPlanFor(next.peerId)?.codec, "vp9");
+        // os proximos nao comecam em VP9 por conta propria (nenhum encoder H.264 da placa e criado): sao recusados, "nogpu"
+        seq++;
+        const lateId = "sdepois";
+        await connectViewer(rig, lateId, String(810_000_000_000_000_000n + BigInt(seq)), "depois", { h264HwDecode: true });
+        const streamsBefore = streamsTo(rig.room, lateId).length;
+        rig.room.receive("watch", { op: "start" }, lateId);
+        await turns();
+        assert.equal(streamsTo(rig.room, lateId).length, streamsBefore, "nenhum stream para ele");
+        assert.deepEqual(repliesTo(rig.room, lateId).at(-1), { op: "denied", reason: "nogpu" });
+        assert.ok(!rt.local?.viewers.has(lateId));
+        assert.ok(since().some(l => l.includes("não há formato pela placa de vídeo para ele") && l.includes("recusado")));
+        // o motivo do travamento desta sessao manda reiniciar: o botao "Tentar a placa de vídeo de novo" so responderia "reinicie"
+        const refusal = since().find(l => l.startsWith(`depois (${lateId.slice(0, 6)}) pediu para assistir, mas não há formato`)) ?? "";
+        assert.ok(refusal.includes("a placa de vídeo travou nesta sessão e o H.264 dela fica desligado: reinicie o Discord (feche por completo e abra de novo)"), refusal);
+        assert.ok(!refusal.includes("Tentar a placa de vídeo de novo"), refusal);
+        // com a placa travada nesta sessao, o aviso dela ("reinicie o Discord") fica na barra: o de quem ficou de fora vai so para o log
+        assert.equal(rt.lastError, STUCK_NOTICE, "o aviso do travamento nao some da barra");
+        // uma live nova (depois de parar esta) tambem nao cita o botao: noGpuSendText sem a live no ar (whyNoGpuSendHere)
+        const onAir = rt.local;
+        rt.local = null;
+        try {
+            assert.equal(noGpuSendText(), NO_GPU_SEND_TEXT("a placa de vídeo travou nesta sessão e o H.264 dela fica desligado: reinicie o Discord (feche por completo e abra de novo)"));
+        } finally {
+            rt.local = onAir;
+        }
+        // com a live no ar, trocar a fonte (outra que a do ar) e recusado: a captura nova nao teria caminho pela placa e
+        // tiraria todo mundo (o "leo" saudavel continua); a live no ar fica como esta
+        const removalsLeo = removalsFrom(rig.room, other.peerId).length;
+        await assert.rejects(startStreaming(windowOptions()), { message: RECAPTURE_STUCK_TEXT });
+        assert.equal(rt.local, onAir, "nada capturado de novo");
+        assert.ok(rt.local?.viewers.has(other.peerId), "o saudavel continua assistindo");
+        assert.equal(removalsFrom(rig.room, other.peerId).length, removalsLeo);
+        assert.equal(rt.lastError, RECAPTURE_STUCK_TEXT);
+        rt.lastError = STUCK_NOTICE;
 
         // ele para de assistir: sem removeStream (a transmissao e so de tela, sem audio para cortar)
         stopWatching(v);
@@ -387,7 +419,40 @@ describe("H.264 que nao sai do PC (checkStall)", () => {
             assert.equal(isContained(late.pc as unknown as RTCPeerConnection), false);
         });
     });
+
+    test("VP9 escolhido na mao no meio da live: o OpenH264 que nada solta troca so ele para VP9; a queda nao desliga o H.264 da placa", async () => {
+        const v = await watcher("namao");
+        assert.equal(sendPlanFor(v.peerId)?.codec, "h264", "entrou no automatico, pela placa");
+        pluginSettings.set("codec", "vp9");
+        try {
+            v.sender.stats = openH264Stalled();
+            const since = logMark();
+            await seconds(rig, H264_STALL_MS / 1000 + 1);
+            assert.equal(sentCodec(v.sender), "video/VP9", "trocado sem reconectar");
+            assert.ok(rt.local?.viewers.has(v.peerId), "continua assistindo");
+            assert.equal(getLocalCaps().h264HwEncode, true, "a 2a queda da sessao nao desliga mais o H.264 da placa (regra do dono, 19/12)");
+            const lines = stalls(since(), v);
+            assert.equal(lines.length, 1);
+            assert.ok(lines[0].endsWith(`encoder OpenH264, 480x270): trocando para VP9 só para ${v.label} (VP9 escolhido na mão em "Formato de vídeo").`), lines[0]);
+        } finally {
+            pluginSettings.set("codec", "auto");
+        }
+    });
 });
+
+/** OpenH264 num tamanho que a placa nao aceita (480x270) que codifica, mas nada sai (0 enviados). */
+function openH264Stalled() {
+    let n = 0;
+    return () => {
+        n++;
+        const entries = videoSenderStats({
+            mimeType: "video/H264", encoderImplementation: "OpenH264", powerEfficientEncoder: false, framesEncoded: 60 * n, bytesSent: 0,
+            frameWidth: 480, frameHeight: 270, sourceFrames: 60 * n, sourceFps: 60
+        });
+        entries[0].framesSent = 0;
+        return entries;
+    };
+}
 
 function stopWatching(v: TestViewer) {
     rig.room.receive("watch", { op: "stop" }, v.peerId);

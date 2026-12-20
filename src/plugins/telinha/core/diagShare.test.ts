@@ -536,6 +536,8 @@ describe("quem manda: limites e mascara das linhas ao vivo", () => {
         const title = "Planilha \"salários\" 10.0.0.7 - Excel";
         pluginSettings.set("autoQuality", false);
         try {
+            // o rig nao tem placa de video: so transmite com o VP9 escolhido na mao (regra do dono, 19/12)
+            pluginSettings.set("codec", "vp9");
             await startStreaming(windowOptions({ source: { id: "window:1234:0", name: title, kind: "window" } }));
             log.info(`${f.name} (discord ${f.id}) viu a "${title}"`);
             await seconds(rig);
@@ -554,8 +556,10 @@ describe("quem manda: limites e mascara das linhas ao vivo", () => {
         const f = await live();
         pluginSettings.set("autoQuality", false);
         try {
+            pluginSettings.set("codec", "vp9");
             await startStreaming(windowOptions({ source: { id: "window:1234:0", name: "Discord", kind: "window" } }));
             stopStreaming();
+            pluginSettings.set("codec", "vp9");
             await startStreaming(screenOptions({ source: { id: "screen:0:0", name: "Monitor Dell Principal", kind: "screen" } }));
             log.info("identidade do Discord verificada; Monitor Dell Principal em 60 Hz");
             await seconds(rig);

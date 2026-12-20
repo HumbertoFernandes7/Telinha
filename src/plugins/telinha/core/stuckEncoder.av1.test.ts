@@ -273,7 +273,7 @@ describe("runAv1Probe", () => {
         assert.equal(stuckRecord(), null);
         assert.equal(getLocalCaps().h264HwEncode, false, "nesta sessao: VP9");
         assert.ok(since().includes(`warn: A sonda WebCodecs do AV1 (${CODEC}) travou neste PC (${detail}): o AV1 fica desligado neste ambiente (só o H.264) e, `
-            + "com um encoder preso na placa de vídeo, o automático vai em VP9 nesta sessão"));
+            + "com um encoder preso na placa de vídeo, nada vai pela placa nesta sessão"));
         workers.restore();
         setH264HwStuck(false);
         assert.equal(settleAv1(NV_ENV, 0), null, "na proxima abertura: vale sem rodar");
@@ -292,7 +292,7 @@ describe("runAv1Probe", () => {
             noteStreamStarting(false);
         }
         assert.equal(av1ProbeRecord(), null);
-        assert.ok(av1Line()!.includes("sem confirmar (uma transmissão começou): VP9 nesta sessão"));
+        assert.ok(av1Line()!.includes("sem confirmar (uma transmissão começou): nada pela placa nesta sessão"));
         workers.restore();
         setH264HwStuck(false);
         workers = workersFor(stuckProbe(), w => w.emit({ ev: "done", verdict: "unsupported" }));

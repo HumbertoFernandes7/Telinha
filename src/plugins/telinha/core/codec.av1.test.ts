@@ -112,7 +112,7 @@ describe("AV1 fixado: nunca o AV1 por software (o que falta deste PC cai no auto
         assert.equal(whyNoHwOnlyHere("av1", pc({ av1HwFmtp: null })), "este PC não codifica AV1 por hardware (só placas RTX 40/50, Radeon RX 7000, Intel Arc ou mais novas)");
         assert.equal(whyNoHwOnlyHere("av1", pc({ av1ProbeOk: false })), "a sonda WebCodecs do AV1 não passou neste PC");
         assert.equal(whyNoHwOnlyHere("av1", pc({ h264HwEncode: false })),
-            "o H.264 da placa está desligado neste PC (travou, sonda rodando ou quedas para software), e o AV1 vai junto");
+            "o H.264 da placa está desligado neste PC (travou ou sonda rodando), e o AV1 vai junto");
         assert.equal(whyNoHwOnlyHere("av1", pc({ sendable: new Set(["h264", "vp9"]) })), "este cliente não envia AV1 (o Chromium dele não oferece)");
         assert.equal(chooseCodec(BOTH, "av1", pc({ sendable: new Set() })).codec, "h264", "lista desconhecida: nunca AV1");
         assert.equal(whyNoHwOnlyHere("av1", pc()), null);

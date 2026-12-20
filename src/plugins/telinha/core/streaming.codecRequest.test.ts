@@ -6,7 +6,8 @@
 
 // Testes do pedido de codec do espectador, do lado de quem transmite (acao "codec", protocol.ts passo 8 →
 // core/session.ts → core/streaming.ts → onCodecRequest): quem assiste recebeu o H.264 e nao decodificou nenhum quadro, e
-// pede VP9. Com o codec no automatico, so o envio para ele vira VP9 (sem reconectar) e isso NAO conta como queda do
+// pede VP9. Com o VP9 escolhido na mao, so o envio para ele vira VP9 (sem reconectar); no automatico ele sai da live
+// (regra do dono, 19/12: nada vai pelo processador sozinho, e o VP9 e o processador). Nenhum dos dois conta como queda do
 // H.264 deste PC (pode ser o decodificador dele); fixado em H.264, so loga; quem nao esta assistindo e ignorado; com a
 // captura sem quadro novo em CODEC_REQUEST_CAPTURE_MS (janela minimizada) ou sem contador de quadros, ignorado sem marcar
 // (o VP9 so pesaria a CPU; o proximo pedido do espectador vale). O contador da captura vem do media-source das
@@ -23,9 +24,11 @@ import { after, before, describe, test } from "node:test";
 import { parseCodecRequest } from "@plugins/telinha/protocol";
 import { pluginSettings } from "@test/fakes/vencord";
 import { type FakeRTCRtpSender, videoSenderStats } from "@test/fakes/webrtc";
-import { connectViewer, createRig, destroyRig, enterCall, logMark, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
+import { connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
 
 import { getLocalCaps } from "./codec";
+import { rt } from "./context";
+import { containPeerConnection } from "./peerConnection";
 import { STATS_LINE_RE } from "./statsLog";
 import { CODEC_REQUEST_CAPTURE_MS, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
 import { NO_FRAME_HINT_MS } from "./viewing";
@@ -91,6 +94,23 @@ const about = (lines: string[], v: TestViewer) => lines.filter(l => l.includes(v
 /** O codec fixado no encodings[0] do envio (undefined = o negociado). */
 const sentCodec = (sender: FakeRTCRtpSender) => sender.encoding.codec?.mimeType;
 
+/**
+ * O VP9 escolhido na mao em "Formato de vídeo" durante `fn` (a unica forma de ir pelo processador). Os envios ja no ar
+ * continuam no H.264 decidido antes: os espectadores sao criados no automatico, e so o pedido cai dentro de `fn`.
+ */
+async function byHand(fn: () => Promise<void>) {
+    pluginSettings.set("codec", "vp9");
+    try {
+        await fn();
+    } finally {
+        pluginSettings.set("codec", "auto");
+    }
+}
+
+/** A linha do log de quem sai da live porque nao abriu o H.264 (dropNoGpu). */
+const leftLive = (v: TestViewer) => `${v.label} saiu da live: ele não conseguiu abrir o vídeo em H.264. Não há outro formato pela placa de vídeo para ele, `
+    + "e o Telinha só codifica pelo processador com o VP9 escolhido na mão em \"Formato de vídeo\"";
+
 before(async () => {
     rig = createRig({
         beforeSession: rtc => {
@@ -119,35 +139,74 @@ describe("pedido de VP9 de quem assiste (acao \"codec\")", () => {
             assert.equal(parseCodecRequest(bad), null, JSON.stringify(bad));
     });
 
-    test("codec automatico: troca so quem pediu para VP9, sem reconectar e sem contar como queda do H.264 deste PC", async () => {
+    test("codec automatico: sem outro formato pela placa, so quem pediu sai da live (aviso dos dois lados), sem contar como queda do H.264 deste PC", async () => {
         const a = await watcher("pediu");
         const b = await watcher("vizinho");
         const c = await watcher("outro");
         await seconds(rig, 2); // 2 leituras: a captura andou
+        rt.lastError = null;
         const since = logMark();
         await asks(a);
-        assert.equal(sentCodec(a.sender), "video/VP9");
-        assert.equal(sendPlanFor(a.peerId)?.codec, "vp9", "renegociacoes futuras ja vao com VP9");
+        assert.equal(sentCodec(a.sender), undefined, "sem troca para VP9 (o processador)");
+        assert.ok(!rt.local?.viewers.has(a.peerId), "saiu da live");
+        assert.equal(sendPlanFor(a.peerId)?.codec, null, "nenhum envio para ele");
+        assert.equal(removalsFrom(rig.room, a.peerId).length, 1, "o stream foi tirado dele");
+        assert.deepEqual(repliesTo(rig.room, a.peerId).at(-1), { op: "denied", reason: "nogpu" });
         assert.deepEqual(about(since(), a), [
-            `${a.label} não decodificou nenhum quadro do vídeo em H.264 e pediu VP9: trocando para VP9 só para ${a.label}. `
-            + "Não conta como queda do H.264 deste PC (pode ser o decodificador dele).",
-            `${a.label} agora recebe VP9 (trocado sem reconectar)`
+            `${a.label} não decodificou nenhum quadro do vídeo em H.264 e pediu VP9. Não conta como queda do H.264 deste PC (pode ser o decodificador dele).`,
+            leftLive(a),
+            `${a.label} deixou de receber a transmissão (sem formato pela placa de vídeo)`
         ]);
+        assert.equal(rt.lastError, "pediu saiu da live: ele não conseguiu abrir o vídeo em H.264. Para ele assistir pelo processador, escolha VP9 em \"Formato de vídeo\".");
         assert.equal(b.sender.encoding.codec, undefined, "o vizinho continua em H.264");
         assert.equal(sendPlanFor(b.peerId)?.codec, "h264");
+        assert.ok(rt.local?.viewers.has(b.peerId));
 
         // um 2o espectador pedindo tambem nao conta: com 2 quedas o H.264 automatico desligaria
         await asks(c);
-        assert.equal(sentCodec(c.sender), "video/VP9");
+        assert.ok(!rt.local?.viewers.has(c.peerId), "saiu da live");
         assert.equal(getLocalCaps().h264HwEncode, true, "nenhuma queda contada");
         const next = await watcher("proximo");
         assert.equal(sendPlanFor(next.peerId)?.codec, "h264", "os proximos ainda recebem H.264");
 
-        // repetido (mesmo depois do intervalo minimo): ja atendido, nada mais
+        // repetido (depois do intervalo minimo): ele ja nao recebe a transmissao, ignorado
         await seconds(rig, 6);
         const again = logMark();
         await asks(a);
-        assert.deepEqual(about(again(), a), []);
+        assert.deepEqual(about(again(), a), [`${a.label} pediu VP9 (nenhum quadro em H.264 do lado dele), mas não está recebendo a sua transmissão: ignorado`]);
+    });
+
+    test("VP9 escolhido na mao: troca so quem pediu para VP9, sem reconectar e sem contar como queda do H.264 deste PC", async () => {
+        const a = await watcher("pediumao");
+        const b = await watcher("vizinhomao");
+        const c = await watcher("outromao");
+        await seconds(rig, 2);
+        await byHand(async () => {
+            const since = logMark();
+            await asks(a);
+            assert.equal(sentCodec(a.sender), "video/VP9");
+            assert.equal(sendPlanFor(a.peerId)?.codec, "vp9", "renegociacoes futuras ja vao com VP9");
+            assert.deepEqual(about(since(), a), [
+                `${a.label} não decodificou nenhum quadro do vídeo em H.264 e pediu VP9: trocando para VP9 só para ${a.label}. `
+                + "Não conta como queda do H.264 deste PC (pode ser o decodificador dele).",
+                `${a.label} agora recebe VP9 (trocado sem reconectar)`
+            ]);
+            assert.equal(b.sender.encoding.codec, undefined, "o vizinho continua em H.264");
+            assert.equal(sendPlanFor(b.peerId)?.codec, "h264");
+
+            // um 2o espectador pedindo tambem nao conta: com 2 quedas o H.264 automatico desligaria
+            await asks(c);
+            assert.equal(sentCodec(c.sender), "video/VP9");
+            assert.equal(getLocalCaps().h264HwEncode, true, "nenhuma queda contada");
+
+            // repetido (mesmo depois do intervalo minimo): ja atendido, nada mais
+            await seconds(rig, 6);
+            const again = logMark();
+            await asks(a);
+            assert.deepEqual(about(again(), a), []);
+        });
+        const next = await watcher("proximomao");
+        assert.equal(sendPlanFor(next.peerId)?.codec, "h264", "de volta ao automatico, os proximos ainda recebem H.264");
     });
 
     test("captura parada (janela minimizada) ou sem contador: o 1o pedido e ignorado com uma linha; o 2o, com a captura de volta, troca", async () => {
@@ -168,8 +227,10 @@ describe("pedido de VP9 de quem assiste (acao \"codec\")", () => {
         // a janela e restaurada logo depois; o 2o pedido do espectador (10 s depois) e atendido: o ignorado nao ficou marcado
         idle.capture.fps = 60;
         await seconds(rig, NO_FRAME_HINT_MS / 1000);
-        await asks(idle);
-        await asks(blind);
+        await byHand(async () => {
+            await asks(idle);
+            await asks(blind);
+        });
         assert.equal(sentCodec(idle.sender), "video/VP9");
         assert.equal(getLocalCaps().h264HwEncode, true, "nenhuma queda contada");
         // sem contador continua ignorado, sem outra linha (no maximo uma por minuto)
@@ -182,7 +243,7 @@ describe("pedido de VP9 de quem assiste (acao \"codec\")", () => {
         // quadros novos aos 4 e 8 s; o pedido aos 11 s vem 3 s depois do ultimo (mais que os 2,5 s do checkStall)
         await seconds(rig, 11);
         assert.ok(CODEC_REQUEST_CAPTURE_MS > 3000);
-        await asks(slow);
+        await byHand(() => asks(slow));
         assert.equal(sentCodec(slow.sender), "video/VP9");
     });
 
@@ -219,7 +280,7 @@ describe("pedido de VP9 de quem assiste (acao \"codec\")", () => {
         for (const bad of [null, "vp9", { codec: "av1" }, { codec: 9 }]) await asks(v, bad);
         assert.equal(v.sender.encoding.codec, undefined);
         assert.deepEqual(about(since(), v), []);
-        await asks(v);
+        await byHand(() => asks(v));
         assert.equal(sentCodec(v.sender), "video/VP9");
 
         // pede antes de assistir (ignorado), comeca a assistir e pede de novo logo em seguida: cai no intervalo minimo
@@ -234,7 +295,7 @@ describe("pedido de VP9 de quem assiste (acao \"codec\")", () => {
         await asks({ peerId });
         assert.equal(sender.encoding.codec, undefined, "a menos de 5 s do anterior: ignorado");
         await seconds(rig, 5);
-        await asks({ peerId });
+        await byHand(() => asks({ peerId }));
         assert.equal(sentCodec(sender), "video/VP9");
     });
 
@@ -267,7 +328,7 @@ describe("pedido de VP9 de quem assiste (acao \"codec\")", () => {
         // o video comeca a sair (o espectador e quem nao decodifica): o proximo pedido dele troca so o envio dele
         leaving = true;
         await seconds(rig, 6);
-        await asks(v);
+        await byHand(() => asks(v));
         assert.equal(sentCodec(v.sender), "video/VP9");
         assert.equal(getLocalCaps().h264HwEncode, true, "nenhuma queda contada");
     });
@@ -288,5 +349,25 @@ describe("pedido de VP9 de quem assiste (acao \"codec\")", () => {
         } finally {
             pluginSettings.set("codec", "auto");
         }
+    });
+
+    test("envio contido (a placa travou nele): quem nao abre o H.264 nunca e desmontado (o removeStream travaria o Discord); so loga", async () => {
+        const v = await watcher("contido");
+        await seconds(rig, 2);
+        // a conexao dele contida por fora do envio (o caso que o checkStall nao ve): o pedido passa pelas guardas do envio
+        containPeerConnection(rig.room.peers.get(v.peerId) as unknown as RTCPeerConnection);
+        rt.lastError = null;
+        const removed = removalsFrom(rig.room, v.peerId).length;
+        const since = logMark();
+        await asks(v);
+        assert.ok(rt.local?.viewers.has(v.peerId), "continua no envio contido");
+        assert.equal(removalsFrom(rig.room, v.peerId).length, removed, "nenhum removeStream");
+        assert.deepEqual(repliesTo(rig.room, v.peerId).filter(r => r.op === "denied"), [], "nao e avisado de que saiu");
+        assert.equal(sentCodec(v.sender), undefined);
+        assert.equal(rt.lastError, null);
+        assert.deepEqual(about(since(), v).slice(1), [
+            `${v.label} ficaria de fora da live (ele não conseguiu abrir o vídeo em H.264), mas o envio para ele está contido (a placa de vídeo travou nele): `
+            + "fica como está até o Discord reiniciar"
+        ]);
     });
 });

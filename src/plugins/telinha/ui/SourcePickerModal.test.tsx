@@ -13,8 +13,9 @@
 import "@test/fakes/dom";
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 
+import { probeLocalCaps } from "@plugins/telinha/core/codec";
 import { resetScreenAudioChromiumForTests } from "@plugins/telinha/core/screenAudioChromium";
 import { getState, resetState, setState } from "@plugins/telinha/store";
 import type { CaptureSource } from "@plugins/telinha/types";
@@ -22,6 +23,7 @@ import { installWebAudio, type WebAudioEnv } from "@test/fakes/audio";
 import { installNative } from "@test/fakes/native";
 import { act, fireEvent, screen, settle, within } from "@test/fakes/render";
 import { caughtErrors, modals, pluginSettings, resetVencordFakes, SelectedChannelStore, toasts, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
+import { installWebRtc, type WebRtcEnv } from "@test/fakes/webrtc";
 import { openInHost } from "@test/helpers/wpf-modal";
 
 import { openSourcePicker } from "./SourcePickerModal";
@@ -400,6 +402,48 @@ describe("SourcePickerModal: a lista e as opcoes", () => {
     });
 });
 
+describe("SourcePickerModal: aceleracao de hardware do Discord", () => {
+    const g = globalThis as { DiscordNative?: unknown; };
+    const gpu = (on: boolean) => ({ gpuSettings: { getEnableHardwareAcceleration: () => on, setEnableHardwareAcceleration: () => undefined } });
+
+    beforeEach(() => {
+        resetVencordFakes();
+        resetScreenAudioChromiumForTests();
+        resetState();
+        SelectedChannelStore.setVoiceChannel(VOICE_CHANNEL_ID);
+    });
+
+    afterEach(() => {
+        delete g.DiscordNative;
+        assert.deepEqual(caughtErrors, [], "nenhum componente quebrou");
+    });
+
+    function open(t: { after(fn: () => void): void; }) {
+        const native = installNative({ listSources: sources(SCREEN, GAME) });
+        t.after(() => native.restore());
+        return openInHost(openSourcePicker);
+    }
+
+    test("desligada: mostra o aviso e o botao de ligar, no lugar da grade", async t => {
+        g.DiscordNative = gpu(false);
+        open(t);
+        await settle();
+        screen.getByText(/A aceleração de hardware do Discord está desligada/);
+        screen.getByRole("button", { name: "Ligar aceleração e reiniciar o Discord" });
+        assert.ok(!screen.queryByTitle("Jogo"), "nao deveria existir: cartao 'Jogo'");
+    });
+
+    for (const [name, native] of [["ligada", gpu(true)], ["desconhecida", undefined]] as const) {
+        test(`${name}: o seletor mostra a grade como sempre`, async t => {
+            if (native) g.DiscordNative = native;
+            open(t);
+            await settle();
+            card("Jogo");
+            assert.ok(!screen.queryByRole("button", { name: "Ligar aceleração e reiniciar o Discord" }), "nao deveria existir: botao de ligar");
+        });
+    }
+});
+
 describe("SourcePickerModal: Trocar com a captura bloqueada (streaming.ts → recaptureLock)", () => {
     const STARTING = "A qualidade pode mudar assim que o vídeo começar a sair para todos (alguns segundos)";
     const STUCK = "A placa de vídeo travou num envio: a qualidade só pode mudar depois de reiniciar o Discord";
@@ -450,5 +494,64 @@ describe("SourcePickerModal: Trocar com a captura bloqueada (streaming.ts → re
         assert.ok(screen.getAllByText(STARTING).length >= 1);
         assert.equal(modal.button("Trocar").disabled, true);
         assert.deepEqual(toasts, []);
+    });
+});
+
+describe("SourcePickerModal: sem nenhum encoder pela placa neste PC (core/codec.ts → whyNoGpuSendHere)", () => {
+    const NO_GPU = "O Telinha só transmite pela placa de vídeo, e este PC não tem codificador de vídeo pela placa de vídeo (H.264, H.265 ou AV1) que o Discord ofereça. "
+        + "Para transmitir pelo processador, escolha VP9 em \"Formato de vídeo\" nas configurações do Telinha (pesa no jogo e a qualidade cai).";
+    const g = globalThis as { DiscordNative?: unknown; };
+    let rtc: WebRtcEnv;
+
+    // a medicao acontece uma vez por processo: este bloco e o ultimo do arquivo
+    before(async () => {
+        rtc = installWebRtc();
+        await probeLocalCaps();
+    });
+    after(() => rtc.restore());
+
+    beforeEach(() => {
+        resetVencordFakes();
+        resetScreenAudioChromiumForTests();
+        resetState();
+        SelectedChannelStore.setVoiceChannel(VOICE_CHANNEL_ID);
+    });
+
+    afterEach(() => {
+        delete g.DiscordNative;
+        assert.deepEqual(caughtErrors, [], "nenhum componente quebrou");
+    });
+
+    function open(t: { after(fn: () => void): void; }) {
+        const native = installNative({ listSources: sources(SCREEN, GAME) });
+        t.after(() => native.restore());
+        return openInHost(openSourcePicker);
+    }
+
+    test("no automatico: mostra o aviso no lugar da grade", async t => {
+        pluginSettings.set("codec", "auto");
+        open(t);
+        await settle();
+        screen.getByText(NO_GPU);
+        assert.ok(!screen.queryByTitle("Jogo"), "nao deveria existir: cartao 'Jogo'");
+    });
+
+    for (const codec of ["vp9", "vp8"]) {
+        test(`com o ${codec.toUpperCase()} escolhido na mao (vp8 antigo vale como VP9): mostra a grade`, async t => {
+            pluginSettings.set("codec", codec);
+            open(t);
+            await settle();
+            card("Jogo");
+            assert.ok(!screen.queryByText(NO_GPU), "nao deveria existir: aviso");
+        });
+    }
+
+    test("com a aceleracao desligada e sem placa: o aviso da aceleracao vem primeiro", async t => {
+        pluginSettings.set("codec", "auto");
+        g.DiscordNative = { gpuSettings: { getEnableHardwareAcceleration: () => false, setEnableHardwareAcceleration: () => undefined } };
+        open(t);
+        await settle();
+        screen.getByText(/A aceleração de hardware do Discord está desligada/);
+        assert.ok(!screen.queryByText(NO_GPU), "nao deveria existir: aviso da placa");
     });
 });

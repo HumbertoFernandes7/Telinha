@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
 import { installNative } from "@test/fakes/native";
+import { pluginSettings } from "@test/fakes/vencord";
 import { createRig, destroyRig, enterCall, logMark, screenOptions, seconds, type StreamingRig, windowOptions } from "@test/helpers/wpb-streaming";
 
 import { currentLiveWeight, liveWeightDiagnostics } from "./liveWeight";
@@ -32,6 +33,8 @@ const REPORT: LiveWeightReport = {
 
 before(async () => {
     rig = createRig();
+    // este PC do teste nao tem encoder pela placa: o envio so existe com o VP9 escolhido na mao
+    pluginSettings.set("codec", "vp9");
     // a parte nativa com o peso da live (o proxy do VencordNative so tem as funcoes que existiam ao instalar)
     rig.native.restore();
     rig.native = installNative({

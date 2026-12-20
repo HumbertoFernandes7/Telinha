@@ -138,6 +138,15 @@ describe("encoder de outro codec no relatorio por tempo demais (checkForeign)", 
         const reads = v.sender.getStatsCalls;
         await seconds(rig, 5);
         assert.equal(v.sender.getStatsCalls, reads);
+
+        // com um envio contido (mesmo sem culpa: nada marcado nesta sessao), quem sai da live depois vai so para o log; o aviso
+        // do travamento fica na barra
+        const out = await watcher("caiu");
+        out.sender.stats = videoSenderStats({ mimeType: "video/H264", encoderImplementation: "OpenH264", powerEfficientEncoder: false, framesEncoded: 600 });
+        await seconds(rig, 2);
+        assert.deepEqual(repliesTo(rig.room, out.peerId).at(-1), { op: "denied", reason: "nogpu" });
+        assert.ok(since().some(l => l.startsWith(`${out.label} saiu da live: o H.264 para ele saiu da placa de vídeo`)), "o motivo vai para o log");
+        assert.equal(rt.lastError, stuckNoticeUnknown(v.label), "o aviso do travamento nao some da barra");
     });
 
     test("foreign com o video saindo (bytes andando) por 30 s: nunca contido, nada marcado", async () => {

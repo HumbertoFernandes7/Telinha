@@ -6,7 +6,7 @@
 
 // Testes da linha da placa de video travada na pagina do plugin (ui/StuckEncoderSection.tsx), renderizada de verdade
 // (React + happy-dom): sem travamento lembrado, nada; com ele, "A placa de vídeo travou com H.264 neste PC em 31/10;
-// usando VP9." e o botao "Tentar a placa de vídeo de novo", que esquece o travamento (core/stuckEncoder.ts) e some.
+// o H.264 dela está desligado. ..." e o botao "Tentar a placa de vídeo de novo", que esquece o travamento (core/stuckEncoder.ts) e some.
 // Rodar:  pnpm test:file src/plugins/telinha/ui/StuckEncoderSection.test.tsx  (todos: pnpm test:unit)
 
 import "@test/fakes/dom";
@@ -35,7 +35,7 @@ test("com o travamento: a linha e o botao; o botao esquece, avisa e a linha some
     pluginSettings.load({ stuckHwH264: { at: new Date(2026, 9, 31, 2, 54).getTime(), env: { vendorId: "1002" }, source: "probe" } });
     render(<StuckEncoderSection />);
     await settle();
-    assert.ok(screen.getByText("A placa de vídeo travou com H.264 neste PC em 31/10; usando VP9."));
+    assert.ok(screen.getByText("A placa de vídeo travou com H.264 neste PC em 31/10; o H.264 dela está desligado. Para transmitir pelo processador, escolha VP9 em \"Formato de vídeo\"."));
     act(() => {
         fireEvent.click(screen.getByRole("button", { name: "Tentar a placa de vídeo de novo" }));
     });
@@ -123,14 +123,15 @@ test("dica das duas placas: notebook (tela embutida) mostra so o paragrafo do no
     assert.ok(!screen.queryByText(/Desabilitar/), "nao deveria existir: texto /Desabilitar/");
 });
 
-test("dica das duas placas: notebook com o H.264 fixado manda escolher o Automático, e tela desconhecida usa o motivo neutro", async () => {
+test("dica das duas placas: notebook com o H.264 fixado manda escolher o VP9 na mao, e tela desconhecida usa o motivo neutro", async () => {
     await friendsPc({ adapters, internalDisplay: true });
     stuck();
     pluginSettings.set("codec", "h264");
     const first = render(<StuckEncoderSection />);
     await settle();
-    assert.ok(screen.getByText(/escolha o codec Automático nas configurações do Telinha/));
-    assert.ok(!screen.queryByText(/continua transmitindo/), "nao deveria existir: texto /continua transmitindo/");
+    assert.ok(screen.getByText(/O formato de vídeo está em H\.264: para transmitir pelo processador, escolha VP9 em "Formato de vídeo"/));
+    assert.ok(!screen.queryByText(/Automático/), "nao deveria existir: texto /Automático/");
+    assert.ok(!screen.queryByText(/(gasta um pouco mais)/), "nao deveria existir: texto /(gasta um pouco mais)/");
     first.unmount();
 
     pluginSettings.set("codec", "auto");
@@ -156,6 +157,31 @@ test("dica das duas placas: native antigo (sem a lista de placas), so a linha do
     stuck();
     render(<StuckEncoderSection />);
     await settle();
-    assert.ok(screen.getByText("A placa de vídeo travou com H.264 neste PC em 31/10; usando VP9."));
+    assert.ok(screen.getByText("A placa de vídeo travou com H.264 neste PC em 31/10; o H.264 dela está desligado. Para transmitir pelo processador, escolha VP9 em \"Formato de vídeo\"."));
     assert.ok(!screen.queryByText(/duas placas/), "nao deveria existir: texto /duas placas/");
+});
+
+// O H.265 que travou (h265StuckRecord): a linha e o botao so quando o H.265 vale (aqui, fixado); o botao nunca o esquece
+// as cegas: sem sonda possivel, o travou fica, marcado para outro teste (core/stuckEncoder.ts → forgetHwOnly).
+const H265_BROKEN = { at: new Date(2026, 10, 18, 22, 0).getTime(), env: { vendorId: "10de" }, verdict: "broken", detail: "x", codec: "hvc1.1.6.L123.B0", source: "stream", v: 2 };
+
+test("o H.265 que travou, com o H.265 fixado: a linha e o botao; sem sonda possivel, o botao mantem o travou (marcado para outro teste)", async () => {
+    pluginSettings.load({ codec: "h265", hwH265Probe: H265_BROKEN });
+    render(<StuckEncoderSection />);
+    await settle();
+    assert.ok(screen.getByText("O H.265 da placa de vídeo travou neste PC em 18/11; ele fica desligado até passar num teste (botão abaixo)."));
+    assert.ok(!screen.queryByText(/A placa de vídeo travou com H\.264/), "o H.264 nao travou");
+    act(() => {
+        fireEvent.click(screen.getByRole("button", { name: "Tentar a placa de vídeo de novo" }));
+    });
+    await settle();
+    assert.deepEqual(pluginSettings.get("hwH265Probe"), { ...H265_BROKEN, retest: true });
+    assert.ok(screen.getByText(/O H\.265 da placa de vídeo travou neste PC em 18\/11/), "a linha continua: so um ok da sonda a tira");
+});
+
+test("o H.265 que travou sem o H.265 valendo (automatico num Discord com H.264): nada aparece", async () => {
+    pluginSettings.load({ codec: "auto", hwH265Probe: H265_BROKEN });
+    const { container } = render(<StuckEncoderSection />);
+    await settle();
+    assert.equal(container.textContent, "");
 });

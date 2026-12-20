@@ -18,7 +18,7 @@ import { after, before, test } from "node:test";
 
 import { pluginSettings } from "@test/fakes/vencord";
 import { DEFAULT_VIDEO_CODECS, rtpCapabilities, videoSenderStats } from "@test/fakes/webrtc";
-import { connectViewer, createRig, destroyRig, enterCall, logMark, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
+import { connectViewer, createRig, destroyRig, enterCall, logMark, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
 
 import { getLocalCaps, setH264HighProbeOk, setH264HwStuck } from "./codec";
 import { rt } from "./context";
@@ -198,7 +198,7 @@ test("um envio em High que trava (nada sai): contido; marca o High, nao o Baseli
     await seconds(rig, H264_STALL_MS / 1000 + 2);
     const lines = since();
     assert.ok(lines.some(l => l.includes(`: a placa de vídeo travou com H.264 High (perfil 640032). O envio para ${v.label} fica como está até o Discord reiniciar `)
-        && l.endsWith("O High fica desligado neste PC até o driver, o Chromium ou a placa mudarem; nesta sessão, o automático vai em VP9.")), lines.join("\n"));
+        && l.endsWith("O High fica desligado neste PC até o driver, o Chromium ou a placa mudarem; nesta sessão, os próximos espectadores ficam de fora (a não ser com VP9 escolhido na mão em \"Formato de vídeo\").")), lines.join("\n"));
     assert.equal(rt.lastError, STUCK_NOTICE_HIGH);
     assert.equal(sendPlanFor(v.peerId)?.codec, "h264", "contido: nada troca o codec");
     assert.equal(getLocalCaps().h264HwEncode, false, "VP9 ate reiniciar");
@@ -207,7 +207,7 @@ test("um envio em High que trava (nada sai): contido; marca o High, nao o Baseli
     assert.equal(highProbeRecord()?.detail, "o encoder da placa de vídeo travou numa transmissão em High");
 });
 
-test("um envio que ja comecou em Baseline e cai para o software: VP9, como sempre, contado como queda do H.264", async () => {
+test("um envio que ja comecou em Baseline e cai para o software: a queda de sempre (sem o VP9 na mao, ele sai da live), contada como queda do H.264", async () => {
     setH264HwStuck(false);
     setH264HighProbeOk(false);
     try {
@@ -217,7 +217,9 @@ test("um envio que ja comecou em Baseline e cai para o software: VP9, como sempr
         const since = logMark();
         await seconds(rig, 2);
         const lines = since();
-        assert.equal(sendPlanFor(v.peerId)?.codec, "vp9", lines.join("\n"));
+        assert.equal(sendPlanFor(v.peerId)?.codec, null, lines.join("\n"));
+        assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
+        assert.ok(lines.some(l => l.includes("está sendo codificado por software") && l.endsWith("Os próximos espectadores ainda tentam a placa de vídeo.")), lines.join("\n"));
         assert.ok(!lines.some(l => l.includes("High (perfil")));
         assert.equal(getLocalCaps().h264HwEncode, true, "a 1a queda do H.264 da placa: os proximos ainda tentam a placa");
     } finally {
@@ -225,7 +227,7 @@ test("um envio que ja comecou em Baseline e cai para o software: VP9, como sempr
     }
 });
 
-test("depois de ir para o Baseline, o relatorio do encoder antigo nao conta como queda do Baseline; se o Baseline tambem cair, vai para VP9", async () => {
+test("depois de ir para o Baseline, o relatorio do encoder antigo nao conta como queda do Baseline; se o Baseline tambem cair, e a queda de sempre", async () => {
     setH264HwStuck(false);
     setH264HighProbeOk(true);
     try {
@@ -241,8 +243,12 @@ test("depois de ir para o Baseline, o relatorio do encoder antigo nao conta como
         v.sender.stats = software("42001f");
         await seconds(rig, 3);
         const lines = since();
-        assert.equal(sendPlanFor(v.peerId)?.codec, "vp9", lines.join("\n"));
-        assert.ok(lines.some(l => l.includes("está sendo codificado por software") && l.includes("trocando para VP9 só para")), lines.join("\n"));
+        // a 2a queda da sessao, sem o VP9 na mao: so ele sai da live; o H.264 da placa continua para os proximos
+        assert.equal(sendPlanFor(v.peerId)?.codec, null, lines.join("\n"));
+        assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
+        assert.ok(lines.some(l => l.includes("está sendo codificado por software")
+            && l.includes("Os próximos espectadores ainda tentam a placa de vídeo (foi a 2ª queda nesta sessão).")), lines.join("\n"));
+        assert.ok(!lines.some(l => l.includes("trocando para VP9")), lines.join("\n"));
         assert.ok(!lines.some(l => l.includes("High (perfil")), "o High nao leva a culpa de novo");
     } finally {
         setH264HighProbeOk(true);
