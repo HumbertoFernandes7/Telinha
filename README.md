@@ -279,7 +279,7 @@ Licenciado sob a **GPL-3.0-or-later**, a mesma licença do Vencord. Veja o arqui
 
 ## Versões de teste antigas
 
-As primeiras versões de teste (`teste-1` e `teste-2`) eram um fork do Vencord 1.15.13 com o Telinha incluído, num ZIP com `instalar.cmd` e `restaurar.cmd`, que substituía os arquivos de `%APPDATA%\Vencord\dist`. Elas e o código daquela época estão no repositório arquivado [Telinha-fork-antigo](https://github.com/HumbertoFernandes7/Telinha-fork-antigo). Não use mais: se instalou uma delas, rode o `restaurar.cmd` dela (com o Discord fechado por completo) **antes** de usar o `TelinhaInstaller.exe`.
+As primeiras versões de teste (`teste-1` e `teste-2`) eram um fork do Vencord 1.15.13 com o Telinha incluído, num ZIP com `instalar.cmd` e `restaurar.cmd`, que substituía os arquivos de `%APPDATA%\Vencord\dist`. Elas não estão mais disponíveis. Não use mais: se instalou uma delas, rode o `restaurar.cmd` dela (com o Discord fechado por completo) **antes** de usar o `TelinhaInstaller.exe`.
 
 ---
 
@@ -299,4 +299,4 @@ It is a plugin for [Vencord](https://github.com/Vendicated/Vencord) (a Discord c
 - **Developers:** this repo holds only Telinha's code; the official Vencord commit pinned in `vencord.json` is fetched into `.vencord/` (gitignored) by `pnpm bootstrap`. See [Para desenvolvedores](#para-desenvolvedores) for the commands (`pnpm check`, `pnpm build:addon`, `pnpm build:installer`).
 - **Credits and disclaimer:** based on Vencord by the Vencord team; not affiliated with Discord or the Vencord team, and not supported by the Vencord team. Client mods violate Discord's Terms of Service, so use it at your own risk.
 - **License:** GPL-3.0-or-later, like Vencord.
-- **Old test builds:** `teste-1` and `teste-2` (a Vencord 1.15.13 fork installed from a zip with `instalar.cmd`) are obsolete and live in the archived repo [Telinha-fork-antigo](https://github.com/HumbertoFernandes7/Telinha-fork-antigo); run their `restaurar.cmd` before using the installer.
+- **Old test builds:** `teste-1` and `teste-2` (a Vencord 1.15.13 fork installed from a zip with `instalar.cmd`) are obsolete and no longer available; run their `restaurar.cmd` before using the installer.
