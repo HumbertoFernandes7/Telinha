@@ -262,7 +262,7 @@ function qualityOf(local: LocalCapture): QualityController | null {
 
 /**
  * Tamanho atual da captura, o que vai para os encoders antes da nossa reducao (a janela pode mudar de tamanho no
- * meio). Sempre par: o capturador do Chromium ja entrega a janela em tamanho par (ver checkEncoder).
+ * meio). Pode ser impar: com a captura por textura a janela chega no tamanho que tem (lives: 1219x800, 1274x819).
  */
 function captureSizeOf(local: LocalCapture): { width: number; height: number; } {
     const s = captureTrackOf(local)?.getSettings();
@@ -640,6 +640,23 @@ function resizing(local: LocalCapture): boolean {
     if (extras?.local !== local) return false;
     const now = captureSizeOf(local);
     return now.width !== extras.size.width || now.height !== extras.size.height || performance.now() - extras.resizedAt < RESIZE_GRACE_MS;
+}
+
+/**
+ * A queda do H.265/AV1 deste envio foi pelo TAMANHO da captura, nao um defeito da placa: o motivo, sem ponto; null = nao.
+ * O encoder da placa so aceita tamanho par (captura ou tamanho codificado impar: o WebRTC troca sozinho para o VP9). Logo
+ * depois de a janela mudar de tamanho (resizing) tambem: arrastando a borda ela passa por tamanhos impares entre duas
+ * checagens e pode parar num par.
+ */
+function sizeCause(local: LocalCapture, enc: EncoderReport): string | null {
+    const what = local.source.kind === "screen" ? "a tela" : "a janela";
+    const capture = captureSizeOf(local);
+    const odd = (width = 0, height = 0) => width % 2 !== 0 || height % 2 !== 0;
+    const onlyEven = "e a placa de vídeo só aceita tamanho par";
+    if (odd(capture.width, capture.height)) return `${what} está em ${capture.width}x${capture.height}, ${onlyEven}`;
+    if (odd(enc.width, enc.height)) return `o vídeo está sendo codificado em ${enc.width}x${enc.height}, ${onlyEven}`;
+    if (resizing(local)) return `${what} acabou de mudar de tamanho (agora ${capture.width}x${capture.height})`;
+    return null;
 }
 
 /**
@@ -1604,9 +1621,9 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
  *   tamanhos impares nao aparecem; o caso fica para um Chromium que recusar a preferencia (cai para "maintain-framerate");
  * - nao tiram da placa: o nosso scaleResolutionDownBy 1,5 sozinho (1080p→720p, com ou sem 12 Mbps), reconectar 3 vezes
  *   com 1,5 s de intervalo, 3 envios H.264 ao mesmo tempo;
- * - a captura nunca chega com tamanho impar (medido no mesmo dia com uma janela nossa capturada como o Telinha captura,
- *   getDisplayMedia + id "window:..."): o capturador do Chromium alinha a saida em 2x2 e redimensiona a janela para
- *   caber, ex.: 1001x701 → 1000x700, 1201x801 → 1200x800, 2001x1201 → 1798x1080, 641x361 → 640x360, tambem com a janela
+ * - sem a captura por textura, a captura nao chega com tamanho impar (medido no mesmo dia com uma janela nossa capturada
+ *   como o Telinha captura, getDisplayMedia + id "window:..."; com a captura por textura chega: lives com 1219x800 e
+ *   1274x819): o capturador do Chromium alinha a saida em 2x2 e redimensiona a janela para caber, ex.: 1001x701 → 1000x700, 1201x801 → 1200x800, 2001x1201 → 1798x1080, 641x361 → 640x360, tambem com a janela
  *   mudando de tamanho no meio, sempre na placa. Por isso nao ha recorte de 1 px: um MediaStreamTrackProcessor/Generator
  *   com visibleRect (num worker, +0,1 ms) passou 993 quadros sem recortar nenhum, e applyConstraints com um tamanho par
  *   fixo reescala e nao acompanha a janela (1200x800 virou 952x634);
@@ -2019,6 +2036,8 @@ function hwOnlyOfMime(mime: string): HwOnlyCodec | null {
  *   espectador, a 2a desliga o codec de vez neste PC; ate RESIZE_SUSPECT_MS depois de uma troca de tamanho nossa, o log
  *   diz que ele falhou ao trocar de resolucao), sem marcar o H.264, e o envio passa a ser tratado como o codec que esta no
  *   ar (a reserva H.264, com as checagens dele do zero).
+ * - Queda pelo tamanho da captura (sizeCause), nos dois casos acima: o envio muda do mesmo jeito, mas nao e culpa do codec
+ *   (nada contado nem salvo).
  * - Outro codec no ar sem ele negociado (o outro lado nao aceitou): nada fica marcado; so o envio passa a ser tratado como
  *   o codec que esta no ar.
  * Nos dois, com o VP8/VP9 no ar (o libvpx, por software) e sem o VP9 escolhido na mao, o espectador sai da live
@@ -2037,9 +2056,11 @@ function checkHwOnly(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc:
         if (isOffHardwareHwOnly(codec, enc)) {
             const impl = enc.implementation || "sem aceleração";
             // so diagnostico: o contexto da troca (tamanho, nivel, tempo no ar); nada aqui muda a decisao
-            const context = codec === "av1" && !send.fellBack ? offHardwareContext(peerId, local, send, enc) : "";
+            const context = !send.fellBack ? offHardwareContext(peerId, local, send, enc) : "";
+            // no detalhe salvo o contexto so entra no AV1
             leaveHwOnly(codec, peerId, local, send, `O ${name} para ${label} não está sendo codificado pela placa de vídeo (${impl})`, true,
-                context ? { text: context, saved: `${name} saiu da placa (${impl}) p/ ${label}: ${context}` } : undefined);
+                context ? { text: context, ...(codec === "av1" ? { saved: `${name} saiu da placa (${impl}) p/ ${label}: ${context}` } : {}) } : undefined,
+                false, sizeCause(local, enc));
         }
         return;
     }
@@ -2058,15 +2079,23 @@ function checkHwOnly(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc:
         : null;
     // VP8/VP9 no ar: o processador, que so vale com o VP9 escolhido na mao
     const leave = SOFTWARE_MIME.test(enc.mimeType) && !vp9ByHand();
+    const cause = negotiated ? sizeCause(local, enc) : null;
     if (negotiated) {
-        const resize = resizeSuspect(send);
-        const outcome = noteHwOnlySendFailure(codec, `o WebRTC trocou o ${name} por ${inUse} numa transmissão (${label})${resize ? `, ${resize.slice(0, 80)}` : ""}`);
-        log.warn(`O ${name} para ${label} saiu do ar: o WebRTC trocou sozinho para ${inUse} (o encoder ${name} da placa de vídeo falhou). ${capitalize(hwOnlyFailureText(name, outcome, resize))}.`);
+        const context = offHardwareContext(peerId, local, send, enc);
+        const moment = context ? ` No momento: ${context}.` : "";
+        const switched = `O ${name} para ${label} saiu do ar: o WebRTC trocou sozinho para ${inUse}`;
+        if (cause) {
+            log.warn(`${switched} porque ${cause}; não é defeito da placa de vídeo, o ${name} continua ligado.${moment}`);
+        } else {
+            const resize = resizeSuspect(send);
+            const outcome = noteHwOnlySendFailure(codec, `o WebRTC trocou o ${name} por ${inUse} numa transmissão (${label})${resize ? `, ${resize.slice(0, 80)}` : ""}`);
+            log.warn(`${switched} (o encoder ${name} da placa de vídeo falhou). ${capitalize(hwOnlyFailureText(name, outcome, resize))}.${moment}`);
+        }
     } else if (!leave) {
         log.info(`${label} não negociou ${name}: o vídeo para ele vai em ${inUse}${reserve ? " (a reserva)" : ""}; nada fica marcado neste PC`);
     }
     if (leave) {
-        dropNoGpu(peerId, negotiated
+        dropNoGpu(peerId, cause ? `${cause}, e o WebRTC passou o envio para ${inUse}, pelo processador` : negotiated
             ? `o ${name} para ele saiu da placa de vídeo e o WebRTC passou o envio para ${inUse}, pelo processador`
             : `ele não negociou ${name} e o envio para ele ficou em ${inUse}, pelo processador`);
         return;
@@ -2137,10 +2166,11 @@ function offHardwareContext(peerId: PeerId, local: LocalCapture, send: ViewerSen
  * placa, ele sai da live (moveOffHwOnly). O encoder no ar nao e o da placa (no AV1, o libaom), entao
  * trocar e seguro. Uma vez por espectador (send.fellBack). `why`: a frase do problema, sem ponto. `offHardware`: o Chromium
  * trocou a placa pelo software (checkHwOnly; so o AV1 tem software): conta como "offHw" (salvo na confirmacao, o botao da
- * placa limpa), nao "broken".
+ * placa limpa), nao "broken". `cause` (sizeCause; nunca com o envio parado): foi o tamanho da captura, entao o espectador
+ * sai do codec do mesmo jeito, mas nada e contado nem salvo.
  */
-function leaveHwOnly(codec: HwOnlyCodec, peerId: PeerId, local: LocalCapture, send: ViewerSend, why: string, offHardware = false, context?: { text: string; saved: string; },
-    stalled = false) {
+function leaveHwOnly(codec: HwOnlyCodec, peerId: PeerId, local: LocalCapture, send: ViewerSend, why: string, offHardware = false, context?: { text: string; saved?: string; },
+    stalled = false, cause: string | null = null) {
     if (send.fellBack) return;
     send.fellBack = true;
     const label = peerLabel(peerId);
@@ -2149,16 +2179,17 @@ function leaveHwOnly(codec: HwOnlyCodec, peerId: PeerId, local: LocalCapture, se
     // so o AV1 tem software no Chromium: la o "offHw" (sai da placa, o botao limpa); o resto (travou, H.265) fica "broken".
     // `context`: o que se sabe do momento da troca (offHardwareContext): vai no log e no detalhe salvo (que cabe ate 300 caracteres).
     // A 1a falha da sessao so tira este espectador (noteHwOnlySendFailure); a 2a desliga o codec de vez neste PC
-    const detail = context ? context.saved : `${why.slice(0, 120)} (${label})`;
+    const detail = context?.saved ?? `${why.slice(0, 120)} (${label})`;
     const verdict = offHardware && codec === "av1" ? "offHw" : "broken";
     // `stalled` (checkStall: o encoder sem soltar quadro, o espectador no preto): grava na hora, como sempre; a contagem leve e so
     // para o WebRTC trocar de codec e o AV1 cair no libaom sem envio parado
     let outcome: HwOnlyFailure | "stalled" = "stalled";
     if (stalled) noteHwOnlyFailed(codec, detail, verdict);
-    else outcome = noteHwOnlySendFailure(codec, detail, verdict);
-    moveOffHwOnly(codec, peerId, local, send, `a reserva do ${name}, que saiu da placa de vídeo`,
-        `${why}${context ? ` — no momento: ${context.text}` : ""}: ${hwOnlyFailureText(name, outcome, resize)}`, "warn",
-        `o ${name} para ele saiu da placa de vídeo`);
+    else if (!cause) outcome = noteHwOnlySendFailure(codec, detail, verdict);
+    const result = cause ? `${cause}; não é defeito da placa de vídeo, o ${name} continua ligado` : hwOnlyFailureText(name, outcome, resize);
+    moveOffHwOnly(codec, peerId, local, send, cause ? `a reserva do ${name}, por causa do tamanho da captura` : `a reserva do ${name}, que saiu da placa de vídeo`,
+        `${why}${context ? ` — no momento: ${context.text}` : ""}: ${result}`, "warn",
+        cause ?? `o ${name} para ele saiu da placa de vídeo`);
 }
 
 /**

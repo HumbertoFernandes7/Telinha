@@ -84,6 +84,8 @@ const FIRST = "só este espectador sai do H.265 (1ª falha nesta sessão: os pr�
 const CONFIRMED = "é a 2ª falha do H.265 nesta sessão: o H.265 fica desligado neste PC até o driver, o Chromium ou a placa mudarem (o H.264 não leva a culpa)";
 const switchedAlone = (label: string) => `O H.265 para ${label} saiu do ar: o WebRTC trocou sozinho para H264 (o encoder H.265 da placa de vídeo falhou). `;
 const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+/** A linha da queda (sem contexto) seguida do contexto do momento (" No momento: ...."). */
+const fell = (lines: string[], text: string) => lines.some(l => l.startsWith(`${text} No momento: `));
 const h264Stats = (frames = 900) => videoSenderStats({ mimeType: "video/H264", codecFmtp: fmtp("640032"), encoderImplementation: NVENC, powerEfficientEncoder: true, framesEncoded: frames, bytesSent: 1_500_000 });
 
 async function watcher(name: string, hwDecode?: unknown) {
@@ -159,7 +161,7 @@ test("o WebRTC trocou sozinho do H.265 para o H.264 (1a falha da sessao): so est
     const since = logMark();
     await seconds(rig, 4);
     const lines = since();
-    assert.ok(lines.includes(`${switchedAlone(v.label)}${capitalize(FIRST)}.`), lines.join("\n"));
+    assert.ok(fell(lines, `${switchedAlone(v.label)}${capitalize(FIRST)}.`), lines.join("\n"));
     assert.equal(plan(v.peerId).codec, "h264");
     await turns();
     assert.equal(h265ProbeRecord()?.verdict, "ok", "uma falha so: o ok fica");
@@ -190,7 +192,7 @@ test("2a falha do H.265 na mesma sessao (o WebRTC trocou sozinho de novo): desli
     const since = logMark();
     await seconds(rig, 4);
     const lines = since();
-    assert.ok(lines.includes(`${switchedAlone(b.label)}${capitalize(CONFIRMED)}.`), lines.join("\n"));
+    assert.ok(fell(lines, `${switchedAlone(b.label)}${capitalize(CONFIRMED)}.`), lines.join("\n"));
     await turns();
     assert.equal(h265ProbeRecord()?.verdict, "broken");
     assert.equal(h265ProbeRecord()?.source, "stream");
@@ -211,17 +213,24 @@ test("o H.265 cai ate 5 s depois de um setParameters nosso que mudou o tamanho: 
     v.sender.stats = () => (!swapped ? h265Stats() : videoSenderStats({ mimeType: "video/VP9", encoderImplementation: "libvpx", powerEfficientEncoder: false, framesEncoded: 900, bytesSent: 1_500_000 }));
     await seconds(rig, 2);
     const track = rt.local!.stream.getVideoTracks()[0] as FakeMediaStreamTrack;
+    let release = () => { };
+    const gate = new Promise<void>(resolve => release = resolve);
     try {
-        // 1920x1200 no degrau 1080p60: a reducao muda e o tamanho codificado vai de 1920x1080 para 1728x1080
+        // 1920x1200 no degrau 1080p60: a reducao muda e o tamanho codificado vai de 1920x1080 para 1728x1080. O
+        // setParameters demora mais que RESIZE_GRACE_MS: a janela ja parou, mas a nossa troca acabou de ser aplicada
+        v.sender.setParametersImpl = () => gate;
         track.setSettings({ width: 1920, height: 1200 });
-        await seconds(rig, 1);
+        await seconds(rig, 7);
+        v.sender.setParametersImpl = null;
+        release();
+        await turns();
         const since = logMark();
         swapped = true;
         await seconds(rig, 2);
         const lines = since();
         assert.ok(lines.some(l => l.startsWith(`O H.265 para ${v.label} saiu do ar: o WebRTC trocou sozinho para VP9 (o encoder H.265 da placa de vídeo falhou). `
             + "O encoder H.265 falhou ao trocar de resolução (1920x1080 → 1728x1080 há ")
-            && l.endsWith("); só este espectador sai do H.265; desliga de vez só se falhar de novo.")), lines.join("\n"));
+            && l.includes("); só este espectador sai do H.265; desliga de vez só se falhar de novo. No momento: ")), lines.join("\n"));
         assert.equal(h265ProbeRecord()?.verdict, "ok");
         assert.equal(getLocalCaps().h265ProbeOk, true);
         // o VP9 no ar e o processador, que so vale com o VP9 escolhido na mao: ele sai da live (o libvpx no ar e seguro de tirar)
@@ -233,7 +242,7 @@ test("o H.265 cai ate 5 s depois de um setParameters nosso que mudou o tamanho: 
             + "Para ele assistir pelo processador, escolha VP9 em \"Formato de vídeo\".");
     } finally {
         track.setSettings({ width: 1920, height: 1080 });
-        await seconds(rig, 1);
+        await seconds(rig, 6);
     }
 });
 
@@ -259,7 +268,7 @@ test("a troca do tamanho codificado vira uma linha de log na hora; a 1a aplicaca
         assert.deepEqual(sizeLines(again()), [], "o mesmo tamanho nao gera a linha");
     } finally {
         track.setSettings({ width: 1920, height: 1080 });
-        await seconds(rig, 1);
+        await seconds(rig, 6);
     }
 });
 
@@ -276,10 +285,153 @@ test("o H.265 cai mais de 5 s depois da troca de tamanho: a 1a falha comum, sem 
         swapped = true;
         await seconds(rig, 2);
         const lines = since();
-        assert.ok(lines.includes(`${switchedAlone(v.label)}${capitalize(FIRST)}.`), lines.join("\n"));
+        assert.ok(fell(lines, `${switchedAlone(v.label)}${capitalize(FIRST)}.`), lines.join("\n"));
     } finally {
         track.setSettings({ width: 1920, height: 1080 });
+        await seconds(rig, 6);
+    }
+});
+
+/** A captura em `width`x`height` ha `secs` segundos; devolve quem a volta para 1920x1080 (e espera a mudanca passar). */
+async function capture(width: number, height: number, secs = 7) {
+    const track = rt.local!.stream.getVideoTracks()[0] as FakeMediaStreamTrack;
+    track.setSettings({ width, height });
+    await seconds(rig, secs);
+    return async () => {
+        track.setSettings({ width: 1920, height: 1080 });
+        await seconds(rig, 6);
+    };
+}
+
+/** Um espectador em H.265 que, ao chamar fail(), passa a receber `after`. */
+async function failing(name: string, after = h264Stats()) {
+    const v = await watcher(name, BOTH);
+    let failed = false;
+    v.sender.stats = () => (failed ? after : h265Stats());
+    return { ...v, fail: () => { failed = true; } };
+}
+
+const suspect = () => (pluginSettings.get("hwH265Probe") as { suspect?: unknown; }).suspect;
+const bySize = (label: string, cause: string) => `O H.265 para ${label} saiu do ar: o WebRTC trocou sozinho para H264 porque ${cause}; não é defeito da placa de vídeo, o H.265 continua ligado.`;
+const ONLY_EVEN = "e a placa de vídeo só aceita tamanho par";
+
+/** `lines` de uma queda de `label` sem culpa: a causa, o contexto, e nada contado nem salvo. */
+function assertNotBlamed(lines: string[], label: string, cause: string) {
+    assert.ok(fell(lines, bySize(label, cause)), lines.join("\n"));
+    assert.ok(!suspect(), "nada salvo");
+    assert.equal(h265ProbeRecord()?.verdict, "ok");
+    assert.equal(getLocalCaps().h265ProbeOk, true);
+}
+
+for (const [side, width, height, evenWidth, evenHeight] of [["largura", 1219, 800, 1218, 800], ["altura", 1274, 819, 1274, 818]] as const) {
+    test(`queda com a captura impar na ${side} (${width}x${height}): nao e culpa do H.265; no par (${evenWidth}x${evenHeight}) e, como antes`, async () => {
+        for (const [w, h, isOdd] of [[width, height, true], [evenWidth, evenHeight, false]] as const) {
+            const v = await failing(`${side}${w}x${h}`);
+            const restore = await capture(w, h);
+            try {
+                const since = logMark();
+                v.fail();
+                await seconds(rig, 2);
+                const lines = since();
+                assert.equal(plan(v.peerId).codec, "h264");
+                if (isOdd) {
+                    assertNotBlamed(lines, v.label, `a tela está em ${w}x${h}, ${ONLY_EVEN}`);
+                    assert.ok(lines.some(l => l.includes(` No momento: 1920x1080, captura tela ${w}x${h}, nível 1080p60`)), lines.join("\n"));
+                } else {
+                    assert.ok(fell(lines, `${switchedAlone(v.label)}${capitalize(FIRST)}.`), lines.join("\n"));
+                    await turns();
+                    assert.ok(suspect(), "a 1a falha fica salva como suspeita");
+                }
+            } finally {
+                await restore();
+            }
+        }
+    });
+}
+
+test("2 espectadores caem juntos com a captura impar, e outro 16 s depois: H.265 ligado, nada salvo; a falha seguinte no tamanho par ainda e a 1a", async () => {
+    const a = await failing("juntos1");
+    const b = await failing("juntos2");
+    const c = await failing("juntos3");
+    const d = await failing("juntos4");
+    const restore = await capture(1219, 800);
+    try {
+        const since = logMark();
+        a.fail();
+        b.fail();
+        await seconds(rig, 2);
+        for (const x of [a, b]) assertNotBlamed(since(), x.label, `a tela está em 1219x800, ${ONLY_EVEN}`);
+        await seconds(rig, 16);
+        c.fail();
+        await seconds(rig, 2);
+        assertNotBlamed(since(), c.label, `a tela está em 1219x800, ${ONLY_EVEN}`);
+    } finally {
+        await restore();
+    }
+    const since = logMark();
+    d.fail();
+    await seconds(rig, 2);
+    assert.ok(fell(since(), `${switchedAlone(d.label)}${capitalize(FIRST)}.`), since().join("\n"));
+});
+
+test("a janela mudou de tamanho ha 2 s e esta par: nao e culpa do H.265 (o caso de mais de 5 s e o teste acima)", async () => {
+    const v = await failing("mudou");
+    rt.local!.source = { ...rt.local!.source, kind: "window" };
+    const restore = await capture(1218, 800, 2);
+    try {
+        const since = logMark();
+        v.fail();
         await seconds(rig, 1);
+        assertNotBlamed(since(), v.label, "a janela acabou de mudar de tamanho (agora 1218x800)");
+    } finally {
+        rt.local!.source = { ...rt.local!.source, kind: "screen" };
+        await restore();
+    }
+});
+
+test("captura par, mas o tamanho codificado impar: nao e culpa do H.265", async () => {
+    const v = await failing("codimpar", videoSenderStats({
+        mimeType: "video/H264", codecFmtp: fmtp("640032"), encoderImplementation: NVENC, powerEfficientEncoder: true, framesEncoded: 900, bytesSent: 1_500_000,
+        frameWidth: 1199, frameHeight: 720
+    }));
+    const since = logMark();
+    v.fail();
+    await seconds(rig, 2);
+    assertNotBlamed(since(), v.label, `o vídeo está sendo codificado em 1199x720, ${ONLY_EVEN}`);
+});
+
+test("queda para o VP9 (processador) com a janela impar: ele sai da live como antes, e a barra fala do tamanho da janela", async () => {
+    const v = await failing("barra", videoSenderStats({ mimeType: "video/VP9", encoderImplementation: "libvpx", powerEfficientEncoder: false, framesEncoded: 900, bytesSent: 1_500_000 }));
+    rt.local!.source = { ...rt.local!.source, kind: "window" };
+    const restore = await capture(1219, 800);
+    try {
+        v.fail();
+        await seconds(rig, 2);
+        assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
+        assert.equal(rt.lastError, `barra saiu da live: a janela está em 1219x800, ${ONLY_EVEN}, e o WebRTC passou o envio para VP9, pelo processador. `
+            + "Para ele assistir pelo processador, escolha VP9 em \"Formato de vídeo\".");
+        assert.ok(!suspect());
+    } finally {
+        rt.local!.source = { ...rt.local!.source, kind: "screen" };
+        await restore();
+    }
+});
+
+test("H.265 fora da placa (powerEfficientEncoder false) com a captura impar: vai para a reserva sem culpa (o par e o teste acima)", async () => {
+    const v = await watcher("foraimpar", BOTH);
+    const restore = await capture(1219, 800);
+    try {
+        v.sender.stats = h265Stats({ powerEfficientEncoder: false, encoderImplementation: "?" });
+        const since = logMark();
+        await seconds(rig, 2);
+        const lines = since();
+        assert.ok(lines.some(l => l.startsWith(`O H.265 para ${v.label} não está sendo codificado pela placa de vídeo (?) — no momento: `)
+            && l.endsWith(`: a tela está em 1219x800, ${ONLY_EVEN}; não é defeito da placa de vídeo, o H.265 continua ligado; trocando para H264 só para ${v.label}.`)), lines.join("\n"));
+        assert.equal(plan(v.peerId).codec, "h264");
+        assert.ok(!suspect());
+        assert.equal(getLocalCaps().h265ProbeOk, true);
+    } finally {
+        await restore();
     }
 });
 
@@ -293,7 +445,7 @@ test("o encoder H.265 morreu antes do 1o quadro: o WebRTC ja estava no H.264 (o 
     const since = logMark();
     await seconds(rig, 2);
     const lines = since();
-    assert.ok(lines.includes(`${switchedAlone(v.label)}${capitalize(FIRST)}.`), lines.join("\n"));
+    assert.ok(fell(lines, `${switchedAlone(v.label)}${capitalize(FIRST)}.`), lines.join("\n"));
     await turns();
     assert.equal(h265ProbeRecord()?.verdict, "ok", "uma falha so: nada salvo");
     assert.equal(stuckRecord(), null);
@@ -308,7 +460,8 @@ test("H.265 fora da placa (powerEfficientEncoder false): so ele vai para a reser
     const since = logMark();
     await seconds(rig, 2);
     const lines = since();
-    assert.ok(lines.includes(`O H.265 para ${v.label} não está sendo codificado pela placa de vídeo (?): ${FIRST}; trocando para H264 só para ${v.label}.`), lines.join("\n"));
+    assert.ok(lines.some(l => l.startsWith(`O H.265 para ${v.label} não está sendo codificado pela placa de vídeo (?) — no momento: 1920x1080, `)
+        && l.endsWith(`: ${FIRST}; trocando para H264 só para ${v.label}.`)), lines.join("\n"));
     await turns();
     assert.equal(plan(v.peerId).codec, "h264");
     assert.equal(v.sender.encoding.codec?.mimeType, "video/H264", "trocado com setParameters");
@@ -323,7 +476,7 @@ test("H.265 fora da placa com o H.264 da placa travado nesta sessao: a reserva H
     const since = logMark();
     await seconds(rig, 2);
     const lines = since();
-    assert.ok(lines.includes(`O H.265 para ${v.label} não está sendo codificado pela placa de vídeo (?): ${FIRST}.`), lines.join("\n"));
+    assert.ok(lines.some(l => l.startsWith(`O H.265 para ${v.label} não está sendo codificado pela placa de vídeo (?) — no momento: `) && l.endsWith(`: ${FIRST}.`)), lines.join("\n"));
     assert.ok(lines.some(l => l.startsWith(`${v.label} saiu da live: o H.265 para ele saiu da placa de vídeo. `)), lines.join("\n"));
     assert.ok(!lines.some(l => l.includes("trocando para H264")), lines.join("\n"));
     await turns();

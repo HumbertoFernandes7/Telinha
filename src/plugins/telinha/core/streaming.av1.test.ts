@@ -20,7 +20,7 @@ import { after, before, beforeEach, test } from "node:test";
 
 import { changeStreamQuality } from "@plugins/telinha/actions";
 import { pluginSettings } from "@test/fakes/vencord";
-import { DEFAULT_VIDEO_CODECS, negotiatedCodecs, rtpCapabilities, videoSenderStats } from "@test/fakes/webrtc";
+import { DEFAULT_VIDEO_CODECS, type FakeMediaStreamTrack, negotiatedCodecs, rtpCapabilities, videoSenderStats } from "@test/fakes/webrtc";
 import { connectViewer, createRig, destroyRig, enterCall, logMark, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
 
 import { getLocalCaps, setAv1HwFeature, setAv1ProbeOk, setH264HighProbeOk, setH264HwStuck } from "./codec";
@@ -182,19 +182,41 @@ test("o libaom de novo na mesma sessao (2a falha): offHw salvo com o contexto da
     assert.equal(plan(next.peerId).codec, "h264", "o AV1 desligado: os proximos vao no High");
 });
 
-test("o libaom com tamanho impar (2a falha da sessao): o aviso e o detalhe salvo trazem o tamanho (ímpar), o nivel e o tempo no ar, e o detalhe sobrevive a releitura", async () => {
+test("o libaom (2a falha da sessao): o aviso e o detalhe salvo trazem o tamanho, o nivel e o tempo no ar, e o detalhe sobrevive a releitura", async () => {
     // a 1a falha do AV1 nesta sessao ja aconteceu: esta confirma e salva
     assert.equal(noteHwOnlySendFailure("av1", "o AV1 para outro saiu da placa (libaom)", "offHw"), "first");
     await seconds(rig, 16);
-    const v = await watcher("impar", BOTH);
-    v.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom", frameWidth: 1917, frameHeight: 1079, framesEncoded: 7800 });
+    const v = await watcher("par", BOTH);
+    v.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom", framesEncoded: 7800 });
     const since = logMark();
     await seconds(rig, 2);
     const warn = since().find(l => l.includes("— no momento:")) ?? "";
-    assert.match(warn, /— no momento: 1917x1079 \(ímpar\), .*nível 1080p60, \d+ s no ar, 7800 quadros: é a 2ª falha do AV1 nesta sessão: o AV1 fica desligado/, warn);
+    assert.match(warn, /— no momento: 1920x1080, .*nível 1080p60, \d+ s no ar, 7800 quadros: é a 2ª falha do AV1 nesta sessão: o AV1 fica desligado/, warn);
     const saved = av1ProbeRecord()?.detail ?? "";
-    assert.ok(saved.includes("1917x1079 (ímpar)") && saved.includes("7800 quadros") && saved.length <= 300, saved);
+    assert.ok(saved.includes("1920x1080") && !saved.includes("(ímpar)") && saved.includes("7800 quadros") && saved.length <= 300, saved);
     assert.equal(av1ProbeRecord()?.verdict, "offHw");
+});
+
+test("o libaom com a captura impar: vai para a reserva sem culpa do AV1 (nem contado: a falha seguinte no par ainda e a 1a)", async () => {
+    const v = await watcher("impar", BOTH);
+    const track = rt.local!.stream.getVideoTracks()[0] as FakeMediaStreamTrack;
+    try {
+        track.setSettings({ width: 1917, height: 1079 });
+        await seconds(rig, 7);
+        v.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom", frameWidth: 1917, frameHeight: 1079, framesEncoded: 7800 });
+        const since = logMark();
+        await seconds(rig, 2);
+        const warn = since().find(l => l.includes("— no momento:")) ?? "";
+        assert.match(warn, /— no momento: 1917x1079 \(ímpar\), captura tela 1917x1079, .*7800 quadros: a tela está em 1917x1079, e a placa de vídeo só aceita tamanho par; não é defeito/, warn);
+        assert.equal(plan(v.peerId).codec, "h264");
+        assert.equal(av1ProbeRecord()?.verdict, "ok");
+        assert.ok(!(pluginSettings.get("hwAv1Probe") as { suspect?: unknown; }).suspect, "nada salvo");
+        assert.equal(getLocalCaps().av1ProbeOk, true);
+    } finally {
+        track.setSettings({ width: 1920, height: 1080 });
+        await seconds(rig, 6);
+    }
+    assert.equal(noteHwOnlySendFailure("av1", "o AV1 para outro saiu da placa (libaom)", "offHw"), "first");
 });
 
 test("formatOffHardwareContext: impar + troca de nivel recente; par sem troca nao diz ímpar nem trocou há; pecas ausentes somem", () => {
@@ -350,7 +372,7 @@ test("o WebRTC trocou do AV1 para o H.264 (ou o AV1 so presente na lista negocia
     const since = logMark();
     await seconds(rig, 4);
     const lines = since();
-    assert.ok(lines.includes(`O AV1 para ${v.label} saiu do ar: o WebRTC trocou sozinho para H264 (o encoder AV1 da placa de vídeo falhou). ${capitalize(FIRST)}.`), lines.join("\n"));
+    assert.ok(lines.some(l => l.startsWith(`O AV1 para ${v.label} saiu do ar: o WebRTC trocou sozinho para H264 (o encoder AV1 da placa de vídeo falhou). ${capitalize(FIRST)}. No momento: `)), lines.join("\n"));
     await turns();
     assert.equal(av1ProbeRecord()?.verdict, "ok", "uma falha so: nada salvo");
     assert.equal(stuckRecord(), null);
