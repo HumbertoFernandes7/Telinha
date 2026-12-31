@@ -52,9 +52,27 @@ describe("tamanho dos quadros: ligar", () => {
         assert.ok(transfer[0] === fake.processors[0].readable && transfer[1] === fake.generators[0].writable);
         const [holder] = fake.holders;
         assert.ok(holder.tracks.length === 1 && holder.tracks[0] === source && !holder.closed);
-        assert.deepEqual(since(), ["info: Captura pela placa: acerto do tamanho dos quadros ligado (completa com preto até múltiplo de 4)"]);
+        assert.deepEqual(since(), ["info: Captura pela placa: acerto do tamanho dos quadros ligado (completa com preto até múltiplo de 12)"]);
         even.stop();
     });
+
+    // o que cada multiplo garante: quality/quality.test.ts → familia de escalas
+    for (const [height, multiple] of [[800, 12], [1080, 12], [1200, 12], [1201, 8], [1440, 8], [2160, 12], [undefined, 12]]) {
+        test(`captura com ${height ?? "altura desconhecida"} ao ligar: múltiplo de ${multiple}, no Worker, no log e para quem usa; não muda com a janela`, async () => {
+            const fake = fakeCopyEnv();
+            const source = videoTrack({ width: 1920, height });
+            const since = logMark();
+            const even = (await start(fake.env, source))!;
+            assert.equal(even.multiple, multiple);
+            assert.equal(fake.worker.posted[0].multiple, multiple);
+            assert.match(since()[0], new RegExp(`até múltiplo de ${multiple}\\)$`));
+            source.setSettings({ width: 2560, height: height === 1440 ? 700 : 1440 });
+            fake.worker.emit({ type: "size", source: { width: 2560, height: 1440 }, out: { width: 2568, height: 1440 } });
+            assert.equal(even.multiple, multiple);
+            assert.deepEqual(fake.worker.ops(), ["run"]);
+            even.stop();
+        });
+    }
 
     test("blob: recusado: tenta data:, com o código deste Worker", async () => {
         const fake = fakeCopyEnv();

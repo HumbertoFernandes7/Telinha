@@ -8,24 +8,27 @@
 // data:, se o CSP recusar), sem import. JavaScript puro de proposito (o esbuild do Vencord nao passa por aqui).
 //
 // Protocolo (main → worker):
-//   { op: "run", readable, writable }  → transfere o readable do MediaStreamTrackProcessor (a captura) e o writable do
-//                                        MediaStreamTrackGenerator (o que vai para os envios)
-//   { op: "stats" }                    → { type: "stats", ... } (contadores acumulados e o tamanho atual)
-//   { op: "stop" }                     → solta tudo e fecha o writable
+//   { op: "run", readable, writable, multiple }  → transfere o readable do MediaStreamTrackProcessor (a captura) e o
+//                                                  writable do MediaStreamTrackGenerator (o que vai para os envios);
+//                                                  multiple = N, de que os lados que saem sao multiplos (evenTrack.ts)
+//   { op: "stats" }                              → { type: "stats", ... } (contadores acumulados e o tamanho atual)
+//   { op: "stop" }                               → solta tudo e fecha o writable
 // Worker → main, alem das respostas: { type: "hello" } ou { type: "failed", error } ao carregar (tem ou nao canvas 2D),
 // { type: "size", source, out } quando o tamanho de saida muda (antes de o quadro sair), { type: "ended", error? } se a
 // leitura acabou sem o main pedir e { type: "failed", error } depois de FAIL_LIMIT falhas seguidas.
 //
-// Por quadro: largura e altura ja multiplas de 4 → o MESMO quadro segue, sem copia. Senao, canvas 2D opaco no proximo
-// multiplo de 4, a imagem 1:1 no canto de cima e a sobra (1 a 3 px a direita e embaixo) preta, com o mesmo timestamp.
+// Por quadro: largura e altura ja multiplas de N → o MESMO quadro segue, sem copia. Senao, canvas 2D opaco no proximo
+// multiplo de N, a imagem 1:1 no canto de cima e a sobra (1 a N-1 px a direita e embaixo) preta, com o mesmo timestamp.
 // Nenhum quadro fica guardado para reenviar: o clone de um intacto prenderia uma textura do pool da captura (sao poucas, e o
 // Windows reescreve nelas). A imagem de quem entra com a tela parada vem do refreshHolder (evenTrack.ts).
 //
-// SEGURANCA: um quadro fora do multiplo de 4 no encoder H.265 da placa derruba o Discord de quem transmite. Por isso tudo
-// sai por emit(), que confere o tamanho, e um quadro que nao deu para completar e DESCARTADO e contado, nunca vai o
-// original (o contrario do captureCopyWorker.ts, que deixa o original passar). Falhando sempre, para de emitir e avisa.
+// SEGURANCA: um quadro fora do multiplo de N pode chegar impar ao encoder H.265 da placa (com ou sem a reducao de
+// resolucao, levels.scaleFamily), o que derruba o Discord de quem transmite. Por isso tudo sai por emit(), que confere o
+// tamanho, e um quadro que nao deu para completar e DESCARTADO e contado, nunca vai o original (o contrario do
+// captureCopyWorker.ts, que deixa o original passar). Falhando sempre, para de emitir e avisa.
 export const EVEN_WORKER_SOURCE = String.raw`"use strict";
 var FAIL_LIMIT = 30;
+var N = 0; // o multiplo, do "run"; com 0 nenhum quadro passa
 var canvas = null, ctx = null, barsFor = "";
 var reader = null, writer = null, stopped = false, fails = 0;
 var writing = false, waiting = null;
@@ -42,21 +45,21 @@ function open() {
 }
 
 // a medida e o displayWidth/displayHeight, a do laboratorio (nos 6429 tamanhos vistos, igual ao codedWidth e ao
-// visibleRect). Para seguir intacto ou sair, os tres tem que ser multiplos de 4: o encoder da placa le a textura inteira
-// (codedWidth), nao so a parte visivel
+// visibleRect). Para seguir intacto ou sair, os tres tem que ser multiplos de N: o encoder da placa le a textura inteira
+// (codedWidth), nao so a parte visivel. A soma dos restos so da 0 com todos em 0 (e x % 0 e NaN: recusado)
 function fits(f) {
   var v = f.visibleRect;
-  return !!v && ((f.displayWidth | f.displayHeight | f.codedWidth | f.codedHeight | v.width | v.height) & 3) === 0;
+  return !!v && f.displayWidth % N + f.displayHeight % N + f.codedWidth % N + f.codedHeight % N + v.width % N + v.height % N === 0;
 }
 
 function paint(f) {
   // janela maior que o maximo pedido: a textura (visibleRect) vem inteira e so o displayWidth/Height diminui. Ai o drawImage
   // reduz, e sem suavizacao a imagem sai serrilhada; em 1:1 ela fica desligada (so borraria)
-  var w = f.displayWidth, h = f.displayHeight, W = (w + 3) & ~3, H = (h + 3) & ~3, key = w + "x" + h;
+  var w = f.displayWidth, h = f.displayHeight, W = Math.ceil(w / N) * N, H = Math.ceil(h / N) * N, key = w + "x" + h;
   var v = f.visibleRect, smooth = v.width !== w || v.height !== h;
   if (!canvas) open();
   if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; barsFor = ""; }
-  // dois tamanhos podem dar o mesmo canvas (1219 e 1217 → 1220), que nao se limpa sozinho: a borda e pintada a cada mudanca
+  // dois tamanhos podem dar o mesmo canvas (1219 e 1217 → 1224), que nao se limpa sozinho: a borda e pintada a cada mudanca
   if (barsFor !== key) { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H); barsFor = key; }
   ctx.imageSmoothingEnabled = smooth;
   ctx.drawImage(f, 0, 0, w, h);
@@ -67,7 +70,7 @@ function paint(f) {
   return new VideoFrame(canvas, opts);
 }
 
-// a UNICA saida do Worker (quadro intacto ou pintado): fora do multiplo de 4 nao passa. false = recusado (fechado).
+// a UNICA saida do Worker (quadro intacto ou pintado): fora do multiplo de N nao passa. false = recusado (fechado).
 // No maximo uma escrita em andamento no gerador e um quadro esperando: o mais novo toma o lugar dele
 function emit(f, from) {
   if (stopped || !fits(f)) { f.close(); return false; }
@@ -130,6 +133,7 @@ function finish() {
 self.onmessage = function (e) {
   var d = e.data || {};
   if (d.op === "run") {
+    N = d.multiple;
     reader = d.readable.getReader();
     writer = d.writable.getWriter();
     loop();

@@ -7,7 +7,8 @@
 // Testes do acerto do tamanho dos quadros dentro da transmissao (core/streaming.ts + core/evenTrack.ts), com o navegador
 // falso (test/fakes/captureCopy.ts): quando liga (textura + janela, ou tela impar), quem usa a faixa corrigida (envios e
 // previa) e quem continua na original, a falha (a transmissao para; a original nunca vai para um envio), entrar, sair e
-// trocar de fonte, a escala reaplicada na hora em que o tamanho muda, a culpa do H.265 e a peca parada no checkStall.
+// trocar de fonte, o multiplo e a escala da familia dele (a antiga num tamanho novo nunca da impar), a preferencia que impede o
+// WebRTC de reduzir sozinho no H.265/AV1, a culpa do H.265 e a peca parada no checkStall.
 // Este PC codifica H.264 e H.265 na placa (sondas salvas).
 // Rodar:  pnpm test:file src/plugins/telinha/core/streaming.even.test.ts
 
@@ -72,7 +73,9 @@ const videoOf = (s: unknown) => (s as FakeMediaStream).getVideoTracks();
 /** A captura muda de tamanho e o primeiro quadro no tamanho novo sai do Worker (sem esperar o tick). */
 function resize(width: number, height: number, worker: FakeCopyWorker = fake.worker) {
     latest().track.setSettings({ width, height });
-    worker.emit({ type: "size", source: { width, height }, out: { width: Math.ceil(width / 4) * 4, height: Math.ceil(height / 4) * 4 } });
+    const { multiple } = worker.posted[0];
+    const full = (side: number) => Math.ceil(side / multiple) * multiple;
+    worker.emit({ type: "size", source: { width, height }, out: { width: full(width), height: full(height) } });
 }
 
 /** Comeca com uma captura `width`x`height` (sem nenhum quadro ainda). */
@@ -185,7 +188,7 @@ afterEach(async () => {
 });
 
 describe("acerto do tamanho: quando liga", () => {
-    for (const [what, width, height] of [["ímpar", 1219, 800], ["par que não é múltiplo de 4", 1218, 802], ["múltiplo de 4", 1280, 720]] as const) {
+    for (const [what, width, height] of [["ímpar", 1219, 800], ["par que não é múltiplo de 12", 1280, 720], ["múltiplo de 12", 1920, 1080]] as const) {
         test(`janela em tamanho ${what} (${width}x${height}): os envios e a prévia usam a faixa corrigida; o resto fica na original`, async () => {
             const since = logMark();
             await start(width, height, windowOptions({ withAudio: true }));
@@ -429,25 +432,81 @@ describe("acerto do tamanho: escala da qualidade", () => {
     test("antes do 1º quadro a escala conta com o tamanho completado; quando o tamanho muda, ela é reaplicada na hora", async () => {
         await start(1797, 1079, windowOptions({ quality: "720p60" }));
         const v = await watcher("escala");
-        // 1797x1079 → 1800x1080: a escala simples ja da par
+        // 1797x1079 → 1800x1080
         assert.equal(scaleOf(v), 1.5);
         resize(1797, 1079);
         await turns();
         assert.equal(v.sender.setCalls.length, 1, "o 1º quadro confirma o tamanho: nada a reaplicar");
 
-        // sai 1904x1044: a escala de antes daria 1269x696
-        resize(1901, 1041);
+        // sai 1212x912: ÷1,5 continuaria par (808x608), mas o 720p pede ÷1,2
+        resize(1201, 901);
         await turns();
         assert.equal(v.sender.setCalls.length, 2, "sem esperar o tick de 1 s");
-        const sent = scaledSize(1904, 1044, scaleOf(v));
-        assert.deepEqual([sent.height, sent.width % 2], [720, 0], `1904x1044 ÷${scaleOf(v)} = ${sent.width}x${sent.height}`);
+        assert.equal(scaleOf(v), 1.2);
+        assert.deepEqual(scaledSize(1212, 912, 1.2), { width: 1010, height: 760 });
         await seconds(rig, 2);
         assert.equal(v.sender.setCalls.length, 2, "o tick não repete");
 
-        // a borda anda 1 px e sai o mesmo tamanho: nada muda para o encoder
-        resize(1903, 1043);
+        // outro tamanho com a mesma escala: nada muda para o encoder
+        resize(1215, 915);
         await seconds(rig, 1);
         assert.equal(v.sender.setCalls.length, 2);
+    });
+
+    test("janela que começa acima de 1200 de altura: múltiplo de 8, e 1440p → 1080p exato", async () => {
+        await start(2560, 1440, windowOptions({ quality: "1080p60" }));
+        const since = logMark();
+        const v = await watcher("alta");
+        assert.equal(fake.worker.posted[0].multiple, 8);
+        assert.equal(scaleOf(v), 4 / 3, "sem arredondar");
+        assert.ok(since().some(l => l.includes("(captura 2560x1440 ÷1.333333 = 1920x1080)")), since().join("\n"));
+        // encolheu: continua na familia 8
+        resize(1301, 901);
+        await turns();
+        assert.equal(scaleOf(v), 1);
+        assert.deepEqual(fake.worker.ops().filter(op => op === "run"), ["run"]);
+    });
+
+    test("janela que começa pequena e cresce para 1440: continua no múltiplo de 12 (1440 → 1200 no 1080p); transmitir de novo escolhe outra vez", async () => {
+        await start(1280, 720, windowOptions({ quality: "1080p60" }));
+        const v = await watcher("cresce");
+        assert.equal(fake.worker.posted[0].multiple, 12);
+        assert.equal(scaleOf(v), 1);
+        resize(2560, 1440);
+        await turns();
+        assert.equal(scaleOf(v), 1.2);
+        assert.deepEqual(scaledSize(2568, 1440, scaleOf(v)), { width: 2140, height: 1200 });
+        stopStreaming();
+        await start(2560, 1440, windowOptions({ quality: "1080p60" }));
+        assert.equal(fake.worker.posted[0].multiple, 8);
+    });
+
+    // o que derrubava: a escala antiga no tamanho novo enquanto o setParameters nao termina (ou falha)
+    test("arraste com o setParameters preso ou falhando: em todo tamanho, a escala que está valendo dá par", async () => {
+        for (const [width, height, quality] of [[1797, 1079, "720p60"], [2557, 1439, "1080p60"]] as const) {
+            await start(width, height, windowOptions({ quality }));
+            const v = await watcher(`arraste${height}`, { v: 1, h264High: true, h265: true });
+            const { even } = rt.local!;
+            let release: (() => void) | null = null;
+            let calls = 0;
+            v.sender.setParametersImpl = () => {
+                if (++calls % 2) throw new DOMException("ocupado", "InvalidStateError");
+                return new Promise<void>(ok => { release = ok; });
+            };
+            let reduced = 0;
+            for (let i = 0; i < 60; i++) {
+                resize(width - 37 * (i * 11 % 29), height - 23 * (i * 13 % 31));
+                const out = even!.outputSize()!;
+                const { width: w, height: h } = scaledSize(out.width, out.height, scaleOf(v));
+                if (w % 2 || h % 2) assert.fail(`${out.width}x${out.height} ÷${scaleOf(v)} = ${w}x${h}`);
+                if (scaleOf(v) > 1) reduced++;
+                if (i % 3 === 2) (release as (() => void) | null)?.();
+                await turns(1);
+            }
+            assert.ok(calls > 5 && reduced > 10, `${calls} setParameters, ${reduced} tamanhos reduzidos`);
+            (release as (() => void) | null)?.();
+            stopStreaming();
+        }
     });
 
     test("o aviso de tamanho na barra é o da captura, também quando o que sai não muda", async () => {
@@ -461,11 +520,89 @@ describe("acerto do tamanho: escala da qualidade", () => {
     });
 });
 
+describe("H.265: o WebRTC não pode reduzir a resolução sozinho (degradationPreference)", () => {
+    const BOTH = { v: 1, h264High: true, h265: true };
+    const KEEP = "maintain-framerate-and-resolution";
+    const preferenceOf = (p: object) => (p as { degradationPreference?: string; }).degradationPreference;
+
+    /** Um espectador em H.265 cujos setParameters passam por `impl` desde o primeiro. */
+    async function held(name: string, impl: (preference: string | undefined, call: number) => void) {
+        rig.room.addStreamMode = "manual";
+        try {
+            const v = await watcher(name, BOTH);
+            const tried: (string | undefined)[] = [];
+            v.sender.setParametersImpl = params => {
+                tried.push(preferenceOf(params));
+                impl(tried.at(-1), tried.length);
+            };
+            const since = logMark();
+            rig.room.settleStreams(true);
+            await turns();
+            return { v, tried, lines: () => since().filter(l => l.includes("setParameters") || l.includes("degradationPreference") || l.startsWith(`Envio para ${v.label}: `)) };
+        } finally {
+            rig.room.addStreamMode = "resolve";
+        }
+    }
+
+    for (const error of ["InvalidStateError", "InvalidModificationError", "OperationError"]) {
+        test(`${error} no 1º setParameters: a mesma preferência de novo na avaliação seguinte, sem ficar com a pior`, async () => {
+            await start(1219, 800);
+            const { v, tried, lines } = await held(`passa${error}`, (_, call) => {
+                if (call === 1) throw new DOMException("ocupado", error);
+            });
+            assert.deepEqual(tried, [KEEP], "não tenta a seguinte");
+            assert.equal(v.sender.setCalls.length, 0);
+            await seconds(rig, 2);
+            assert.deepEqual(tried, [KEEP, KEEP]);
+            assert.equal(preferenceOf(v.sender.params), KEEP);
+            assert.deepEqual(lines(), [
+                `setParameters falhou para ${v.label}: ${error}: ocupado`,
+                `Envio para ${v.label}: 1080p 60 fps, até 20000 kbps, mantém resolução e fps (num soluço só a imagem perde nitidez)`
+            ]);
+        });
+    }
+
+    test("recusada de verdade (TypeError do valor): usa a seguinte, não volta a tentar, e o log avisa do risco", async () => {
+        await start(1219, 800, windowOptions({ quality: "720p60" }));
+        const { v, tried, lines } = await held("recusada", p => {
+            if (p === KEEP) throw new TypeError("valor desconhecido");
+        });
+        assert.deepEqual(tried, [KEEP, "maintain-framerate"]);
+        assert.deepEqual(lines(), [
+            `Envio para ${v.label}: degradationPreference recusado (TypeError: valor desconhecido); 720p 60 fps, até 12000 kbps aplicado, com "maintain-framerate": `
+            + "prioriza fps (o WebRTC pode reduzir a resolução sozinho). Em H.265, uma redução feita pelo WebRTC pode dar tamanho ímpar, que a placa de vídeo não aceita"
+        ]);
+        resize(1501, 1001);
+        await turns();
+        assert.deepEqual(tried, [KEEP, "maintain-framerate", "maintain-framerate"]);
+    });
+
+    test("recusada de verdade e, na seguinte, um erro passageiro: começa de novo pela primeira", async () => {
+        await start(1219, 800);
+        const { tried } = await held("mistura", (p, call) => {
+            if (p === KEEP) throw new TypeError("valor desconhecido");
+            if (call === 2) throw new DOMException("ocupado", "InvalidStateError");
+        });
+        assert.deepEqual(tried, [KEEP, "maintain-framerate"], "nem tenta sem nenhuma");
+        await seconds(rig, 2);
+        assert.deepEqual(tried, [KEEP, "maintain-framerate", KEEP, "maintain-framerate"]);
+    });
+
+    test("sem o acerto do tamanho (tela par): a mesma regra, sem o aviso do tamanho ímpar", async () => {
+        await start(1920, 1080, screenOptions());
+        const { lines } = await held("direta", p => {
+            if (p === KEEP) throw new TypeError("valor desconhecido");
+        });
+        assert.equal(lines().length, 1);
+        assert.match(lines()[0], /prioriza fps \(o WebRTC pode reduzir a resolução sozinho\)$/);
+    });
+});
+
 describe("acerto do tamanho: culpa do H.265", () => {
     const BOTH = { v: 1, h264High: true, h265: true };
     const suspect = () => (pluginSettings.get("hwH265Probe") as { suspect?: unknown; }).suspect;
-    const h265 = videoSenderStats({ mimeType: "video/H265", encoderImplementation: NVENC_HEVC, powerEfficientEncoder: true, framesEncoded: 600, bytesSent: 900_000, frameWidth: 1220, frameHeight: 800 });
-    const h264 = videoSenderStats({ mimeType: "video/H264", codecFmtp: fmtp("640032"), encoderImplementation: NVENC, powerEfficientEncoder: true, framesEncoded: 900, bytesSent: 1_500_000, frameWidth: 1220, frameHeight: 800 });
+    const h265 = videoSenderStats({ mimeType: "video/H265", encoderImplementation: NVENC_HEVC, powerEfficientEncoder: true, framesEncoded: 600, bytesSent: 900_000, frameWidth: 1224, frameHeight: 804 });
+    const h264 = videoSenderStats({ mimeType: "video/H264", codecFmtp: fmtp("640032"), encoderImplementation: NVENC, powerEfficientEncoder: true, framesEncoded: 900, bytesSent: 1_500_000, frameWidth: 1224, frameHeight: 804 });
 
     /** Um espectador em H.265 numa janela 1219x800 que ha `secs` segundos mudou de tamanho e cai para o H.264 (o WebRTC trocou). */
     async function drop(name: string, secs: number) {
@@ -488,7 +625,7 @@ describe("acerto do tamanho: culpa do H.265", () => {
         const lines = await drop("culpa", 7);
         assert.equal(lines.length, 1);
         assert.match(lines[0], /\(o encoder H\.265 da placa de vídeo falhou\)/);
-        assert.match(lines[0], /, captura janela 1219x800 \(sai 1220x800\), /);
+        assert.match(lines[0], /, captura janela 1219x800 \(sai 1224x804\), /);
         assert.ok(suspect(), "a 1ª falha fica salva como suspeita");
     });
 
@@ -499,17 +636,17 @@ describe("acerto do tamanho: culpa do H.265", () => {
         assert.ok(!suspect());
     });
 
-    test("com o tamanho já em múltiplo de 4, o log só diz o da captura", async () => {
-        await start(1280, 720);
+    test("com o tamanho já no múltiplo, o log só diz o da captura", async () => {
+        await start(1920, 1080);
         const v = await watcher("iguais", BOTH);
         let stats = h265;
         v.sender.stats = () => stats;
-        resize(1280, 720);
+        resize(1920, 1080);
         await seconds(rig, 7);
         const since = logMark();
         stats = h264;
         await seconds(rig, 1);
-        assert.ok(since().some(l => l.includes(", captura janela 1280x720, ")));
+        assert.ok(since().some(l => l.includes(", captura janela 1920x1080, ")));
     });
 });
 

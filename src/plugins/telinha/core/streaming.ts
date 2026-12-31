@@ -50,7 +50,7 @@ import { me, sendPresence } from "./presence";
 import { CaptureMonitor } from "./quality/captureMonitor";
 import { isQuality, QUALITIES, RESOLUTION_WIDTH, sourceSizeNote } from "./quality/choice";
 import { QualityController } from "./quality/controller";
-import { encodingFor, LEVELS, levelText, scaledSize } from "./quality/levels";
+import { type CaptureSize, encodingFor, LEVELS, levelText, scaledSize } from "./quality/levels";
 import { isHardwareEncoder } from "./quality/stats";
 import { onScreenAudioHelperProblem } from "./screenAudioChromium";
 import { h264ProfileLevelId, type HwOnlyCodec, isH264High, isHwOnlyCodec, sameH264Profile, type VideoCodecName } from "./sdp";
@@ -220,7 +220,7 @@ interface CaptureExtras {
     quality: QualityController;
     monitor: CaptureMonitor | null;
     /** o que vai para os encoders (captureSizeOf) e a captura (sourceSizeOf), vistos na ultima checkCaptureSize */
-    size: { width: number; height: number; };
+    size: CaptureSize;
     source: { width: number; height: number; };
     /** performance.now() da ultima mudanca de tamanho vista (checkCaptureSize) */
     resizedAt: number;
@@ -272,14 +272,19 @@ const oddSize = (width = 0, height = 0) => width % 2 !== 0 || height % 2 !== 0;
 
 /**
  * O que vai para os encoders antes da nossa reducao: com o acerto do tamanho (local.even), o tamanho que sai dele (antes do
- * 1o quadro, o da captura completado ate o multiplo de 4); sem ele, o da captura. Esse pode ser impar: com a captura por
- * textura a janela chega no tamanho que tem (lives: 1219x800, 1274x819).
+ * 1o quadro, o da captura completado) e o multiplo dele, que decide as escalas; sem ele, o da captura. Esse pode ser impar:
+ * com a captura por textura a janela chega no tamanho que tem (lives: 1219x800, 1274x819).
  */
-function captureSizeOf(local: LocalCapture): { width: number; height: number; } {
+function captureSizeOf(local: LocalCapture): CaptureSize {
     const size = sourceSizeOf(local);
     if (!local.even) return size;
-    return local.even.outputSize() ?? { width: Math.ceil(size.width / 4) * 4, height: Math.ceil(size.height / 4) * 4 };
+    const { multiple } = local.even;
+    const full = (side: number) => Math.ceil(side / multiple) * multiple;
+    return { ...local.even.outputSize() ?? { width: full(size.width), height: full(size.height) }, multiple };
 }
+
+/** A reducao de resolucao (levels.encodingFor) e o resto do encoding no degrau, para uma captura deste tamanho. */
+const encodingOf = (level: QualityLevel, { width, height, multiple }: CaptureSize) => encodingFor(level, width, height, multiple);
 
 /**
  * Plano de envio consultado pela RTCPeerConnection na negociacao (peerConnection.ts), para QUALQUER peer: a banda
@@ -570,7 +575,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         }
         warnPinnedAv1();
         startExtras(local, video);
-        // antes do tick: a escala antiga no tamanho novo pode dar impar
+        // sem esperar o tick: a escala certa para o tamanho novo (a antiga so erra a qualidade, levels.scaleFamily)
         even?.onSize(() => {
             if (extras?.local === local) checkCaptureSize(extras);
         });
@@ -703,7 +708,8 @@ function sizeCause(local: LocalCapture, enc: EncoderReport): string | null {
  * A captura mudou de tamanho (janela redimensionada no meio): a reducao de resolucao de cada espectador e relativa ao
  * tamanho (levels.encodingFor) e a antiga pode dar tamanho impar no novo (medido: 1904x1040 com a escala de 1798x1080
  * = 1268x693, OpenH264). Se a escala de algum espectador muda, a qualidade automatica reaplica o degrau de todos. A cada
- * segundo (tick) e, com o acerto do tamanho (local.even), na hora em que o tamanho que sai muda.
+ * segundo (tick) e, com o acerto do tamanho (local.even), na hora em que o tamanho que sai muda; ali a antiga continua par
+ * (levels.scaleFamily), e so o tamanho do degrau que estaria errado.
  */
 function checkCaptureSize(ex: CaptureExtras) {
     const { local, quality } = ex;
@@ -719,7 +725,7 @@ function checkCaptureSize(ex: CaptureExtras) {
     ex.resizedAt = performance.now();
     const changed = [...local.viewers].some(peerId => {
         const level = quality.levelFor(peerId);
-        return encodingFor(level, before.width, before.height).scaleResolutionDownBy !== encodingFor(level, now.width, now.height).scaleResolutionDownBy;
+        return encodingOf(level, before).scaleResolutionDownBy !== encodingOf(level, now).scaleResolutionDownBy;
     });
     if (!changed) return;
     logThrottled("capture-resized", "info", `A captura mudou de ${before.width}x${before.height} para ${now.width}x${now.height}: recalculando a redução de resolução `
@@ -1581,6 +1587,11 @@ function expectedKindFor(decision: CodecDecision | undefined): EncoderKind {
  * a qualidade escolhida): resolucao (scaleResolutionDownBy), fps e bitrate maximos, prioridade alta e a
  * degradationPreference do tipo do encoder (DEGRADATION_FOR: a primeira que o sender aceitar). Sem renegociar.
  * Devolve false se nao aplicou (a qualidade automatica tenta de novo na proxima avaliacao).
+ *
+ * H.265/AV1: so a recusa do VALOR (TypeError) passa para a preferencia seguinte. Um erro passageiro (InvalidState,
+ * InvalidModification, Operation) ficaria com a pior ate o fim do envio, e com ela o WebRTC reduz a resolucao sozinho, para
+ * um tamanho fora da nossa conta, que pode ser impar. Nos outros codecs qualquer erro passa, como sempre: ali um tamanho
+ * impar nao derruba nada, e um Chromium que recuse a preferencia com outro erro nao pode deixar o envio sem parametros.
  */
 async function applySenderParams(peerId: PeerId, local: LocalCapture, level: QualityLevel): Promise<boolean> {
     // envio travado: um setParameters pode reconfigurar o encoder travado (e o getParameters bloqueia se ele ja travou tudo)
@@ -1593,7 +1604,7 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
 
     const send = sends.get(peerId);
     const capture = captureSizeOf(local);
-    const target = encodingFor(level, capture.width, capture.height);
+    const target = encodingOf(level, capture);
     const build = (preference: string | undefined) => {
         const params = sender.getParameters();
         if (!params.encodings?.length) params.encodings = [{}];
@@ -1603,7 +1614,7 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
     };
     const scaled = scaledSize(capture.width, capture.height, target.scaleResolutionDownBy);
     const desc = `${levelText(level)}, até ${Math.round(target.maxBitrate / 1000)} kbps`
-        + (target.scaleResolutionDownBy > 1 ? ` (captura ${capture.width}x${capture.height} ÷${target.scaleResolutionDownBy} = ${scaled.width}x${scaled.height})` : "");
+        + (target.scaleResolutionDownBy > 1 ? ` (captura ${capture.width}x${capture.height} ÷${+target.scaleResolutionDownBy.toFixed(6)} = ${scaled.width}x${scaled.height})` : "");
 
     // a 1a vez (ou com o encoder de outro tipo): da primeira preferencia em diante, e a ultima tentativa vai sem nenhuma;
     // depois, so a que o sender aceitou (uma falha dela e de outra coisa: a proxima avaliacao tenta de novo, sem trocar)
@@ -1612,6 +1623,7 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
     const list = DEGRADATION_FOR[kind];
     const accepted = send?.degradation?.kind === kind ? send.degradation.index : undefined;
     const switched = !!send?.applied && accepted === undefined;
+    const hwOnly = isHwOnlyCodec(send?.decision.codec) ? send!.decision.codec : null;
     let error = "";
     for (let i = accepted ?? 0; i <= (accepted ?? list.length); i++) {
         const preference = list[i];
@@ -1619,6 +1631,7 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
             await sender.setParameters(build(preference));
         } catch (e) {
             error = errorText(e);
+            if (hwOnly && (e as Error)?.name !== "TypeError") break;
             continue;
         }
         if (send) {
@@ -1634,8 +1647,10 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
         if (!send?.applied || switched) {
             // i > 0 so quando a lista foi percorrida agora: as anteriores foram recusadas
             const what = preference ? DEGRADATION_TEXT[preference] : "sem preferência (o WebRTC escolhe)";
-            if (i > 0) log.warn(`Envio para ${label}: degradationPreference recusado (${error}); ${desc} aplicado, ${preference ? `com "${preference}": ${what}` : what}`);
-            else log.info(`Envio para ${label}: ${desc}, ${what}`);
+            if (i > 0) {
+                const odd = hwOnly && local.even ? `. Em ${CODEC_LABEL[hwOnly]}, uma redução feita pelo WebRTC pode dar tamanho ímpar, que a placa de vídeo não aceita` : "";
+                log.warn(`Envio para ${label}: degradationPreference recusado (${error}); ${desc} aplicado, ${preference ? `com "${preference}": ${what}` : what}${odd}`);
+            } else log.info(`Envio para ${label}: ${desc}, ${what}`);
         }
         if (send) send.applied = true;
         return true;

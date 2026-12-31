@@ -181,6 +181,34 @@ describe("CPU: subir de volta", () => {
     });
 });
 
+describe("CPU: com o acerto do tamanho dos quadros (escalas de levels.scaleFamily)", () => {
+    test("o que sai abaixo da altura do degrau por causa da familia (2160 → 540 no 720p) nao e o WebRTC reduzindo; abaixo disso, e", async t => {
+        const clock = useFakeClock(t);
+        const run = async (height: number, multiple?: number) => {
+            const h = qualityHarness(clock, { A: new EncoderSim({ width: Math.round(height * 16 / 9), height, limitation: "cpu" }) },
+                { ceiling: "720p60", captureSize: () => ({ width: 3840, height: 2160, multiple }) });
+            await h.join("A");
+            return qualityLines(await logsDuring(() => h.runUntil(h.elapsed() + 8000)));
+        };
+        assert.deepEqual(await run(540, 8), []);
+        assert.match((await run(450, 8))[0] ?? "", /o WebRTC reduziu A para 450p por CPU \(degrau 540p\)/);
+        assert.match((await run(540))[0] ?? "", /o WebRTC reduziu A para 540p por CPU \(degrau 720p\)/, "sem o acerto, como sempre");
+    });
+
+    test("a previsao usa a escala que vai de fato: uma janela que cresceu para 1440 na familia 12 envia 1200 no 1080p", async t => {
+        const clock = useFakeClock(t);
+        const run = async (multiple?: number) => {
+            const h = qualityHarness(clock, { A: new EncoderSim({ encodeBusy: 3, width: 2140, height: 1200 }), B: new EncoderSim() },
+                { captureSize: () => ({ width: 2568, height: 1440, multiple }) });
+            await h.join("A");
+            await h.runUntil(h.elapsed() + 6000);
+            return qualityLines(await logsDuring(() => h.controller.addViewer("B")))[0] ?? "";
+        };
+        assert.match(await run(12), /previsão de 6\.0 núcleos/);
+        assert.match(await run(), /previsão de 4\.9 núcleos/, "sem o acerto, a conta de sempre (1080p)");
+    });
+});
+
 describe("CPU: antes de um espectador novo (previsao)", () => {
     test("mais um encode nao cabe no orcamento: desce todos antes, um ou dois degraus", async t => {
         const clock = useFakeClock(t);

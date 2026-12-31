@@ -7,7 +7,7 @@
 // Testes do codigo do Worker que completa o tamanho dos quadros (core/evenTrackWorker.ts), rodando o texto de verdade num
 // contexto vm com VideoFrame, OffscreenCanvas e streams falsos. O canvas falso guarda pixel por pixel quem pintou o que
 // (0 = ninguem): da para ver a imagem 1:1 no canto, a sobra preta pintada de fato e nada de imagem velha na borda. Todo
-// quadro criado fica registrado: no fim, nenhum pode ficar aberto, e nenhum fora do multiplo de 4 chega ao gerador.
+// quadro criado fica registrado: no fim, nenhum pode ficar aberto, e nenhum fora do multiplo pedido chega ao gerador.
 // Rodar:  pnpm test:file src/plugins/telinha/core/evenTrackWorker.test.ts
 
 import assert from "node:assert/strict";
@@ -157,8 +157,9 @@ function rig(broken: Break = {}, now: () => number = () => performance.now()) {
         open: () => Frame.all.filter(f => !f.closed).map(f => `${f.displayWidth}x${f.displayHeight} em ${f.timestamp}`),
         /** a porta de saida do Worker, direto (as funcoes dele sao globais do contexto) */
         emit: (f: Frame): boolean => (ctx as any).emit(f, { width: f.displayWidth, height: f.displayHeight }),
-        run() {
-            r.send({ op: "run", readable, writable });
+        /** liga com o multiplo de uma captura acima de 1200 de altura (levels.frameMultiple) */
+        run(multiple = 8) {
+            r.send({ op: "run", readable, writable, multiple });
             return r;
         }
     };
@@ -254,9 +255,9 @@ describe("Worker do tamanho dos quadros: o que sai", () => {
         assert.deepEqual(rig({ canvas: true }).of("failed"), [{ error: "canvas 2D: Error: sem memória" }]);
     });
 
-    for (const [w, h] of [[1280, 720], [1920, 1080], [2560, 1440]]) {
-        test(`${w}x${h} já é múltiplo de 4: o MESMO quadro segue, sem canvas`, async () => {
-            const r = rig().run();
+    for (const [multiple, w, h] of [[12, 1920, 1080], [12, 1920, 1032], [8, 2560, 1440], [8, 3440, 1440], [8, 1920, 1080]]) {
+        test(`${w}x${h} já é múltiplo de ${multiple}: o MESMO quadro segue, sem canvas`, async () => {
+            const r = rig().run(multiple);
             const f = captured(w, h);
             await pushAll(r, f);
             assert.equal(r.written.length, 1);
@@ -267,9 +268,13 @@ describe("Worker do tamanho dos quadros: o que sai", () => {
         });
     }
 
-    for (const [w, h, W, H] of [[1219, 800, 1220, 800], [1274, 819, 1276, 820], [1218, 802, 1220, 804], [1280, 719, 1280, 720], [1, 1, 4, 4]]) {
-        test(`${w}x${h} sai ${W}x${H}: a imagem 1:1 no canto e a sobra preta`, async () => {
-            const r = rig().run();
+    for (const [multiple, w, h, W, H] of [
+        [12, 1219, 800, 1224, 804], [12, 1274, 819, 1284, 828], [12, 1218, 804, 1224, 804], [12, 1280, 720, 1284, 720], [12, 1201, 1069, 1212, 1080], [12, 1, 1, 12, 12],
+        [8, 2561, 1433, 2568, 1440], [8, 1219, 800, 1224, 800], [8, 1280, 719, 1280, 720], [8, 1, 1, 8, 8]
+    ]) {
+        test(`múltiplo de ${multiple}: ${w}x${h} sai ${W}x${H}, a imagem 1:1 no canto e a sobra (até ${multiple - 1} px) preta`, async () => {
+            assert.ok(W - w < multiple && H - h < multiple);
+            const r = rig().run(multiple);
             const f = captured(w, h, 1_234_567);
             await pushAll(r, f);
             assert.equal(r.written.length, 1);
@@ -290,13 +295,13 @@ describe("Worker do tamanho dos quadros: o que sai", () => {
         assert.equal("duration" in r.written[0].init, false);
     });
 
-    test("o tamanho da textura ou da parte visível fora do múltiplo de 4 também é pintado, mesmo com o de exibição certo", async () => {
+    test("o tamanho da textura ou da parte visível fora do múltiplo também é pintado, mesmo com o de exibição certo", async () => {
         const r = rig().run();
         await pushAll(r,
-            captured(1220, 800, 1, { codedWidth: 1221 }),
-            captured(1220, 800, 2, { codedHeight: 801 }),
-            captured(1220, 800, 3, { visibleRect: { x: 0, y: 0, width: 1219, height: 800 } }));
-        assert.deepEqual(r.written.map(o => `${o.w}x${o.h} ${o.coded}`), Array(3).fill("1220x800 1220x800"));
+            captured(1224, 800, 1, { codedWidth: 1225 }),
+            captured(1224, 800, 2, { codedHeight: 801 }),
+            captured(1224, 800, 3, { visibleRect: { x: 0, y: 0, width: 1223, height: 800 } }));
+        assert.deepEqual(r.written.map(o => `${o.w}x${o.h} ${o.coded}`), Array(3).fill("1224x800 1224x800"));
         assert.equal((await r.stats()).painted, 3);
     });
 
@@ -312,9 +317,9 @@ describe("Worker do tamanho dos quadros: o que sai", () => {
         ];
         await pushAll(r, ...frames);
         assert.deepEqual(r.draws.map(d => d.smoothing), [true, false, true, false, true, true, true]);
-        assert.deepEqual(r.written.map(o => `${o.w}x${o.h}`), [...Array(6).fill("1916x1080"), "1920x1080"]);
+        assert.deepEqual(r.written.map(o => `${o.w}x${o.h}`), Array(7).fill("1920x1080"));
         for (const [i, f] of frames.entries()) assertPicture(r.written[i], r.idOf(f)!, f.size.displayWidth, f.size.displayHeight);
-        // reduzida, mas tudo ja multiplo de 4: intacta, quem reduz continua sendo o encoder
+        // reduzida, mas tudo ja no multiplo: intacta, quem reduz continua sendo o encoder
         const same = captured(1920, 1080, 8, big(2560, 1440));
         await pushAll(r, same);
         assert.ok(r.written.at(-1)!.frame === same);
@@ -322,7 +327,7 @@ describe("Worker do tamanho dos quadros: o que sai", () => {
 
     test("encolher depois de crescer: nada da imagem velha na borda, com o canvas do mesmo tamanho ou de outro", async () => {
         const r = rig().run();
-        // 1219, 1217 e 1218 dao o mesmo canvas de 1220x800
+        // 1219, 1217 e 1218 dao o mesmo canvas de 1224x800
         const sizes = [[1217, 797], [1219, 799], [1217, 797], [1218, 800], [1219, 799], [1875, 991], [1217, 797]];
         for (const [i, [w, h]] of sizes.entries()) {
             const f = captured(w, h, i);
@@ -341,8 +346,8 @@ describe("Worker do tamanho dos quadros: o que sai", () => {
         await pushAll(r, ...sizes.map(([w, h], i) => captured(w, h, i)));
         assert.deepEqual(r.of("size"), [
             { source: { width: 1280, height: 720 }, out: { width: 1280, height: 720 } },
-            // 1217x799 e 1220x800 tambem saem em 1220x800: o tamanho de saida nao mudou
-            { source: { width: 1219, height: 800 }, out: { width: 1220, height: 800 } },
+            // 1217x799 e 1220x800 tambem saem em 1224x800: o tamanho de saida nao mudou
+            { source: { width: 1219, height: 800 }, out: { width: 1224, height: 800 } },
             { source: { width: 1280, height: 720 }, out: { width: 1280, height: 720 } }
         ]);
         assert.deepEqual(at, [0, 2, 6]);
@@ -390,11 +395,12 @@ describe("Worker do tamanho dos quadros: nada errado sai", () => {
 
     // a regra mais importante, na porta de saida (emit) e sem depender de quem chama: mesmo que um caminho mande para la o
     // quadro da captura ainda aberto (como faz a copia na hora quando falha), ele nao chega ao gerador
-    test("a saída recusa e fecha todo quadro fora do múltiplo de 4, venha de onde vier: livre ou com escrita em andamento", async () => {
+    test("a saída recusa e fecha todo quadro fora do múltiplo, venha de onde vier: livre ou com escrita em andamento", async () => {
         const bad = () => [
-            captured(1219, 800), captured(1220, 801), captured(1218, 802), captured(1219, 819),
-            captured(1220, 800, 1, { codedWidth: 1219 }), captured(1220, 800, 1, { codedHeight: 801 }),
-            captured(1220, 800, 1, { visibleRect: { x: 0, y: 0, width: 1219, height: 800 } }), captured(1220, 800, 1, { visibleRect: { x: 0, y: 0, width: 1220, height: 799 } })
+            // 1220x800 e 1224x804: pares e multiplos de 4, mas com ÷4/3 dariam 915 e 603
+            captured(1219, 800), captured(1224, 801), captured(1218, 802), captured(1219, 819), captured(1220, 800), captured(1224, 804),
+            captured(1224, 800, 1, { codedWidth: 1223 }), captured(1224, 800, 1, { codedHeight: 801 }),
+            captured(1224, 800, 1, { visibleRect: { x: 0, y: 0, width: 1223, height: 800 } }), captured(1224, 800, 1, { visibleRect: { x: 0, y: 0, width: 1224, height: 799 } })
         ];
         const r = rig();
         r.autoAck = false;
@@ -417,6 +423,17 @@ describe("Worker do tamanho dos quadros: nada errado sai", () => {
         r.send({ op: "stop" });
         assert.deepEqual(r.open(), []);
         assert.equal(r.emit(captured(1280, 720)), false, "parado, nem um quadro bom");
+    });
+
+    test("sem o múltiplo (antes do run, ou um run sem ele) nada passa: nem um quadro que serviria para os dois", async () => {
+        const r = rig();
+        assert.equal(r.emit(captured(1920, 1080)), false);
+        r.send({ op: "run", readable: r.readable, writable: r.writable });
+        await pushAll(r, captured(1920, 1080));
+        assert.equal(r.emit(captured(1920, 1080)), false);
+        assert.equal(r.written.length, 0);
+        assert.equal((await r.stats()).failed, 1);
+        assert.deepEqual(r.open(), []);
     });
 
     test("depois de uma falha, o próximo quadro começa com um canvas novo (e a borda pintada); não conseguir abrir outro também é falha", async () => {
@@ -456,7 +473,7 @@ describe("Worker do tamanho dos quadros: nada errado sai", () => {
         r.ack();
         await flush();
         assert.deepEqual(r.written.map(o => o.timestamp), [1, 4]);
-        assert.deepEqual(r.of("size").map(m => m.out), [{ width: 1220, height: 800 }, { width: 1280, height: 800 }]);
+        assert.deepEqual(r.of("size").map(m => m.out), [{ width: 1224, height: 800 }, { width: 1280, height: 800 }]);
         r.ack();
         await flush();
         const s = await r.stats();
@@ -523,14 +540,15 @@ describe("Worker do tamanho dos quadros: nada errado sai", () => {
         assert.equal(b.writerClosed, 1);
     });
 
-    test("tamanhos, erros, gerador lento e parada misturados: só múltiplo de 4 sai e nenhum quadro fica aberto", async () => {
+    test("tamanhos, erros, gerador lento e parada misturados: só múltiplo de 8 (ou de 12) sai e nenhum quadro fica aberto", async () => {
         // sorteio fixo: a mesma sequencia em toda rodada
         let seed = 7;
         const rnd = (n: number) => (seed = (seed * 48_271) % 2_147_483_647) % n;
         for (let round = 0; round < 25; round++) {
             const r = rig();
+            const multiple = round % 2 ? 12 : 8;
             r.autoAck = false;
-            r.run();
+            r.run(multiple);
             const steps = 40 + rnd(40);
             for (let i = 0; i < steps; i++) {
                 for (const k of ["draw", "lost", "context", "canvas", "frame", "size"] as const) r.broken[k] = rnd(12) === 0;
@@ -544,45 +562,49 @@ describe("Worker do tamanho dos quadros: nada errado sai", () => {
             await flush();
             for (let i = 0; i < 3; i++) { r.ack(); await flush(1); }
             assert.ok(r.written.length > 0);
-            for (const o of r.written) assert.match(`${o.w % 4} ${o.h % 4} ${o.coded.split("x").map(v => +v % 4).join(" ")}`, /^0 0 0 0$/, `${o.w}x${o.h} (textura ${o.coded})`);
+            for (const o of r.written) assert.match(`${o.w % multiple} ${o.h % multiple} ${o.coded.split("x").map(v => +v % multiple).join(" ")}`, /^0 0 0 0$/, `${o.w}x${o.h} (textura ${o.coded})`);
             assert.deepEqual(r.open(), [], `rodada ${round}: quadro aberto`);
         }
     });
 });
 
 describe("main e Worker de verdade juntos", () => {
-    test("as mensagens dos dois lados combinam: liga, tamanho, contadores, falha e parada", async t => {
-        t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-        const fake = fakeCopyEnv({ hello: false });
-        const r = rig();
-        const env: CaptureCopyEnv = {
-            ...fake.env,
-            MediaStreamTrackProcessor: class { readonly readable = r.readable; } as never,
-            MediaStreamTrackGenerator: class extends (fake.env.MediaStreamTrackGenerator as any) { readonly writable = r.writable; } as never
-        };
-        // o Worker falso so leva as mensagens: quem responde e o codigo de verdade
-        fake.script = (_w, d) => r.send(d);
-        r.onPost = m => queueMicrotask(() => fake.worker.emit(m));
-        const starting = startEvenTrack(videoTrack() as unknown as MediaStreamTrack, env);
-        fake.worker.emit(r.posted[0]);
-        const even = (await starting)!;
-        assert.ok(even);
-        const sizes: unknown[] = [];
-        const reasons: string[] = [];
-        even.onSize(s => sizes.push(s));
-        even.onFail(why => reasons.push(why));
-        assert.equal(even.outputSize(), null);
-        await pushAll(r, captured(1219, 800));
-        assert.deepEqual(even.outputSize(), { width: 1220, height: 800 });
-        assert.deepEqual(sizes, [{ source: { width: 1219, height: 800 }, out: { width: 1220, height: 800 } }]);
-        const s = (await even.stats())!;
-        assert.deepEqual([s.frames, s.painted, s.written, s.failed], [1, 1, 1, 0]);
-        r.broken.draw = true;
-        await pushAll(r, ...Array.from({ length: FAIL_LIMIT }, () => captured(1219, 800)));
-        assert.equal(reasons.length, 1);
-        assert.match(reasons[0], /^30 quadros seguidos sem dar para completar o tamanho \(Error: boom\)$/);
-        assert.equal(r.writerClosed, 1);
-        even.stop();
-        assert.deepEqual(r.open(), []);
-    });
+    // a janela comeca com `height` de altura e o 1o quadro ja vem em 1219x800: o multiplo e o do comeco
+    for (const [height, multiple, out] of [[800, 12, { width: 1224, height: 804 }], [1440, 8, { width: 1224, height: 800 }]] as const) {
+        test(`as mensagens dos dois lados combinam (começou com ${height} de altura: múltiplo de ${multiple}): liga, tamanho, contadores, falha e parada`, async t => {
+            t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+            const fake = fakeCopyEnv({ hello: false });
+            const r = rig();
+            const env: CaptureCopyEnv = {
+                ...fake.env,
+                MediaStreamTrackProcessor: class { readonly readable = r.readable; } as never,
+                MediaStreamTrackGenerator: class extends (fake.env.MediaStreamTrackGenerator as any) { readonly writable = r.writable; } as never
+            };
+            // o Worker falso so leva as mensagens: quem responde e o codigo de verdade
+            fake.script = (_w, d) => r.send(d);
+            r.onPost = m => queueMicrotask(() => fake.worker.emit(m));
+            const starting = startEvenTrack(videoTrack({ width: 1900, height }) as unknown as MediaStreamTrack, env);
+            fake.worker.emit(r.posted[0]);
+            const even = (await starting)!;
+            assert.ok(even);
+            const sizes: unknown[] = [];
+            const reasons: string[] = [];
+            even.onSize(s => sizes.push(s));
+            even.onFail(why => reasons.push(why));
+            assert.equal(even.outputSize(), null);
+            await pushAll(r, captured(1219, 800));
+            assert.equal(even.multiple, multiple);
+            assert.deepEqual(even.outputSize(), out);
+            assert.deepEqual(sizes, [{ source: { width: 1219, height: 800 }, out }]);
+            const s = (await even.stats())!;
+            assert.deepEqual([s.frames, s.painted, s.written, s.failed], [1, 1, 1, 0]);
+            r.broken.draw = true;
+            await pushAll(r, ...Array.from({ length: FAIL_LIMIT }, () => captured(1219, 800)));
+            assert.equal(reasons.length, 1);
+            assert.match(reasons[0], /^30 quadros seguidos sem dar para completar o tamanho \(Error: boom\)$/);
+            assert.equal(r.writerClosed, 1);
+            even.stop();
+            assert.deepEqual(r.open(), []);
+        });
+    }
 });

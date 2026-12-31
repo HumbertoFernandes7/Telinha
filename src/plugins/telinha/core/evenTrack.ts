@@ -4,13 +4,19 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// A faixa que so tem quadros de largura e altura multiplas de 4. Com a captura por textura (core/captureBoost.ts →
-// textureCaptureActive) a janela chega no tamanho exato dela, e o encoder H.265 da placa recusa largura ou altura impar:
+// A faixa que so tem quadros de largura e altura multiplas de N (8 ou 12, levels.frameMultiple: escolhido pela altura da
+// captura ao ligar e o mesmo ate ela acabar). Com a captura por textura (core/captureBoost.ts → textureCaptureActive) a
+// janela chega no tamanho exato dela, e o encoder H.265 da placa recusa largura ou altura impar:
 //
 //   faixa da captura → MediaStreamTrackProcessor → Worker (core/evenTrackWorker.ts) → MediaStreamTrackGenerator
 //
-// O quadro que ja e multiplo de 4 passa intacto (1920x1080, 1280x720: sem copia); os outros sao completados com preto ate
-// o proximo multiplo de 4 (1219x800 → 1220x800), sem escala.
+// O quadro que ja e multiplo de N passa intacto (1920x1080 com 12, 2560x1440 com 8: sem copia); os outros sao completados
+// com preto ate o proximo multiplo de N (com 12: 1219x800 → 1224x804), sem escala.
+//
+// Por que N, e nao so par: a reducao de resolucao dos envios e relativa ao tamanho, e a escala nova so vale depois de alguns
+// quadros no tamanho novo (medido: ~0,15 s; segurar os quadros ate la nao da, o setParameters espera um quadro para
+// terminar). Com os lados multiplos de N e so as escalas da familia dele (levels.scaleFamily), o que chega ao encoder e par
+// com qualquer uma delas em qualquer tamanho. Quem usa so pode reduzir com elas (levels.encodingFor com `multiple`).
 //
 // ATENCAO, quem usa: se esta peca falhar (onFail) ou nao ligar (null), NUNCA devolver a faixa original para um envio que so
 // tem H.265 na lista. Com quadros impares esse encoder para o video sem avisar e, em seguida, o Discord de quem transmite
@@ -20,11 +26,12 @@
 // Medido em 31/12 (Electron 44.9.3 / Chromium 152, o do Discord; RTX 3070, WGC com a textura, H.265 no NVENC; AMD e Intel nao):
 // - faixa original com tamanhos impares: 15 quedas do renderer (as 12 com arquivo de queda, no mesmo endereco). Com VP9
 //   tambem na lista, o envio vai para VP9 em ~0,1 s e nao volta sozinho;
-// - com esta faixa desde o comeco: 47 rodadas, 3630 trocas de tamanho so no teste de arraste, 0 quedas, 0 quadros impares
-//   para fora; ~0,16 ms por quadro pintado (~1 megapixel; 1440p e com jogo pesado nao medidos), 32 a 60 ms sem imagem na troca;
-// - multiplo de 4, nao de 2: em H.265 a largura par que nao e multipla de 4 (1218, 1274) sai esticada 2 px;
-// - com reducao de resolucao o multiplo de 4 basta para ÷1 e ÷2, nao para ÷1,5 (1220 → 813, impar): a escala e de quem
-//   usa (outputSize/onSize);
+// - com esta faixa desde o comeco (em multiplo de 4): 47 rodadas, 3630 trocas de tamanho so no teste de arraste, 0 quedas, 0
+//   quadros impares para fora; ~0,16 ms por quadro pintado (~1 megapixel; 1440p e com jogo pesado nao medidos), 32 a 60 ms
+//   sem imagem na troca;
+// - em H.265 a largura par que nao e multipla de 4 (1218, 1274) sai esticada 2 px;
+// - com reducao de resolucao (1, 1,5 e 2 trocando): multiplo de 4 = 50 a 53 recusas do encoder (1220 ÷ 1,5 = 813, impar);
+//   multiplo de 12 = 3 rodadas, 1440 trocas de tamanho, 0 recusas;
 // - tela parada: sem o refreshHolder quem entra nunca recebe a imagem; com ele, em ~1,2 s, igual a faixa original.
 //
 // O resto do Telinha continua lendo a faixa ORIGINAL (tamanho, contador de quadros, "ended", applyConstraints).
@@ -32,6 +39,7 @@
 import { browserEnv, type CaptureCopyEnv, COPY_FLOW_MIN_FRAMES, COPY_FLOW_POLLS, COPY_LOG_MS, COPY_START_TIMEOUT_MS, COPY_UNANSWERED_POLLS, newWorker, nextMessage, POLL_MS, refreshHolder } from "./captureCopy";
 import { EVEN_WORKER_SOURCE } from "./evenTrackWorker";
 import { errorMessage, errorText, log } from "./log";
+import { frameMultiple } from "./quality/levels";
 
 export interface FrameSize {
     width: number;
@@ -42,7 +50,7 @@ export interface FrameSize {
 export interface EvenTrackStats {
     /** lidos da captura */
     frames: number;
-    /** ja multiplos de 4: seguiram sem copia */
+    /** ja no multiplo certo: seguiram sem copia */
     intact: number;
     painted: number;
     /** que o gerador aceitou: o que de fato chega nos envios */
@@ -64,6 +72,8 @@ export interface EvenTrackStats {
 export interface EvenTrack {
     /** a faixa que os envios (e a previa) usam */
     readonly track: MediaStreamTrack;
+    /** os lados do que sai sao sempre multiplos dele (ver o topo); o mesmo ate a captura acabar */
+    readonly multiple: number;
     /** o tamanho dos quadros que saem; null = nenhum saiu ainda */
     outputSize(): FrameSize | null;
     /** chamado a cada mudanca do tamanho de saida (`source` = o da captura). O de agora: outputSize() */
@@ -85,7 +95,7 @@ let lastReport: { stats: EvenTrackStats | null; failed: string | null; unavailab
 
 const ms = (v: number) => v.toFixed(2).replace(".", ",");
 
-/** "1800 quadros · 0 intactos · 1795 pintados · 5 descartados · 0,16 ms por pintura (máx. 1,20) · 1219x800 → 1220x800"; null = nenhum quadro desde `prev`. */
+/** "1800 quadros · 0 intactos · 1795 pintados · 5 descartados · 0,16 ms por pintura (máx. 1,20) · 1219x800 → 1224x804"; null = nenhum quadro desde `prev`. */
 export function evenStatsText(prev: EvenTrackStats | null, cur: EvenTrackStats): string | null {
     const d = (k: "frames" | "intact" | "painted" | "dropped" | "failed" | "rejected" | "paintMs") => cur[k] - (prev?.[k] ?? 0);
     if (d("frames") <= 0) return null;
@@ -132,12 +142,13 @@ export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyE
         release();
     };
 
+    const multiple = frameMultiple(source.getSettings().height ?? 0);
     let generator: (MediaStreamTrack & { writable: WritableStream; }) | null = null;
     try {
         await nextMessage(worker, ["hello"], COPY_START_TIMEOUT_MS);
         const processor = new env.MediaStreamTrackProcessor({ track: source, maxBufferSize: 1 });
         generator = new env.MediaStreamTrackGenerator({ kind: "video" });
-        worker.postMessage({ op: "run", readable: processor.readable, writable: generator.writable }, [processor.readable as any, generator.writable as any]);
+        worker.postMessage({ op: "run", readable: processor.readable, writable: generator.writable, multiple }, [processor.readable as any, generator.writable as any]);
     } catch (e) {
         terminate();
         generator?.stop();
@@ -145,7 +156,7 @@ export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyE
     }
     const track = generator;
     const holder = refreshHolder(env, source);
-    log.info("Captura pela placa: acerto do tamanho dos quadros ligado (completa com preto até múltiplo de 4)");
+    log.info(`Captura pela placa: acerto do tamanho dos quadros ligado (completa com preto até múltiplo de ${multiple})`);
 
     let stopped = false;
     let failed: string | null = null;
@@ -238,6 +249,7 @@ export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyE
 
     return {
         track,
+        multiple,
         outputSize: () => out,
         onSize(cb) {
             sizeCb = cb;
