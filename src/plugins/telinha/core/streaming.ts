@@ -37,6 +37,7 @@ import {
     whyNoGpuSendHere, whyNoHwOnlyHere
 } from "./codec";
 import { blockOf, captureTrackOf, getPc, type LocalCapture, peerLabel, publish, rt, setLastError } from "./context";
+import { type EvenTrack, startEvenTrack } from "./evenTrack";
 import { DUAL_GPU_BAR_SUFFIX } from "./gpuAdapters";
 import { discordHwAccelSetting } from "./hwAccel";
 import { isIdentityConfigured } from "./identity/config";
@@ -218,8 +219,9 @@ interface CaptureExtras {
     local: LocalCapture;
     quality: QualityController;
     monitor: CaptureMonitor | null;
-    /** tamanho da captura visto no ultimo tick (checkCaptureSize) */
+    /** o que vai para os encoders (captureSizeOf) e a captura (sourceSizeOf), vistos na ultima checkCaptureSize */
     size: { width: number; height: number; };
+    source: { width: number; height: number; };
     /** performance.now() da ultima mudanca de tamanho vista (checkCaptureSize) */
     resizedAt: number;
 }
@@ -260,13 +262,23 @@ function qualityOf(local: LocalCapture): QualityController | null {
     return extras?.local === local ? extras.quality : null;
 }
 
-/**
- * Tamanho atual da captura, o que vai para os encoders antes da nossa reducao (a janela pode mudar de tamanho no
- * meio). Pode ser impar: com a captura por textura a janela chega no tamanho que tem (lives: 1219x800, 1274x819).
- */
-function captureSizeOf(local: LocalCapture): { width: number; height: number; } {
+/** Tamanho atual da captura (a janela pode mudar de tamanho no meio): o que a tela ou a janela tem, o que se mostra. */
+function sourceSizeOf(local: LocalCapture): { width: number; height: number; } {
     const s = captureTrackOf(local)?.getSettings();
     return { width: s?.width ?? local.info.width, height: s?.height ?? local.info.height };
+}
+
+const oddSize = (width = 0, height = 0) => width % 2 !== 0 || height % 2 !== 0;
+
+/**
+ * O que vai para os encoders antes da nossa reducao: com o acerto do tamanho (local.even), o tamanho que sai dele (antes do
+ * 1o quadro, o da captura completado ate o multiplo de 4); sem ele, o da captura. Esse pode ser impar: com a captura por
+ * textura a janela chega no tamanho que tem (lives: 1219x800, 1274x819).
+ */
+function captureSizeOf(local: LocalCapture): { width: number; height: number; } {
+    const size = sourceSizeOf(local);
+    if (!local.even) return size;
+    return local.even.outputSize() ?? { width: Math.ceil(size.width / 4) * 4, height: Math.ceil(size.height / 4) * 4 };
 }
 
 /**
@@ -335,6 +347,9 @@ async function chromiumScreenAudio(native: TelinhaNative): Promise<{ available: 
     }
 }
 
+/** O acerto do tamanho dos quadros morreu no meio da live (core/evenTrack.ts → onFail). */
+const EVEN_FAILED_TEXT = "A transmissão parou por um problema na captura. É só transmitir de novo.";
+
 const CHROMIUM_AUDIO_CUT_TEXT = "O som da tela foi desligado por segurança: o Discord não isolou o próprio som. Reabra o Discord.";
 /** A segunda checagem do som pelo Chromium, depois da captura comecar (o servico de audio pode subir num Utility so no getDisplayMedia). */
 const CHROMIUM_AUDIO_RECHECK_MS = 3000;
@@ -398,6 +413,8 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
     starting = true;
     // a sonda WebCodecs do H.264 da placa (stuckEncoder.ts) nao comeca no meio de uma partida
     noteStreamStarting(true);
+    /** o acerto do tamanho dos quadros desta captura (core/evenTrack.ts); ate o rt.local ser dela, um erro para ele no catch */
+    let even: EvenTrack | null = null;
 
     try {
         const native = getNative();
@@ -481,7 +498,14 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         // envios, o "mini rollback", core/captureCopy.ts) esta desligada de fabrica desde a 0.3.8 (COPY_ON_ARRIVAL):
         // os envios usam a captura direto. Ligada (so em teste) e indisponivel: null, tambem direto
         const texture = textureCaptureActive();
-        const copy = texture && copyOnArrival() ? await startCaptureCopy(video) : null;
+        // com a textura, a janela chega no tamanho exato dela, e o encoder H.265 da placa nao aceita impar: os envios usam a
+        // faixa completada com preto (core/evenTrack.ts), seja qual for o codec (quem entra depois pode ir em outro). Tela de
+        // tamanho par: nada, a captura direto. null (nao ligou, ja logou): tambem direto, com o VP9 de reserva na negociacao
+        if (texture) {
+            const size = video.getSettings();
+            if (kind === "window" || oddSize(size.width, size.height)) even = await startEvenTrack(video);
+        }
+        const copy = texture && !even && copyOnArrival() ? await startCaptureCopy(video) : null;
         if (texture && !copyOnArrival()) log.info("Captura pela placa: cópia na hora desligada (padrão desde a 0.3.8)");
         if (!rt.room) {
             copy?.stop();
@@ -490,9 +514,10 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         }
         const [audio] = stream.getAudioTracks();
 
-        // o encoder le o contentHint da faixa que o envio usa (a copia, quando ligada)
+        // o encoder le o contentHint da faixa que o envio usa (a de tamanho acertado ou a copia, quando ligadas)
+        const made = even?.track ?? copy?.track;
         video.contentHint = "motion";
-        if (copy) copy.track.contentHint = "motion";
+        if (made) made.contentHint = "motion";
         if (audio) audio.contentHint = "music";
         if (wantAudio) log.info(`Áudio: ${audio ? "capturando" : "sem faixa de áudio"} — ${report?.audio?.reason ?? "sem decisão do handler"}`);
         else if (screenViaChromium) {
@@ -521,7 +546,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         if (previous) stopCapture(previous, "trocando de fonte");
 
         const local: LocalCapture = {
-            stream: copy ? new MediaStream([copy.track, ...stream.getAudioTracks()]) : stream, captureTrack: video, copy,
+            stream: made ? new MediaStream([made, ...stream.getAudioTracks()]) : stream, captureTrack: video, copy, even,
             source: { ...source }, quality: opts.quality, info, startedAt: Date.now(), viewers: new Set(),
             access: access.access, password: access.password
         };
@@ -534,7 +559,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         else if (screenViaChromium && audio) {
             // a segunda checagem, uma vez, uns segundos depois
             setTimeout(() => {
-                void recheckChromiumAudio(native, stream, () => rt.local === local, "3 s depois da captura abrir").then(cut => {
+                void recheckChromiumAudio(native, local.stream, () => rt.local === local, "3 s depois da captura abrir").then(cut => {
                     if (!cut || rt.local !== local) return;
                     local.info = { ...local.info, hasAudio: false };
                     setLastError(CHROMIUM_AUDIO_CUT_TEXT);
@@ -545,6 +570,10 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         }
         warnPinnedAv1();
         startExtras(local, video);
+        // antes do tick: a escala antiga no tamanho novo pode dar impar
+        even?.onSize(() => {
+            if (extras?.local === local) checkCaptureSize(extras);
+        });
 
         video.addEventListener("ended", () => {
             if (rt.local !== local) return;
@@ -569,7 +598,16 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         for (const peerId of [...keepViewers, ...waiting]) sendTo(peerId, carried.get(peerId));
         if (accessChanged) resetAccessGuards();
         publish();
+        // o acerto morreu no meio: NUNCA de volta para a faixa original (um quadro impar para o H.265 e derruba o Discord). Por
+        // ultimo porque, se ele ja morreu, a chamada vem na hora
+        even?.onFail(() => {
+            if (rt.local !== local) return;
+            stopStreaming("o acerto do tamanho dos quadros parou");
+            setLastError(EVEN_FAILED_TEXT);
+        });
     } catch (e) {
+        // o rt.local ainda nao e desta captura: o stopCapture nunca vai parar o acerto dela
+        if (even && rt.local?.even !== even) even.stop();
         const msg = e instanceof Error ? e.message : String(e);
         log.error("Não foi possível transmitir: " + msg);
         setLastError(msg);
@@ -632,7 +670,7 @@ function startExtras(local: LocalCapture, video: MediaStreamTrack) {
     });
     local.autoQuality = quality.state;
     local.captureWarning = null;
-    extras = { local, quality, monitor: monitor.start() ? monitor : null, size: captureSizeOf(local), resizedAt: -Infinity };
+    extras = { local, quality, monitor: monitor.start() ? monitor : null, size: captureSizeOf(local), source: sourceSizeOf(local), resizedAt: -Infinity };
 }
 
 /** A janela capturada mudou de tamanho ha pouco (ou mudou e o tick ainda nao viu): a reducao ainda esta sendo reaplicada. */
@@ -646,33 +684,39 @@ function resizing(local: LocalCapture): boolean {
  * A queda do H.265/AV1 deste envio foi pelo TAMANHO da captura, nao um defeito da placa: o motivo, sem ponto; null = nao.
  * O encoder da placa so aceita tamanho par (captura ou tamanho codificado impar: o WebRTC troca sozinho para o VP9). Logo
  * depois de a janela mudar de tamanho (resizing) tambem: arrastando a borda ela passa por tamanhos impares entre duas
- * checagens e pode parar num par.
+ * checagens e pode parar num par. Com o acerto do tamanho (local.even) a captura nunca chega impar ao encoder.
  */
 function sizeCause(local: LocalCapture, enc: EncoderReport): string | null {
     const what = local.source.kind === "screen" ? "a tela" : "a janela";
     const capture = captureSizeOf(local);
-    const odd = (width = 0, height = 0) => width % 2 !== 0 || height % 2 !== 0;
     const onlyEven = "e a placa de vídeo só aceita tamanho par";
-    if (odd(capture.width, capture.height)) return `${what} está em ${capture.width}x${capture.height}, ${onlyEven}`;
-    if (odd(enc.width, enc.height)) return `o vídeo está sendo codificado em ${enc.width}x${enc.height}, ${onlyEven}`;
-    if (resizing(local)) return `${what} acabou de mudar de tamanho (agora ${capture.width}x${capture.height})`;
+    if (oddSize(capture.width, capture.height)) return `${what} está em ${capture.width}x${capture.height}, ${onlyEven}`;
+    if (oddSize(enc.width, enc.height)) return `o vídeo está sendo codificado em ${enc.width}x${enc.height}, ${onlyEven}`;
+    if (resizing(local)) {
+        const now = sourceSizeOf(local);
+        return `${what} acabou de mudar de tamanho (agora ${now.width}x${now.height})`;
+    }
     return null;
 }
 
 /**
  * A captura mudou de tamanho (janela redimensionada no meio): a reducao de resolucao de cada espectador e relativa ao
  * tamanho (levels.encodingFor) e a antiga pode dar tamanho impar no novo (medido: 1904x1040 com a escala de 1798x1080
- * = 1268x693, OpenH264). Se a escala de algum espectador muda, a qualidade automatica reaplica o degrau de todos.
+ * = 1268x693, OpenH264). Se a escala de algum espectador muda, a qualidade automatica reaplica o degrau de todos. A cada
+ * segundo (tick) e, com o acerto do tamanho (local.even), na hora em que o tamanho que sai muda.
  */
 function checkCaptureSize(ex: CaptureExtras) {
     const { local, quality } = ex;
+    // o aviso "2K escolhido, a janela tem 1080p" da barra so e refeito ao publicar: se o tamanho novo muda o texto, publica
+    const shown = ex.source;
+    const source = ex.source = sourceSizeOf(local);
+    if ((source.width !== shown.width || source.height !== shown.height)
+        && sourceSizeNote(local.quality, local.info.kind, shown.height, shown.width) !== sourceSizeNote(local.quality, local.info.kind, source.height, source.width)) publish();
     const before = ex.size;
     const now = captureSizeOf(local);
     if (now.width === before.width && now.height === before.height) return;
     ex.size = now;
     ex.resizedAt = performance.now();
-    // o aviso "2K escolhido, a janela tem 1080p" da barra so e refeito ao publicar: se o tamanho novo muda o texto, publica
-    if (sourceSizeNote(local.quality, local.info.kind, before.height, before.width) !== sourceSizeNote(local.quality, local.info.kind, now.height, now.width)) publish();
     const changed = [...local.viewers].some(peerId => {
         const level = quality.levelFor(peerId);
         return encodingFor(level, before.width, before.height).scaleResolutionDownBy !== encodingFor(level, now.width, now.height).scaleResolutionDownBy;
@@ -755,6 +799,7 @@ function stopCapture(local: LocalCapture, reason: string) {
     }
     local.stream.getTracks().forEach(t => t.stop());
     local.copy?.stop();
+    local.even?.stop();
     local.captureTrack?.stop();
     // a senha vale so para esta captura (trocando de fonte, a nova ja recebeu uma copia)
     local.password = null;
@@ -1865,6 +1910,12 @@ function checkStall(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
         local.copy.abandon(`os quadros não saem da cópia (o envio para ${label} ficou ${secs} s sem vídeo com a captura entregando quadros)`);
         return;
     }
+    // o acerto do tamanho (core/evenTrack.ts) parado: o encoder tambem esta so sem quadro. O vigia dele para a transmissao
+    // (onFail) ou ve os quadros voltarem; ate la, a janela recomeca
+    if (local.even?.outputFlat()) {
+        send.stall = undefined;
+        return;
+    }
     const hwOnly = hwOnlyOfMime(enc.mimeType);
     const name = hwOnly ? HW_ONLY_LABEL[hwOnly] : "H.264";
     const what = encoded === 0
@@ -1926,7 +1977,8 @@ function checkForeign(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc
     if (send.stuck || send.fellBack || send.sending || !HW_SEND_MIME.test(enc.mimeType)) return;
     const now = performance.now();
     const sentNow = sent.bytes ?? sent.frames;
-    if (getPc(peerId)?.connectionState !== "connected") {
+    if (getPc(peerId)?.connectionState !== "connected" || local.even?.outputFlat()) {
+        // (o acerto do tamanho parado: nada sai porque o encoder esta sem quadro, como no checkStall)
         send.foreignSince = undefined;
         send.foreignOut = undefined;
     } else if (send.foreignSince == null || sentNow !== send.foreignOut) {
@@ -2119,6 +2171,9 @@ export interface OffHardwareFacts {
     sourceWidth?: number;
     sourceHeight?: number;
     sourceKind?: "screen" | "window";
+    /** o que sai do acerto do tamanho dos quadros, so quando for diferente da captura */
+    sentWidth?: number;
+    sentHeight?: number;
     /** degrau do envio (ex.: "1080p60") e ha quantos ms ele trocou (null = nunca trocou) */
     level?: string;
     levelChangedAgoMs?: number | null;
@@ -2133,7 +2188,8 @@ export function formatOffHardwareContext(f: OffHardwareFacts): string {
     const parts: string[] = [];
     if (f.width && f.height) parts.push(`${f.width}x${f.height}${f.width % 2 || f.height % 2 ? " (ímpar)" : ""}`);
     if (f.sourceWidth && f.sourceHeight)
-        parts.push(`captura ${f.sourceKind === "window" ? "janela " : f.sourceKind === "screen" ? "tela " : ""}${f.sourceWidth}x${f.sourceHeight}`);
+        parts.push(`captura ${f.sourceKind === "window" ? "janela " : f.sourceKind === "screen" ? "tela " : ""}${f.sourceWidth}x${f.sourceHeight}`
+            + (f.sentWidth && f.sentHeight ? ` (sai ${f.sentWidth}x${f.sentHeight})` : ""));
     if (f.level) parts.push(`nível ${f.level}${f.levelChangedAgoMs != null ? ` (trocou há ${formatDuration(f.levelChangedAgoMs)})` : ""}`);
     if (f.upMs != null) parts.push(`${formatDuration(f.upMs)} no ar`);
     if (f.framesEncoded != null) parts.push(`${f.framesEncoded} quadros`);
@@ -2146,10 +2202,13 @@ function offHardwareContext(peerId: PeerId, local: LocalCapture, send: ViewerSen
     try {
         const now = performance.now();
         const track = captureTrackOf(local)?.getSettings();
+        const out = captureSizeOf(local);
+        const padded = !!local.even && (out.width !== track?.width || out.height !== track?.height);
         const info = qualityOf(local)?.levelInfo(peerId);
         return formatOffHardwareContext({
             width: enc.width, height: enc.height,
             sourceWidth: track?.width, sourceHeight: track?.height, sourceKind: local.source.kind,
+            ...(padded ? { sentWidth: out.width, sentHeight: out.height } : {}),
             level: info?.level, levelChangedAgoMs: info?.changedAt != null ? now - info.changedAt : null,
             upMs: send.startedAt != null ? now - send.startedAt : null,
             framesEncoded: enc.framesEncoded, limitation: enc.limitation

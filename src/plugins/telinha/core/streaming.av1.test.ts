@@ -225,6 +225,7 @@ test("formatOffHardwareContext: impar + troca de nivel recente; par sem troca na
     }), "1917x1079 (ímpar), captura janela 1917x1079, nível 1080p60 (trocou há 3 s), 2 min 10 s no ar, 7800 quadros");
     const even = formatOffHardwareContext({ width: 1920, height: 1080, level: "1080p60", levelChangedAgoMs: null, limitation: "cpu" });
     assert.equal(even, "1920x1080, nível 1080p60, limitação cpu");
+    assert.equal(formatOffHardwareContext({ sourceWidth: 1219, sourceHeight: 800, sourceKind: "window", sentWidth: 1220, sentHeight: 800 }), "captura janela 1219x800 (sai 1220x800)");
     assert.equal(formatOffHardwareContext({ width: 1920, height: 1080, limitation: "none" }), "1920x1080");
     assert.equal(formatOffHardwareContext({}), "");
 });

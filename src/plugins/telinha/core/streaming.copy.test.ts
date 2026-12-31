@@ -8,7 +8,8 @@
 // vídeo" valendo nesta partida e o navegador da copia falso (test/fakes/captureCopy.ts): os envios recebem a faixa
 // copiada (com o contentHint), o resto continua na faixa ORIGINAL (tamanho, "ended"), espectador novo pede um reenvio,
 // parar solta tudo, a copia morrendo no meio volta os envios para a original (replaceTrack), e sem a opcao ou sem as
-// APIs nada muda (a original vai direto).
+// APIs nada muda (a original vai direto). So com tela de tamanho par: a janela e a tela impar usam o acerto do tamanho
+// (core/evenTrack.ts), que tem prioridade sobre a copia (streaming.even.test.ts).
 // Rodar:  pnpm test:file src/plugins/telinha/core/streaming.copy.test.ts
 
 import "@test/fakes/dom";
@@ -22,7 +23,7 @@ import { installNative } from "@test/fakes/native";
 import { FRIEND_ID, OTHER_ID, pluginSettings } from "@test/fakes/vencord";
 import { captureStream, type FakeMediaStreamTrack } from "@test/fakes/webrtc";
 import {
-    connectViewer, createRig, destroyRig, enterCall, logMark, screenOptions, type StreamingRig, streamsTo, turns, videoSenderOf, windowOptions
+    connectViewer, createRig, destroyRig, enterCall, logMark, screenOptions, type StreamingRig, streamsTo, turns, videoSenderOf
 } from "@test/helpers/wpb-streaming";
 
 import { refreshGpuCapture, resetCaptureBoostForTests } from "./captureBoost";
@@ -80,7 +81,7 @@ afterEach(async () => {
 describe("cópia na hora na transmissão", () => {
     test("os envios recebem a faixa copiada; tamanho, contentHint e o resto ficam com a captura original", async () => {
         const since = logMark();
-        await startStreaming(windowOptions({ quality: "1440p60" }));
+        await startStreaming(screenOptions({ quality: "1440p60" }));
         const local = rt.local!;
         const generator = fake.generators[0];
         assert.ok(generator, "o gerador da cópia foi criado");
@@ -102,14 +103,14 @@ describe("cópia na hora na transmissão", () => {
         assert.equal(fake.worker.ops().filter(o => o === "refresh").length, 1, "espectador novo: o último quadro é reenviado (tela parada)");
     });
 
-    test("com a janela mudando de tamanho, o tamanho lido é o da captura, não o do gerador", async () => {
-        await startStreaming(windowOptions({ quality: "1440p60" }));
+    test("com a captura mudando de tamanho, o tamanho lido é o da captura, não o do gerador", async () => {
+        await startStreaming(screenOptions({ quality: "1440p60" }));
         captured!.setSettings({ width: 1280, height: 720 });
         fake.generators[0].setSettings({ width: 2560, height: 1440 });
         await turns();
         rig.clock.tick(1000);
         await turns();
-        assert.equal(getState().local?.sizeNote, "2K escolhido, a janela tem 720p: enviando 720p");
+        assert.equal(getState().local?.sizeNote, "2K escolhido, a tela tem 720p: enviando 720p");
     });
 
     test("a captura termina sozinha: a transmissão para (mensagem da placa), a cópia e o gerador param", async () => {
@@ -197,7 +198,7 @@ describe("cópia na hora na transmissão", () => {
     test("trocar de fonte no ar: a cópia antiga para e a nova liga", async () => {
         await startStreaming(screenOptions());
         const first = fake.workers[0];
-        await startStreaming(windowOptions());
+        await startStreaming(screenOptions({ source: { id: "screen:1:0", name: "Tela 2", kind: "screen" } }));
         assert.equal(first.ops().at(-1), "stop");
         assert.equal(fake.workers.length, 2);
         assert.deepEqual(rt.local!.stream.getVideoTracks(), [fake.generators[1]]);
