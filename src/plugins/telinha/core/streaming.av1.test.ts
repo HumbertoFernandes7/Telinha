@@ -161,6 +161,8 @@ test("o libaom de novo na mesma sessao (2a falha): offHw salvo com o contexto da
     a.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom" });
     await seconds(rig, 2);
     assert.equal(av1ProbeRecord()?.verdict, "ok");
+    // mais de 15 s depois: outra falha, nao a mesma
+    await seconds(rig, 16);
     const b = await watcher("libaom2", BOTH);
     assert.equal(plan(b.peerId).codec, "av1");
     b.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom" });
@@ -183,6 +185,7 @@ test("o libaom de novo na mesma sessao (2a falha): offHw salvo com o contexto da
 test("o libaom com tamanho impar (2a falha da sessao): o aviso e o detalhe salvo trazem o tamanho (ímpar), o nivel e o tempo no ar, e o detalhe sobrevive a releitura", async () => {
     // a 1a falha do AV1 nesta sessao ja aconteceu: esta confirma e salva
     assert.equal(noteHwOnlySendFailure("av1", "o AV1 para outro saiu da placa (libaom)", "offHw"), "first");
+    await seconds(rig, 16);
     const v = await watcher("impar", BOTH);
     v.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom", frameWidth: 1917, frameHeight: 1079, framesEncoded: 7800 });
     const since = logMark();
@@ -353,6 +356,7 @@ test("o WebRTC trocou do AV1 para o H.264 (ou o AV1 so presente na lista negocia
     assert.equal(stuckRecord(), null);
     assert.equal(plan(v.peerId).codec, "h264");
 
+    await seconds(rig, 16);
     const w = await watcher("presente", BOTH);
     assert.equal(plan(w.peerId).codec, "av1", "o proximo ainda recebe AV1");
     const h264First = VIDEO.filter(c => c.mimeType === "video/H264").concat(VIDEO.filter(c => c.mimeType !== "video/H264"));

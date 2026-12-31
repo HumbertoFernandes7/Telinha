@@ -182,6 +182,8 @@ test("2a falha do H.265 na mesma sessao (o WebRTC trocou sozinho de novo): desli
     a.sender.stats = swap();
     await seconds(rig, 4);
     assert.equal(h265ProbeRecord()?.verdict, "ok");
+    // mais de 15 s depois: outra falha, nao a mesma
+    await seconds(rig, 16);
     const b = await watcher("falha2", BOTH);
     assert.equal(plan(b.peerId).codec, "h265");
     b.sender.stats = swap();
@@ -193,7 +195,7 @@ test("2a falha do H.265 na mesma sessao (o WebRTC trocou sozinho de novo): desli
     assert.equal(h265ProbeRecord()?.verdict, "broken");
     assert.equal(h265ProbeRecord()?.source, "stream");
     assert.equal(h265ProbeRecord()?.detail, `o WebRTC trocou o H.265 por H264 numa transmissão (${b.label}) [2ª falha nesta sessão]`);
-    assert.equal((pluginSettings.get("hwH265Probe") as { v?: number; }).v, 2, "gravado com a versao do registro");
+    assert.equal((pluginSettings.get("hwH265Probe") as { v?: number; }).v, 3, "gravado com a versao do registro");
     assert.equal(getLocalCaps().h265ProbeOk, false);
     assert.equal(stuckRecord(), null, "o H.264 nao fica marcado");
     assert.equal(highProbeRecord()?.verdict, "ok", "nem o High");
