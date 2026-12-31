@@ -356,6 +356,7 @@ describe("CallTileStream", () => {
         test("call no pop-out do Discord (outro documento/janela): o <video> nasce no documento da tile e os controles funcionam la dentro", async () => {
             show(session({ stream: stream(true) }), { stream: { ...friend().stream!, hasAudio: true } });
             const iframe = document.createElement("iframe"); // happy-dom: um documento com janela propria, como o pop-out
+            iframe.srcdoc = "<!DOCTYPE html>"; // o happy-dom 21 nao carrega paginas em iframe (nem about:blank), so srcdoc
             document.body.appendChild(iframe);
             const popoutDoc = iframe.contentDocument!;
             const host = popoutDoc.body.appendChild(popoutDoc.createElement("div"));
