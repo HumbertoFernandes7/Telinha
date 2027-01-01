@@ -9,7 +9,9 @@ StartLimitIntervalSec=0
 
 [Service]
 User=telinha-servidor
-ExecStart=/telinha-servidor -interface wlan0 -stun stun.l.google.com:19302
+ExecStart=/telinha-servidor -interface wlan0 -token-arquivo ${CREDENTIALS_DIRECTORY}/token -stun stun.l.google.com:19302
+# só abre o /estado, e só de dentro do aparelho
+LoadCredential=token:/etc/telinha-servidor/token
 # a chave do servidor e a lista de quem pode transmitir: a única pasta em que ele grava
 StateDirectory=telinha-servidor
 StateDirectoryMode=0700

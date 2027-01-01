@@ -22,6 +22,7 @@ table inet telinha_servidor {
 	}
 
 	chain servidor {
+		ip saddr 127.0.0.1 tcp sport 8787 ct state established accept comment "o /estado, para quem está no aparelho"
 		udp sport 8788 ct state { established, related } accept comment "o vídeo de quem já conectou"
 		ip daddr 127.0.0.53 udp dport 53 accept comment "DNS"
 		ip daddr 127.0.0.53 tcp dport 53 accept comment "DNS"

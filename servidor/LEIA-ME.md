@@ -92,7 +92,8 @@ lista. Repetir atualiza, e o programa de antes fica em `/usr/local/lib/telinha-s
   transmite pode estar na mesma casa.
 - **Endereço:** `-interface wlan0` no lugar de `-ip`. Se o roteador trocar o IP, ele sai e liga de novo no certo.
 
-Estado: `systemctl status telinha-servidor` e `journalctl -u telinha-servidor`.
+Estado: `systemctl status telinha-servidor`, `journalctl -u telinha-servidor` e, com a live no ar,
+`curl -H "Authorization: Bearer $(sudo cat /etc/telinha-servidor/token)" http://127.0.0.1:8787/estado`.
 
 ## Mensagens
 
