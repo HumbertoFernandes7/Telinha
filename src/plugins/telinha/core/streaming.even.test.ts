@@ -173,8 +173,9 @@ beforeEach(() => {
     fake = fakeCopyEnv();
     let written = 0;
     stats = {};
-    // o Worker de verdade so responde aos contadores; por padrao os quadros andam (o vigia nao desiste)
+    // o Worker de verdade avisa que assumiu a leitura e responde aos contadores; por padrao os quadros andam (o vigia nao desiste)
     fake.script = (w, d) => {
+        if (d?.op === "run") w.emit({ type: "running" });
         if (d?.op !== "stats" || stats.mute) return;
         w.emit({ type: "stats", frames: 0, intact: 0, painted: 0, written: (written += 120), dropped: 0, failed: 0, rejected: 0, paintMs: 0, paintMax: 0, source: null, out: null, ...stats });
     };
@@ -663,7 +664,10 @@ describe("acerto do tamanho: entrar, sair, trocar e falhar", () => {
 
     test("falha antes de a transmissão começar de fato: ela também para, com a mesma mensagem", async () => {
         const { script } = fake;
-        fake.script = (w, d) => (d?.op === "run" ? w.fail("caiu ao começar") : script(w, d));
+        fake.script = (w, d) => {
+            script(w, d);
+            if (d?.op === "run") queueMicrotask(() => w.fail("caiu ao começar"));
+        };
         await start(1219, 800);
         await turns();
         assert.ok(!rt.local);

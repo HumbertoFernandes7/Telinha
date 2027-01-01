@@ -263,6 +263,13 @@ describe("Worker do tamanho dos quadros: o que sai", () => {
         assert.deepEqual(rig({ canvas: true }).of("failed"), [{ error: "canvas 2D: Error: sem memória" }]);
     });
 
+    test("avisa que assumiu a leitura logo no run, antes de qualquer outra mensagem (o main só segue depois dela)", async () => {
+        const r = rig().run();
+        assert.deepEqual(r.posted, [{ type: "hello" }, { type: "running" }]);
+        await pushAll(r, captured(1219, 800));
+        assert.deepEqual(r.posted.map(m => m.type), ["hello", "running", "size"]);
+    });
+
     for (const [multiple, w, h] of [[12, 1920, 1080], [12, 1920, 1032], [8, 2560, 1440], [8, 3440, 1440], [8, 1920, 1080]]) {
         test(`${w}x${h} já é múltiplo de ${multiple}: o MESMO quadro segue, sem canvas`, async () => {
             const r = rig().run(multiple);

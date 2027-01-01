@@ -19,7 +19,7 @@ import { useFakeClock } from "@test/fakes/clock";
 import { videoTrack } from "@test/fakes/webrtc";
 
 import { type CaptureCopyEnv, COPY_FLOW_MIN_FRAMES, COPY_LOG_MS, COPY_START_TIMEOUT_MS, COPY_UNANSWERED_POLLS, POLL_MS, resetCaptureCopyForTests, setCaptureCopyEnvForTests } from "./captureCopy";
-import { evenStatsText, evenTrackDiagnostics, type EvenTrackStats, resetEvenTrackForTests, startEvenTrack } from "./evenTrack";
+import { evenStatsText, type EvenTrack, evenTrackDiagnostics, type EvenTrackStats, resetEvenTrackForTests, startEvenTrack } from "./evenTrack";
 
 function logMark() {
     const seen = new Set(getEventLog());
@@ -132,6 +132,37 @@ describe("tamanho dos quadros: ligar", () => {
         }
     });
 
+    test("só segue depois de o Worker assumir a leitura: nada ocupa a janela antes, e o que ele manda em seguida não se perde", async () => {
+        const fake = fakeCopyEnv({ running: false });
+        const since = logMark();
+        let even: EvenTrack | null | undefined;
+        const pending = start(fake.env).then(e => even = e);
+        await new Promise(setImmediate);
+        assert.deepEqual(fake.worker.ops(), ["run"]);
+        assert.ok(even === undefined, "ainda esperando");
+        assert.deepEqual([fake.holders.length, since().length], [0, 0]);
+        fake.worker.emit({ type: "running" });
+        // o navegador roda as microtarefas entre uma mensagem e outra
+        await pending;
+        fake.worker.emit({ type: "size", source: { width: 1219, height: 800 }, out: { width: 1224, height: 804 } });
+        assert.deepEqual(even!.outputSize(), { width: 1224, height: 804 });
+        assert.equal(fake.holders.length, 1);
+        even!.stop();
+    });
+
+    test("null: o Worker não assume a leitura até o prazo; o gerador para e ele é terminado", async t => {
+        const clock = useFakeClock(t);
+        const fake = fakeCopyEnv({ running: false });
+        const since = logMark();
+        const pending = start(fake.env);
+        await clock.tickAsync(COPY_START_TIMEOUT_MS);
+        assert.ok(await pending === null);
+        assert.deepEqual(since(), [`${OFF} (o Worker não respondeu em ${COPY_START_TIMEOUT_MS / 1000} s)`]);
+        assert.equal(fake.generators[0].readyState, "ended");
+        assert.equal(fake.worker.terminated, true);
+        assert.equal(fake.holders.length, 0);
+    });
+
     test("null: a transferência dos streams falha; o gerador para e o Worker é terminado", async () => {
         const fake = fakeCopyEnv({ transferThrows: true });
         const since = logMark();
@@ -151,6 +182,7 @@ describe("tamanho dos quadros: no ar", () => {
         const fake = fakeCopyEnv();
         const l = { fake, source, stats: { ...zero } as EvenTrackStats | null, reasons: [] as string[], even: null! as NonNullable<Awaited<ReturnType<typeof start>>> };
         fake.script = (w, d) => {
+            if (d?.op === "run") w.emit({ type: "running" });
             if (d?.op === "stats" && l.stats) w.emit({ type: "stats", ...l.stats });
         };
         l.even = (await start(fake.env, source))!;
@@ -286,7 +318,7 @@ describe("tamanho dos quadros: no ar", () => {
         assert.equal(l.even.outputFlat(), true, "já na 1ª resposta sem quadro, antes de o vigia desistir");
         await clock.tickAsync(POLL_MS);
         assert.equal(l.even.outputFlat(), false, "parada: quem decide agora é o onFail");
-        assert.deepEqual(l.reasons, [`${COPY_FLOW_MIN_FRAMES} quadros da captura sem nenhum chegar aos envios`]);
+        assert.deepEqual(l.reasons, [`${COPY_FLOW_MIN_FRAMES} quadros da captura sem nenhum chegar aos envios; o Worker leu 0`]);
     });
 
     test("captura a 1 quadro/s: parado é visto já na 1ª resposta, muito antes do vigia desistir; o gerador andando zera", async t => {

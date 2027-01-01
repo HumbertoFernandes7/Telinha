@@ -105,6 +105,8 @@ export interface FakeCopyEnv {
     generators: FakeGenerator[];
     /** the worker says "hello" when it loads (false = a worker that never runs, e.g. refused by the CSP) */
     hello: boolean;
+    /** the worker answers "run" once it is the one reading (evenTrack.ts waits for it) */
+    running: boolean;
     /** answer to "init": a method, or a failure text */
     method: "webgpu" | "canvas2d";
     adapter: string | null;
@@ -119,7 +121,7 @@ export interface FakeCopyEnv {
     script(worker: FakeCopyWorker, data: any): void;
 }
 
-export function fakeCopyEnv(over: Partial<Pick<FakeCopyEnv, "hello" | "method" | "adapter" | "initFails" | "mute" | "transferThrows">> = {}): FakeCopyEnv {
+export function fakeCopyEnv(over: Partial<Pick<FakeCopyEnv, "hello" | "running" | "method" | "adapter" | "initFails" | "mute" | "transferThrows">> = {}): FakeCopyEnv {
     const workers: FakeCopyWorker[] = [];
     const processors: FakeCopyEnv["processors"] = [];
     const generators: FakeGenerator[] = [];
@@ -131,6 +133,7 @@ export function fakeCopyEnv(over: Partial<Pick<FakeCopyEnv, "hello" | "method" |
         processors,
         generators,
         hello: true,
+        running: true,
         method: "webgpu",
         adapter: "nvidia ampere",
         initFails: null,
@@ -143,6 +146,8 @@ export function fakeCopyEnv(over: Partial<Pick<FakeCopyEnv, "hello" | "method" |
             if (data?.op === "init") {
                 if (env.initFails) worker.emit({ type: "failed", error: env.initFails });
                 else worker.emit({ type: "ready", method: env.method, adapter: env.adapter });
+            } else if (data?.op === "run") {
+                if (env.running) worker.emit({ type: "running" });
             } else if (data?.op === "stats" && !env.mute) {
                 worker.emit({ type: "stats", ...zeroStats(env.method), ...env.stats });
             }

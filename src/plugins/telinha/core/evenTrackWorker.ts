@@ -16,6 +16,7 @@
 //   { op: "stats" }                              → { type: "stats", ... } (contadores acumulados e o tamanho atual)
 //   { op: "stop" }                               → solta tudo e fecha o writable
 // Worker → main, alem das respostas: { type: "hello" } ou { type: "failed", error } ao carregar (tem ou nao canvas 2D),
+// { type: "running" } quando a leitura ja e do Worker (o main espera por ela: evenTrack.ts → startEvenTrack),
 // { type: "size", source, out } quando o tamanho de saida muda (antes de o quadro sair), { type: "ended", error? } se a
 // leitura acabou sem o main pedir e { type: "failed", error } depois de FAIL_LIMIT falhas seguidas.
 //
@@ -162,6 +163,7 @@ self.onmessage = function (e) {
     reader = d.readable.getReader();
     writer = d.writable.getWriter();
     loop();
+    post("running");
   } else if (d.op === "stats") {
     var s = {}; for (var k in st) s[k] = st[k];
     s.source = source; s.out = out;

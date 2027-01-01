@@ -206,6 +206,10 @@ export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyE
         generator = new env.MediaStreamTrackGenerator({ kind: "video" });
         worker.postMessage({ op: "run", readable: processor.readable, writable: generator.writable, multiple, min: minSide(multiple), settle: SIZE_SETTLE_MS },
             [processor.readable as any, generator.writable as any]);
+        // Ate o Worker assumir, a leitura e da janela. Com ela ocupada nesse instante (a troca de qualidade: uns 20 ms), um quadro
+        // se perde sem close() e so a coleta de lixo o devolve; com 2 perdidos da mesma tela o Chromium nao entrega mais nenhum e
+        // a live parava (01/01/2027; corrigido no Chromium 160, commit 232308d93185). Por isso ninguem segue antes do "running".
+        await nextMessage(worker, ["running"], COPY_START_TIMEOUT_MS);
     } catch (e) {
         terminate();
         generator?.stop();
@@ -232,7 +236,7 @@ export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyE
      * captura ja andou desde ela e o gerador nao (outputFlat: com a janela a 1 quadro/s, `flat` demora mais que os vigias do
      * envio, que culpariam o encoder)
      */
-    let flow: { written: number; src: number; flat: number; idle: boolean; } | null = null;
+    let flow: { written: number; src: number; read: number; flat: number; idle: boolean; } | null = null;
 
     /** quadros que a captura entregou: os da faixa (Chromium), sem eles os lidos pelo Worker */
     const sourceFrames = (s: EvenTrackStats): number => {
@@ -246,12 +250,12 @@ export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyE
     const watchFlow = (s: EvenTrackStats) => {
         const src = sourceFrames(s);
         if (!flow || s.written > flow.written) {
-            flow = { written: s.written, src, flat: 0, idle: false };
+            flow = { written: s.written, src, read: s.frames, flat: 0, idle: false };
             return;
         }
         if (src > flow.src) flow.idle = true;
         if (src - flow.src >= COPY_FLOW_MIN_FRAMES && ++flow.flat >= COPY_FLOW_POLLS)
-            fail(`${src - flow.src} quadros da captura sem nenhum chegar aos envios`);
+            fail(`${src - flow.src} quadros da captura sem nenhum chegar aos envios; o Worker leu ${s.frames - flow.read}`);
     };
 
     const fail = (reason: string) => {
