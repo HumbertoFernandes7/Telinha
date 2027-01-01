@@ -24,7 +24,7 @@ import { type LiveWeightReport, type LiveWeightStart, readLiveWeightMain, startL
 import { type ScreenAudioChromiumStatus, screenAudioChromiumStatusMain } from "./core/screenAudioChromiumMain";
 import { deviceFitsSource, isValidLoopbackDevice, LOOPBACK_WITHOUT_CHROME } from "./core/screenAudioDevice";
 import { type ScreenAudioFlagStatus, screenAudioFlagStatusMain, setScreenAudioFlagMain } from "./core/screenAudioFlagMain";
-import { liveServerCallMain, readLiveMain, sendLiveMain, startLiveMain, stopLiveMain } from "./core/server/liveMain";
+import { liveServerCallMain, readLiveMain, sendLiveMain, startLiveMain, stopLiveMain, waitLiveMain } from "./core/server/liveMain";
 import type { LiveCommand, LiveEvent, LiveStart, StartLiveOptions } from "./core/server/types";
 import { getWindowProcessInfo } from "./nativeWindowPid";
 import { RELAY_URLS } from "./protocol";
@@ -432,6 +432,11 @@ export function startLive(_: IpcMainInvokeEvent, opts: StartLiveOptions): Promis
 /** Espera ate chegar algum evento. Sem leitura por 15 s (o Discord foi recarregado), o programa e encerrado. */
 export function readLive(_: IpcMainInvokeEvent, id: number, maxWaitMs: number): Promise<{ events: LiveEvent[]; ended: boolean; }> {
     return readLiveMain(id, maxWaitMs);
+}
+
+/** A espera entre as tentativas de reconectar, com nenhum programa aberto para ler. */
+export function waitLive(_: IpcMainInvokeEvent, ms: number): Promise<void> {
+    return waitLiveMain(ms);
 }
 
 export function sendLive(_: IpcMainInvokeEvent, id: number, cmd: LiveCommand): boolean {

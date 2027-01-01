@@ -151,6 +151,7 @@ function sendProof(v: ViewerEntry, nonce: string, password: string, fromMemory: 
 
 /** { op: "password" }: o transmissor pediu a senha (de novo, se `wrong`). Usa a lembrada; senao mostra o campo. */
 function onPasswordChallenge(v: ViewerEntry, reply: Extract<WatchReplyMessage, { op: "password"; }>) {
+    if (serverViews.has(v) && v.status !== "connecting") return proveAgain(v, reply);
     if (v.status !== "connecting") return;
     v.awaitingApproval = false;
     runCleanup(v.requestCleanup);
@@ -178,6 +179,17 @@ function onPasswordChallenge(v: ViewerEntry, reply: Extract<WatchReplyMessage, {
     v.staleRetried = false;
     v.challenge = { nonce: reply.nonce, attemptsLeft: reply.attemptsLeft ?? null, wrong: !!reply.wrong };
     publish();
+}
+
+/** Pedimos para assistir de novo com a live do servidor ja na tela: so a senha lembrada responde, sem mostrar o campo. */
+function proveAgain({ peerId }: ViewerEntry, { nonce, wrong }: Extract<WatchReplyMessage, { op: "password"; }>) {
+    if (wrong) return forgetPassword(peerId);
+    const password = rememberedPasswords.get(peerId);
+    const streamerId = rt.peers.get(peerId)?.hello?.discordUserId;
+    if (!password || !streamerId) return;
+    computePasswordProof({ password, nonce, streamerId, viewerId: me().id })
+        .then(proof => rt.viewing.has(peerId) ? sendWatch(peerId, { op: "start", proof }) : undefined)
+        .catch(e => log.warn(`Assistir ${peerLabel(peerId)}: não foi possível enviar a senha: ${errorText(e)}`));
 }
 
 /**
@@ -343,6 +355,7 @@ function startServerView(v: ViewerEntry, { live }: ServerWatchReply) {
     const view = new ServerView(live, entry, {
         label: () => peerLabel(peerId),
         send: offer => rt.serverAction?.send(offer, { target: peerId }),
+        askAgain: () => void sendWatch(peerId, { op: "start" }).catch(() => { }),
         video: track => showServerVideo(v, track),
         stalled(on) {
             if (on ? v.status !== "playing" : v.error !== STALLED_TEXT) return;

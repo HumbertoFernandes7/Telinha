@@ -403,9 +403,15 @@ describe("cair e voltar", () => {
         });
     }
 
-    test("3 tentativas sem dar certo: para, fecha tudo e avisa quem transmite; clicar de novo funciona", async t => {
-        const { clock, pc } = await playing(t);
+    test("quem nunca viu a imagem: 3 tentativas sem dar certo, para, fecha tudo e avisa quem transmite; clicar de novo funciona", async t => {
+        const clock = useFakeClock(t);
+        watch(PEER);
         sendSound();
+        serverReply();
+        const pc = await nextOffer(clock, 1);
+        // a faixa chegou e a conexao abriu, mas nenhum quadro
+        await answer();
+        pc.setConnectionState("connected");
         pc.setConnectionState("failed");
         for (const [i, wait] of [1000, 3000, 8000].entries()) {
             await clock.tickAsync(wait, 50);
@@ -429,6 +435,92 @@ describe("cair e voltar", () => {
         await clock.tickAsync(150, 50);
         v = await viewerOf(PEER);
         assert.equal(v?.status, "playing");
+    });
+
+    test("quem ja viu a imagem nao desiste: depois de 1, 3 e 8 s, tenta a cada 10 s com a imagem parada, ate ela voltar", async t => {
+        const { clock, pc, stream } = await playing(t);
+        const { track } = sendSound();
+        pc.setConnectionState("failed");
+        for (const [i, wait] of [1000, 3000, 8000, 10_000, 10_000, 10_000].entries()) {
+            await clock.tickAsync(wait - 50, 50);
+            assert.equal(offers().length, i + 1, `antes de ${wait} ms`);
+            await clock.tickAsync(50, 50);
+            await nextOffer(clock, i + 2);
+            await refuse("wait");
+            const v = await viewerOf(PEER);
+            assert.deepEqual([v?.status, v?.error], ["playing", STALLED], `depois da falha ${i + 1}`);
+            assert.ok(v!.stream === stream as unknown && stream.getVideoTracks()[0] === pc.receiver.track, "a ultima imagem fica");
+            assert.ok(ServerPc.open().length === 1 && ServerPc.open()[0] === pc);
+        }
+        assert.deepEqual(watchOps(), ["start"], "quem transmite continua contando com ele");
+        await clock.tickAsync(10_000, 50);
+        const next = await nextOffer(clock, 8);
+        await answer();
+        next.play();
+        await clock.tickAsync(150, 50);
+        const v = await viewerOf(PEER);
+        assert.deepEqual([v?.status, v?.error], ["playing", undefined]);
+        assert.ok(v!.stream === stream as unknown && stream.getAudioTracks()[0] === track);
+        // e a contagem recomeca
+        next.setConnectionState("failed");
+        await clock.tickAsync(1000, 50);
+        await nextOffer(clock, 9);
+    });
+
+    test("{ op: \"server\" } no meio da espera de 10 s: tenta na hora, e volta", async t => {
+        const { clock, pc } = await playing(t);
+        pc.setConnectionState("failed");
+        for (const [i, wait] of [1000, 3000, 8000].entries()) {
+            await clock.tickAsync(wait, 50);
+            await nextOffer(clock, i + 2);
+            await refuse("server");
+        }
+        await clock.tickAsync(2000, 50);
+        assert.equal(offers().length, 4, "no meio da espera");
+        serverReply();
+        const next = await nextOffer(clock, 5);
+        await answer();
+        next.play();
+        await clock.tickAsync(150, 50);
+        const v = await viewerOf(PEER);
+        assert.deepEqual([v?.status, v?.error], ["playing", undefined]);
+        await clock.tickAsync(30_000, 50);
+        assert.equal(offers().length, 5, "a espera antiga nao dispara outra");
+    });
+
+    test("quem transmite reconectando chama a cada poucos segundos: uma oferta por chamada, no intervalo aceito, mesmo sem nunca ter visto a imagem", async t => {
+        for (const seen of [true, false]) {
+            await t.test(seen ? "com a imagem parada" : "sem imagem ainda", async t => {
+                FakeRTCPeerConnection.instances.length = 0;
+                room.sent.length = 0;
+                clearAll();
+                let clock: FakeClock;
+                if (seen) {
+                    let pc: ServerPc;
+                    ({ clock, pc } = await playing(t) as { clock: FakeClock; pc: ServerPc; });
+                    pc.setConnectionState("failed");
+                    await clock.tickAsync(1000, 50);
+                    await nextOffer(clock, 2);
+                } else {
+                    clock = useFakeClock(t);
+                    watch(PEER);
+                    serverReply();
+                    await nextOffer(clock, 1);
+                }
+                const before = offers().length;
+                for (let i = 1; i <= 12; i++) {
+                    await clock.tickAsync(8000, 100);
+                    serverReply();
+                    await nextOffer(clock, before + i);
+                }
+                assert.deepEqual(watchOps(), ["start"]);
+                const next = last();
+                await answer();
+                next.play();
+                await clock.tickAsync(150, 50);
+                assert.equal((await viewerOf(PEER))?.status, "playing");
+            });
+        }
     });
 
     test("disconnected so conta depois de 5 s; voltando antes, nada acontece", async t => {
@@ -642,6 +734,91 @@ describe("respostas", () => {
         const v = await viewerOf(PEER);
         assert.deepEqual([v?.status, v?.error], ["error", NO_ANSWER]);
         assert.deepEqual(watchOps(), ["start", "stop"]);
+    });
+
+    /** Deixa passar a espera e os 20 s sem resposta da oferta seguinte (a de numero `count`). */
+    async function unansweredOffer(clock: FakeClock, wait: number, count: number) {
+        await clock.tickAsync(wait, 50);
+        const next = await nextOffer(clock, count);
+        await clock.tickAsync(19_900, 50);
+        assert.notEqual(next.connectionState, "closed");
+        await clock.tickAsync(100, 50);
+        assert.equal(next.connectionState, "closed");
+    }
+
+    test("sem resposta com a imagem ja vista: pede para assistir de novo na 1a e desiste na 3a seguida", async t => {
+        const { clock, pc } = await playing(t);
+        pc.setConnectionState("failed");
+        for (const [i, wait] of [1000, 3000].entries()) {
+            await unansweredOffer(clock, wait, i + 2);
+            const v = await viewerOf(PEER);
+            assert.deepEqual([v?.status, v?.error], ["playing", STALLED], `falta ${i + 1}`);
+            assert.deepEqual(watchOps(), ["start", "start"]);
+        }
+        await unansweredOffer(clock, 8000, 4);
+        const v = await viewerOf(PEER);
+        assert.deepEqual([v?.status, v?.error], ["error", NO_ANSWER]);
+        assert.deepEqual(watchOps(), ["start", "start", "stop"]);
+        await clock.tickAsync(60_000, 500);
+        assert.equal(offers().length, 4);
+        assert.equal(ServerPc.open().length, 0);
+    });
+
+    for (const [name, respond] of [["uma recusa", () => refuse("wait")], ["{ op: \"server\" }", async () => serverReply()]] as const) {
+        test(`${name} zera as faltas de resposta`, async t => {
+            const { clock, pc } = await playing(t);
+            pc.setConnectionState("failed");
+            await unansweredOffer(clock, 1000, 2);
+            await unansweredOffer(clock, 3000, 3);
+            await clock.tickAsync(8000, 50);
+            await nextOffer(clock, 4);
+            await respond();
+            // "server" manda outra na hora; a recusa, depois da espera
+            await clock.tickAsync(10_000, 50);
+            await nextOffer(clock, 5);
+            await clock.tickAsync(20_000, 50);
+            await clock.tickAsync(10_000, 50);
+            await nextOffer(clock, 6);
+            await clock.tickAsync(20_000, 50);
+            assert.equal((await viewerOf(PEER))?.status, "playing", "so 2 seguidas desde a resposta");
+        });
+    }
+
+    test("quem transmite reconectando chama de novo a cada 25 s, com as ofertas sem resposta: nao desiste", async t => {
+        const { clock, pc } = await playing(t);
+        pc.setConnectionState("failed");
+        await clock.tickAsync(1000, 50);
+        await nextOffer(clock, 2);
+        for (let i = 0; i < 6; i++) {
+            await clock.tickAsync(25_000, 100);
+            serverReply();
+            await clock.tickAsync(1000, 100);
+        }
+        const v = await viewerOf(PEER);
+        assert.deepEqual([v?.status, v?.error], ["playing", STALLED]);
+        assert.ok(!watchOps().includes("stop"));
+    });
+
+    test("pedido de novo numa live com senha: responde com a lembrada, sem mostrar o campo", async t => {
+        const clock = useFakeClock(t);
+        const nonce = "a".repeat(22);
+        watch(PEER);
+        onWatchReply(PEER, { op: "password", nonce });
+        assert.equal(submitPassword(PEER, "segredo"), true);
+        await eventually(() => watchOps().length === 2);
+        serverReply();
+        const pc = await nextOffer(clock, 1);
+        await answer();
+        pc.play();
+        await clock.tickAsync(150, 50);
+        pc.setConnectionState("failed");
+        await unansweredOffer(clock, 1000, 2);
+        assert.equal(watchOps().length, 3);
+        onWatchReply(PEER, { op: "password", nonce: "b".repeat(22) });
+        await eventually(() => watchOps().length === 4);
+        assert.equal(typeof (room.sentOn("watch", PEER).at(-1)!.data as { proof?: string; }).proof, "string");
+        const v = await viewerOf(PEER);
+        assert.deepEqual([v?.status, v?.passwordPrompt], ["playing", undefined]);
     });
 
     const stops: [ServerErrorReason, string, { owner?: string; mbps?: number; }?][] = [

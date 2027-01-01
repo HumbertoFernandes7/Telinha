@@ -40,7 +40,7 @@ describe("mensagens da acao \"server\"", () => {
     test("cada tipo bom passa so com os campos conhecidos", () => {
         assert.deepEqual(parseServerMessage({ ...OFFER, idToken: "a.b.c", x: 1 }), { ...OFFER, idToken: "a.b.c" });
         assert.deepEqual(parseServerMessage({ ...OFFER, idToken: "t".repeat(8193) }), OFFER, "token grande demais fica de fora");
-        assert.deepEqual(parseServerMessage({ op: "answer", live: LIVE, n: 999, sdp: "v=0", x: 1 }), { op: "answer", live: LIVE, n: 999, sdp: "v=0" });
+        assert.deepEqual(parseServerMessage({ op: "answer", live: LIVE, n: 1_000_000, sdp: "v=0", x: 1 }), { op: "answer", live: LIVE, n: 1_000_000, sdp: "v=0" });
         assert.deepEqual(parseServerMessage({ op: "waiting", live: LIVE, n: 2, owner: FRIEND_ID }), { op: "waiting", live: LIVE, n: 2, owner: FRIEND_ID });
         for (const reason of SERVER_ERROR_REASONS) assert.equal((parseServerMessage({ op: "error", live: LIVE, n: 1, reason }) as { reason: string; }).reason, reason);
         assert.deepEqual(parseServerMessage({ op: "error", live: LIVE, n: 1, reason: "weak", mbps: 12, owner: FRIEND_ID }), { op: "error", live: LIVE, n: 1, reason: "weak", owner: FRIEND_ID, mbps: 12 });
@@ -57,7 +57,7 @@ describe("mensagens da acao \"server\"", () => {
     test("torta, grande, n invalido ou live fora do formato: nada", () => {
         const bad: unknown[] = [
             null, "offer", [], {}, { ...OFFER, op: "outra" },
-            ...[undefined, 0, 1000, 1.5, "1", NaN].map(n => ({ ...OFFER, n })),
+            ...[undefined, 0, 1_000_001, 1.5, "1", NaN].map(n => ({ ...OFFER, n })),
             ...[undefined, "0123", LIVE.toUpperCase(), LIVE + "0", 5].map(live => ({ ...OFFER, live })),
             ...[undefined, "", 1, "s".repeat(SERVER_MAX_SDP_CHARS + 1)].map(sdp => ({ ...OFFER, sdp })),
             { op: "answer", live: LIVE, n: 1 }, { op: "waiting", live: LIVE, n: 1 }, { op: "waiting", live: LIVE, n: 1, owner: "eu" },

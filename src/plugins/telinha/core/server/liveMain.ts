@@ -230,16 +230,24 @@ export function readLiveMain(id: number, maxWaitMs: number): Promise<{ events: L
     const take = () => ({ events: p.queue.splice(0), ended: p.ended });
     if (p.queue.length || p.ended) return Promise.resolve(take());
 
-    const wait = Math.max(0, Math.min(READ_MAX_WAIT_MS, Math.round(maxWaitMs) || 0));
     return new Promise(resolve => {
         const done = () => {
             clearTimeout(timer);
             p.wake = null;
             resolve(take());
         };
-        const timer = setTimeout(done, wait);
+        const timer = setTimeout(done, clampWait(maxWaitMs));
         p.wake = done;
     });
+}
+
+function clampWait(ms: number) {
+    return Math.max(0, Math.min(READ_MAX_WAIT_MS, Math.round(ms) || 0));
+}
+
+/** So espera (ate 5 s): o setTimeout do plugin atrasa com a janela do Discord escondida atras do jogo, e o daqui nao. */
+export function waitLiveMain(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, clampWait(ms)));
 }
 
 function isKbps(n: unknown) {

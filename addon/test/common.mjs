@@ -29,7 +29,7 @@ export const PLUGIN_NATIVES = [
     "liveServerCall", "prepareDisplayMedia", "readDiagLog", "readGpuBoostRecord", "readLive", "readLiveWeight", "readScreenAudio", "resetDisplayMedia",
     "screenAudioChromiumStatus", "screenAudioFlagStatus", "screenAudioStatus", "sendLive", "setAv1Flag", "setGpuCapture", "setGpuPriority",
     "setGpuRealtimeBlocked", "setScreenAudioFlag", "startLive", "startLiveWeight", "startScreenAudio", "stopLive", "stopLiveWeight", "stopScreenAudio",
-    "writeGpuBoostRecord"
+    "waitLive", "writeGpuBoostRecord"
 ];
 
 export function pickVencordDist() {
