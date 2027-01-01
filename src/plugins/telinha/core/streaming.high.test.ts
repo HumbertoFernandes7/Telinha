@@ -82,9 +82,9 @@ test("High so para quem anuncia High na placa; a v0.3.2 e uma versao futura rece
     const lines = since();
 
     const plan = (peerId: string) => ({ ...sendPlanFor(peerId), bitrate: undefined, label: undefined });
-    assert.deepEqual(plan(high.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", bitrate: undefined, label: undefined });
-    assert.deepEqual(plan(old.peerId), { codec: "h264", h264Profile: "42001f", bitrate: undefined, label: undefined });
-    assert.deepEqual(plan(future.peerId), { codec: "h264", h264Profile: "42001f", bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(high.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(old.peerId), { codec: "h264", h264Profile: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(future.peerId), { codec: "h264", h264Profile: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
 
     assert.ok(lines.includes(`Enviando para ${high.label}: codec H264 (${HIGH_REASON})`), lines.join("\n"));
     assert.ok(lines.includes(`Enviando para ${old.label}: codec H264 (${NO_HIGH_VIEWER})`));

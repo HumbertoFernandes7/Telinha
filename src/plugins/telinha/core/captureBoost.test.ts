@@ -25,6 +25,7 @@ import {
 } from "./captureBoost";
 import type { GpuCaptureStatus, GpuPriorityReport } from "./captureBoostMain";
 import { rt } from "./context";
+import { resetEvenTrackForTests, startEvenTrack } from "./evenTrack";
 
 /** O estado que o main devolve: Windows 11 24H2+, loader presente, nada pedido. */
 function status(patch: Partial<GpuCaptureStatus> = {}): GpuCaptureStatus {
@@ -266,6 +267,10 @@ describe("diagnostico", () => {
         ({ env } = mainWith({ requested: true, applied: null }));
         await refreshGpuCapture();
         assert.match(captureBoostDiagnostics(), /; nesta partida pedida; /);
+        // com o acerto do tamanho dos quadros (core/evenTrack.ts) usado nesta partida, a linha dele junto
+        await startEvenTrack(new EventTarget() as MediaStreamTrack, {} as never);
+        assert.match(firstDiagLine(), /; nesta partida pedida; .*; acerto do tamanho dos quadros: não ligou na última transmissão \(sem Worker\)$/);
+        resetEvenTrackForTests();
         noteCaptureStarted();
         assert.equal(messages().at(-1), "Modo da captura: pela placa de vídeo (WebRtcAllowWgcUsingTexture ligado nesta partida) · prioridade na placa de vídeo: normal (opção desligada)",
             "pedida, ainda sem a leitura do app ready");

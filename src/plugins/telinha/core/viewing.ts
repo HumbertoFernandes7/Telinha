@@ -188,12 +188,13 @@ export function stuckText(peerId: PeerId): string {
 /**
  * { op: "stuck" } (protocol.ts, passo 10): a placa de video de quem transmite travou no envio para nos e nada vai chegar.
  * Para de esperar e mostra o motivo em vez do aviso generico de 45 s; com o stream ja recebido, ele fica (o audio dele
- * continua) e para de pedir VP9 (quem transmite nao vai trocar o codec). Tambem troca o aviso de 45 s, se ele ja saiu.
- * Uma vez por sessao de assistir; com a imagem ja chegando, ignorado.
+ * continua) e para de pedir VP9 (quem transmite nao vai trocar o codec). Tambem troca o aviso de 45 s, se ele ja saiu, e
+ * vale com a imagem ja na tela: o envio que parou no meio (streaming.ts → checkMuted) deixa so a ultima imagem, parada.
+ * Uma vez por sessao de assistir.
  */
 function onStuck(v: ViewerEntry) {
-    const waiting = v.status === "connecting" || v.status === "waiting-first-frame" || (v.status === "error" && !!v.stream && v.firstFrameAt == null);
-    if (v.streamerStuck || !waiting) return;
+    const watching = v.status === "connecting" || v.status === "waiting-first-frame" || v.status === "playing" || (v.status === "error" && !!v.stream && v.firstFrameAt == null);
+    if (v.streamerStuck || !watching) return;
     v.streamerStuck = true;
     fail(v, stuckText(v.peerId), !!v.stream);
 }

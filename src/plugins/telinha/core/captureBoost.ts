@@ -30,6 +30,7 @@ import type { GpuCaptureStatus, GpuPriorityReport, GpuPriorityTarget } from "./c
 import { captureCopyDiagnostics } from "./captureCopy";
 import { rt } from "./context";
 import { pendingRealtimeStop, realtimeTestActive, recoverDiscordGpuBoost, startRealtimeTest, stopRealtimeTest } from "./discordGpuBoost";
+import { evenTrackDiagnostics } from "./evenTrack";
 import { errorText, log } from "./log";
 import { getNativeOrNull } from "./nativeApi";
 
@@ -462,8 +463,8 @@ export function captureBoostNeedsRestart(): boolean {
 /** Para o "Copiar diagnóstico". Nunca lanca (as configuracoes podem nao estar disponiveis). */
 export function captureBoostDiagnostics(): string {
     try {
-        const copy = captureCopyDiagnostics();
-        return `${gpuCaptureDiagnostics(gpuCapture)}${copy ? `; ${copy}` : ""}\n${gpuPriorityDiagnostics()}`;
+        const capture = [gpuCaptureDiagnostics(gpuCapture), evenTrackDiagnostics(), captureCopyDiagnostics()].filter(Boolean).join("; ");
+        return `${capture}\n${gpuPriorityDiagnostics()}`;
     } catch (e) {
         return `captura pela placa de vídeo: diagnóstico indisponível (${e instanceof Error ? e.message : String(e)})`;
     }

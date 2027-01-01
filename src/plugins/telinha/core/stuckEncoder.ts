@@ -66,12 +66,12 @@
 //
 // Uma falha no envio nao desliga o H.265/AV1 de vez (depois da v0.4.10; noteHwOnlySendFailure): o WebRTC trocar sozinho
 // de codec, ou o encoder sair da placa, tira so AQUELE espectador do codec (streaming.ts → checkHwOnly / leaveHwOnly), e os
-// proximos continuam recebendo ele. So a 2a falha do mesmo codec na mesma sessao do Discord grava o "travou"/"saiu da
+// proximos continuam recebendo ele. So a 2a falha do mesmo codec (separada da 1a: SAME_FAILURE_MS) grava o "travou"/"saiu da
 // placa" persistente (como a sonda, que tambem so confirma na 2a rodada). Na live de 18/11 o H.265 da placa falhou 1 vez
 // em 5 subidas iguais de 720p para 1080p, e o "travou" gravado na hora mandou todo espectador novo para o VP9 por CPU. Um
 // envio que TRAVA (noteStuckEncoder: o encoder preso, o perigo de congelar o Discord) continua gravando na hora. Os
-// registros "stream" gravados antes disto (sem `v`) por uma falha so sao descartados uma vez (migrateHwOnlyRecords); os da
-// sonda e os de um envio que travou ficam.
+// registros "stream" de versoes anteriores (`v` menor que HW_ONLY_RECORD_VERSION) que podiam ser engano sao descartados uma
+// vez (migrateHwOnlyRecords); os da sonda e os de um envio que travou ficam.
 
 import { type CodecSetting, settings } from "@plugins/telinha/settings";
 
@@ -176,6 +176,11 @@ export const STUCK_NOTICE_AV1 = "A placa de vídeo travou com AV1. Para não tra
 /** O aviso quando o envio travou ao comecar sem o encoder ser identificado (nada fica marcado): nao culpa codec nenhum. */
 export const stuckNoticeUnknown = (label: string) => `A transmissão para ${label} travou ao começar. Para não travar o Discord, o Telinha não mexe mais nela. `
     + "Reinicie o Discord (feche por completo e abra de novo) para transmitir de novo.";
+/** O aviso de um envio que nao comecou com outro pela placa andando: ela esta cheia, nao travou (nada fica marcado). */
+export const gpuFullNotice = (name: string) => `A placa de vídeo não deu conta de mais um vídeo, e ${name} ficou sem imagem. Quem já assistia continua. `
+    + "Para ele poder assistir, reinicie o Discord (feche por completo e abra de novo).";
+/** O aviso de um envio que parou no meio (streaming.ts → checkMuted), com o nome de todos em que isso aconteceu. */
+export const mutedNotice = (names: string) => `O vídeo para ${names} parou e só volta depois que você reiniciar o Discord (feche por completo e abra de novo).`;
 /** O mesmo aviso com o codec fixado em H.264 nas configuracoes (ai o automatico nao vale). */
 export const STUCK_NOTICE_PINNED = "A placa de vídeo travou com H.264. Para não travar o Discord, o Telinha não mexe mais nesta transmissão. "
     + "Reinicie o Discord (feche por completo e abra de novo) para transmitir de novo. O formato de vídeo está fixado em H.264, mas o H.264 da placa "
@@ -392,9 +397,14 @@ function readSaved(key: keyof PrivateStore): { raw: Record<string, unknown>; at:
     return { raw: r, at: r.at, env: Object.fromEntries(ENV_PARTS.map(([part]) => [part, text(e[part])])) as unknown as EncoderEnv };
 }
 
+/**
+ * Grava so dados puros (copia em JSON): o que vem do store (readSaved → raw) e um Proxy do Vencord, tambem nos objetos de
+ * dentro, e o Vencord recusa gravar um Proxy ("An object could not be cloned"). Foi o que perdeu a suspeita do H.265 na
+ * 0.4.11: saveSuspect espalhava o registro "ok" lido (`{ ...kept.raw, suspect }`) e o `env` dele continuava um Proxy.
+ */
 function save(key: keyof PrivateStore, value: unknown, what: string) {
     try {
-        privateSettings().store[key] = value;
+        privateSettings().store[key] = value == null ? null : JSON.parse(JSON.stringify(value));
     } catch (e) {
         log.warn(`Não deu para salvar nas configurações ${what}: ${errorText(e)}`);
     }
@@ -480,10 +490,11 @@ export function h265StuckRecord(): HwOnlyProbeRecord | null {
 }
 
 /**
- * Versao do registro do H.265/AV1 (campo `v`). Sem ela (ate a v0.4.10), um "stream" podia ser UMA falha no envio; a
- * partir dela, um "stream" so e gravado na 2a falha da sessao ou num envio que travou (migrateHwOnlyRecords).
+ * Versao do registro do H.265/AV1 (campo `v`). Sem ela (ate a v0.4.10), um "stream" podia ser UMA falha no envio. Na 2,
+ * a mesma falha vista por 2 espectadores contava como 2, e o tamanho impar da janela contava como defeito. A partir da 3,
+ * um "stream" so e gravado na 2a falha (separada da 1a: SAME_FAILURE_MS) ou num envio que travou (migrateHwOnlyRecords).
  */
-export const HW_ONLY_RECORD_VERSION = 2;
+export const HW_ONLY_RECORD_VERSION = 3;
 
 function saveHwOnly(codec: HwOnlyCodec, record: HwOnlyProbeRecord) {
     const spec = HW_ONLY[codec];
@@ -524,7 +535,8 @@ function saveSuspect(codec: HwOnlyCodec, suspect: Suspect) {
     const kept = readSaved(spec.key);
     // um "ok" ou "inconclusiva" do mesmo ambiente fica (so ganha o campo); o resto (outro ambiente, "travou") some: a suspeita e a falha mais nova
     const keep = kept && kept.raw.verdict === "ok" && !envChanges(kept.env, suspect.env).length;
-    save(spec.key, keep ? { ...kept.raw, suspect } : { at: suspect.at, env: { ...suspect.env }, verdict: "unknown", detail: "", codec: null, source: "stream", v: HW_ONLY_RECORD_VERSION, suspect },
+    // a versao de agora tambem no "ok" antigo que fica: senao a migracao da proxima sessao tiraria esta suspeita
+    save(spec.key, keep ? { ...kept.raw, suspect, v: HW_ONLY_RECORD_VERSION } : { at: suspect.at, env: { ...suspect.env }, verdict: "unknown", detail: "", codec: null, source: "stream", v: HW_ONLY_RECORD_VERSION, suspect },
         `a suspeita do ${spec.label}`);
 }
 
@@ -536,22 +548,29 @@ function saveSuspect(codec: HwOnlyCodec, suspect: Suspect) {
 const STUCK_DETAIL_RE = /travou numa transmissão|não codificou nenhum quadro em|codificou quadros, mas nenhum saiu deste PC/;
 
 /**
- * Uma vez por sessao (startLocalCaps): descarta o "travou"/"saiu da placa" do H.265/AV1 gravado por UMA falha no envio
- * antes de HW_ONLY_RECORD_VERSION (source "stream", sem `v`, sem ser de um envio que travou). Fica: o da sonda (que ja
- * confirma em 2 rodadas), o "ok", o de um envio que travou (o perigo de congelar o Discord) e todo registro com `v`. O
- * H.264 (Baseline e High) nao e tocado. Devolve os codecs descartados.
+ * Uma vez por sessao (startLocalCaps): descarta o que versoes anteriores a HW_ONLY_RECORD_VERSION (sem `v`, ou menor)
+ * gravaram no H.265/AV1 por engano. O "travou"/"saiu da placa" de um envio (source "stream") que nao travou de verdade sai
+ * inteiro; de um registro que fica (o da sonda, o ok, o de um envio que travou) sai so a suspeita (campo `suspect`), e um
+ * registro que era so a suspeita vira nada. O H.264 (Baseline e High) nao e tocado. Devolve os codecs religados.
  */
 export function migrateHwOnlyRecords(): HwOnlyCodec[] {
     const dropped: HwOnlyCodec[] = [];
     for (const codec of HW_ONLY_CODECS) {
         const spec = HW_ONLY[codec];
         const raw = readSaved(spec.key)?.raw;
-        if (!raw || raw.source !== "stream" || raw.v != null || (raw.verdict !== "broken" && raw.verdict !== "offHw")) continue;
-        if (STUCK_DETAIL_RE.test(typeof raw.detail === "string" ? raw.detail : "")) continue;
-        save(spec.key, null, `o resultado da sonda do ${spec.label}`);
-        dropped.push(codec);
-        log.info(`O ${spec.label} da placa de vídeo estava desligado neste PC por uma falha só num envio (${text(raw.detail, 200) ?? "sem detalhe"}): `
-            + `agora uma falha tira só aquele espectador, então o registro foi descartado e o ${spec.label} volta a ser usado (a sonda dele roda de novo)`);
+        if (!raw || (typeof raw.v === "number" && raw.v >= HW_ONLY_RECORD_VERSION)) continue;
+        const what = `o resultado da sonda do ${spec.label}`;
+        const disabled = raw.source === "stream" && (raw.verdict === "broken" || raw.verdict === "offHw");
+        if (disabled && !STUCK_DETAIL_RE.test(typeof raw.detail === "string" ? raw.detail : "")) {
+            save(spec.key, null, what);
+            dropped.push(codec);
+            log.info(`O ${spec.label} da placa de vídeo estava desligado neste PC por um registro que podia ser engano (uma falha só num envio, ou o `
+                + `tamanho da janela): ${text(raw.detail, 200) ?? "sem detalhe"}. O registro foi descartado e o ${spec.label} volta a ser usado (a sonda dele roda de novo)`);
+        } else if (raw.suspect != null) {
+            const kept = { ...raw };
+            delete kept.suspect;
+            save(spec.key, raw.verdict === "unknown" ? null : kept, what);
+        }
     }
     return dropped;
 }
@@ -656,7 +675,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 export function startLocalCaps(report: (line: string) => void): Promise<void> {
     return started ??= (async () => {
         hold("baseline", true);
-        // antes de qualquer settle do H.265/AV1: o "travou" de uma falha so (ate a v0.4.10) nao vale mais
+        // antes de qualquer settle do H.265/AV1: o que versoes anteriores gravaram por engano nao vale mais
         migrateHwOnlyRecords();
         const measuring = probeLocalCaps();
         const env = await environment();
@@ -1127,8 +1146,25 @@ export function noteAv1Failed(detail: string) {
 /** Falhas no envio (sem travar) que desligam o H.265/AV1 de vez: a 1a so tira aquele espectador e fica salva como suspeita (noteHwOnlySendFailure). */
 const HW_ONLY_FAILURES_TO_CONFIRM = 2;
 
-/** As falhas no envio de cada codec nesta sessao do Discord: quantas e se alguma foi "broken" (nao so "offHw"). */
-const sendFailures: Record<HwOnlyCodec, { count: number; broken: boolean; }> = { h265: { count: 0, broken: false }, av1: { count: 0, broken: false } };
+/** Chamadas do mesmo codec ate este tempo depois do COMECO de uma falha sao a mesma falha (2 espectadores veem o mesmo problema). */
+const SAME_FAILURE_MS = 15_000;
+
+/** As falhas no envio de um codec nesta sessao do Discord: quantas, se alguma foi "broken" (nao so "offHw") e a ultima contada. */
+interface SendFailures {
+    count: number;
+    broken: boolean;
+    last: { at: number; result: HwOnlyFailure; verdict: "broken" | "offHw"; detail: string; } | null;
+}
+
+const noSendFailures = (): SendFailures => ({ count: 0, broken: false, last: null });
+
+const sendFailures: Record<HwOnlyCodec, SendFailures> = { h265: noSendFailures(), av1: noSendFailures() };
+
+/** Grava a 1a falha como suspeita (com o ambiente, quando ele for lido). */
+function noteSuspect(codec: HwOnlyCodec, detail: string, verdict: "broken" | "offHw") {
+    const at = Date.now();
+    void environment().then(env => saveSuspect(codec, { at, env, verdict, detail }));
+}
 
 /** O que noteHwOnlySendFailure fez: "first" = so aquele espectador sai; "confirmed" = desligado de vez neste PC. */
 export type HwOnlyFailure = "first" | "confirmed";
@@ -1141,27 +1177,48 @@ export type HwOnlyFailure = "first" | "confirmed";
  * A suspeita sobrevive ao Discord reiniciar (um encoder sempre quebrado, com 1 espectador por sessao, nao escapa). A 2a falha
  * do mesmo codec confirma, na mesma sessao ou numa seguinte com o MESMO ambiente (outro driver/Chromium/placa recomeca a
  * contagem): noteHwOnlyFailed ("broken" se alguma das falhas foi "broken"; senao "offHw"). O detalhe salvo e o da 2a.
+ * Chamadas ate SAME_FAILURE_MS depois do comeco de uma falha sao ela mesma: nao somam e devolvem o mesmo resultado, sem
+ * gravar de novo (so um "broken" depois de um "offHw" regrava o que foi salvo, como "broken").
  */
 export function noteHwOnlySendFailure(codec: HwOnlyCodec, detail: string, verdict: "broken" | "offHw" = "broken"): HwOnlyFailure {
     const f = sendFailures[codec];
-    f.count++;
     if (verdict === "broken") f.broken = true;
+    const { last } = f;
+    if (last && Date.now() - last.at <= SAME_FAILURE_MS) {
+        if (verdict === "broken" && last.verdict === "offHw") {
+            last.verdict = "broken";
+            if (last.result === "first") noteSuspect(codec, last.detail, "broken");
+            else noteHwOnlyFailed(codec, last.detail, "broken");
+        }
+        return last.result;
+    }
+    f.count++;
     // a suspeita de uma sessao anterior vale se o ambiente e o mesmo (envNow ainda lendo = desconhecido: so a contagem desta sessao)
     const earlier = envNow ? readSuspect(codec) : null;
     const prior = earlier && !envChanges(earlier.env, envNow!).length ? earlier : null;
     if (f.count < HW_ONLY_FAILURES_TO_CONFIRM && !prior) {
         hwOnlyNotes[codec] = `falhou uma vez num envio nesta sessão (${detail.slice(0, 200)}); só aquele espectador saiu, desliga de vez se falhar de novo`;
-        void environment().then(env => saveSuspect(codec, { at: Date.now(), env, verdict, detail: detail.slice(0, HW_ONLY_DETAIL_MAX) }));
+        const cut = detail.slice(0, HW_ONLY_DETAIL_MAX);
+        f.last = { at: Date.now(), result: "first", verdict, detail: cut };
+        noteSuspect(codec, cut, verdict);
         return "first";
     }
     const mark = prior && f.count < HW_ONLY_FAILURES_TO_CONFIRM ? " [2ª falha, confirmada de uma sessão anterior]" : " [2ª falha nesta sessão]";
-    noteHwOnlyFailed(codec, detail.slice(0, HW_ONLY_DETAIL_MAX - mark.length) + mark, f.broken || prior?.verdict === "broken" ? "broken" : "offHw");
+    const marked = detail.slice(0, HW_ONLY_DETAIL_MAX - mark.length) + mark;
+    const confirmed = f.broken || prior?.verdict === "broken" ? "broken" : "offHw";
+    f.last = { at: Date.now(), result: "confirmed", verdict: confirmed, detail: marked };
+    noteHwOnlyFailed(codec, marked, confirmed);
     return "confirmed";
+}
+
+/** A contagem de falhas no envio do codec recomeca (sessao nova, ou o botao). */
+function resetSendFailures(codec: HwOnlyCodec) {
+    sendFailures[codec] = noSendFailures();
 }
 
 /** Para os testes: zera a contagem de falhas no envio (uma sessao nova do Discord). */
 export function resetHwOnlySendFailuresForTests() {
-    for (const codec of HW_ONLY_CODECS) sendFailures[codec] = { count: 0, broken: false };
+    HW_ONLY_CODECS.forEach(resetSendFailures);
 }
 
 /**
@@ -1229,6 +1286,8 @@ let h265ForgetPending = false;
  */
 function forgetHwOnly(codec: HwOnlyCodec) {
     const spec = HW_ONLY[codec];
+    // tambem com o "travou" salvo: senao, depois do 1o desligamento, qualquer queda desligaria de novo ate reiniciar
+    resetSendFailures(codec);
     // "offHw" (o Chromium caiu para o software) o botao esquece; so o "travou" de verdade fica
     if (hwOnlyProbeRecord(codec)?.verdict !== "broken") {
         save(spec.key, null, `o resultado da sonda do ${spec.label}`);

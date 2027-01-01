@@ -10,7 +10,27 @@
 // (o "munging" da descricao local e que esta sendo descontinuado).
 //
 // Por que funciona: no libwebrtc, o codec e os limites de bitrate de ENVIO saem da descricao remota
-// (o primeiro codec da lista do outro lado que nos suportamos; x-google-* do fmtp desse codec).
+// (o primeiro codec da lista do outro lado que nos suportamos; x-google-* do fmtp desse codec). Os OUTROS da lista sao a
+// reserva dele: se o encoder falha, o WebRTC passa sozinho para o proximo (VP9, VP8: o processador). Por isso, num envio que
+// tem que sair da placa, a lista so leva o codec decidido (GPU_ONLY_LIST, RemoteSdpPlan.gpuOnly).
+
+/**
+ * O VP8/VP9 so vai ao ar com o VP9 escolhido na mao: liga a lista curta (sdp.ts, peerConnection.ts) e tudo o que depende
+ * dela em streaming.ts (sem o acerto do tamanho pronto nao transmite, troca de codec renegociando, vigia do envio mudo). Deu
+ * problema numa live: `false` aqui volta a negociacao e esses vigias ao que eram na 0.4.18 (o VP9 logo depois na lista, e o
+ * espectador sai no tick seguinte). O acerto do tamanho (core/evenTrack.ts) e as escalas dele continuam ligados.
+ */
+const GPU_ONLY_LIST = true;
+let gpuOnlyOverride: boolean | null = null;
+
+export function gpuOnlyList(): boolean {
+    return gpuOnlyOverride ?? GPU_ONLY_LIST;
+}
+
+/** So para testes: liga/desliga a lista curta (null = GPU_ONLY_LIST). */
+export function setGpuOnlyListForTests(on: boolean | null) {
+    gpuOnlyOverride = on;
+}
 
 export type VideoCodecName = "h264" | "h265" | "vp8" | "vp9" | "av1";
 
@@ -114,6 +134,19 @@ export interface RemoteSdpPlan {
     /** H.264 High: o perfil Baseline da placa, logo depois do High (se o outro lado nao tiver High, fica ele, nunca o 42e01f) */
     h264Backup?: string | null;
     /**
+     * nas m-sections de videoMids a lista so fica com o codec decidido e os auxiliares dele (gpuPayloads, keepOnly): o WebRTC
+     * nao tem para onde trocar sozinho. So com quadros que nunca sao impares (streaming.ts): H.265 sozinho na lista com um
+     * quadro impar derruba o Discord de quem transmite (core/evenTrack.ts)
+     */
+    gpuOnly?: boolean;
+    /**
+     * gpuOnly, so quando a descricao e uma OFERTA: o que ele envia em cada m-section (mid → codec), pela marca dele
+     * (takeGpuMarks). A nossa resposta sai do que a oferta lista, entao tirar um codec daqui tira dele tambem: na m-section em
+     * que ele manda video, o codec da marca fica junto do nosso, e sem marca (versao antiga, VP9 na mao) ela fica inteira.
+     * Ausente = uma resposta: tirar dela so muda o que NOS enviamos (conferido: ele segue em VP9 na mesma m-section)
+     */
+    offerMarks?: ReadonlyMap<string, VideoCodecName>;
+    /**
      * x-google-start/max-bitrate em kbps nos codecs de video reais de TODAS as m-sections de video (as que enviamos e as que
      * so recebemos): a banda da conexao e uma so, e cada m-section de video reaplica a dela quando o codec muda; uma sem o
      * inicio no meio faria a proxima com ele reiniciar a estimativa (streaming.ts → START_KBPS)
@@ -127,6 +160,8 @@ export interface MungeResult {
     changes: string[];
     /** observacoes sem mudanca (ex.: codec escolhido ausente do outro lado) */
     notes: string[];
+    /** gpuOnly: o outro lado nao oferece o codec decidido numa m-section em que enviamos (fica inteira: quem chama nao envia) */
+    missing?: true;
 }
 
 interface Rtpmap {
@@ -210,6 +245,100 @@ function reorderVideoCodecs(lines: string[], codec: VideoCodecName, h264Profile:
     return `${wantedName}${hwFirst ? ` (perfil ${h264Profile})` : backupFirst ? ` (perfil ${backup})` : ""} primeiro`;
 }
 
+/**
+ * O H.264 que a placa codifica: packetization-mode=1 e nunca o Constrained Baseline (42e01f), que cai no OpenH264 (o
+ * processador; core/codec.ts).
+ */
+const isHwH264 = (fmtp: string) => isPacketizationMode1(fmtp) && !sameH264Profile(h264ProfileLevelId(fmtp), "42e01f");
+
+/**
+ * gpuOnly: os payloads de video que ficam na lista, o preferido primeiro. H.265/AV1: o Main dele (sem ele, as variantes que
+ * houver); sem nenhuma, a reserva H.264 da placa da decisao. H.264: o perfil da placa e o Baseline de reserva (sem eles, as
+ * outras variantes da placa). Vazio = o outro lado nao oferece nada que a decisao mande.
+ */
+function gpuPayloads(lines: string[], pts: string[], { codec, h264Profile, h264Backup }: Pick<RemoteSdpPlan, "codec" | "h264Profile" | "h264Backup">): string[] {
+    const names = new Map(parseRtpmaps(lines).map(r => [r.pt, r.name.toUpperCase()]));
+    const fmtp = (pt: string) => lines[fmtpIndex(lines, pt)] ?? "";
+    const of = (name: string, rank: (fmtp: string) => number) => pts.filter(pt => names.get(pt) === name).sort((a, b) => rank(fmtp(a)) - rank(fmtp(b)));
+    if (isHwOnlyCodec(codec)) {
+        const all = of(CODEC_RTP_NAME[codec], f => hwOnlyRank(codec, f));
+        const main = all.filter(pt => hwOnlyRank(codec, fmtp(pt)) === 0);
+        if (all.length) return main.length ? main : all;
+        if (!h264Profile) return [];
+    }
+    const chosen = [h264Profile, h264Backup];
+    const h264 = of("H264", f => h264Rank(f, h264Profile, sameH264Profile(h264Profile, h264Backup) ? null : h264Backup));
+    const wanted = h264.filter(pt => isPacketizationMode1(fmtp(pt)) && chosen.some(p => sameH264Profile(p, h264ProfileLevelId(fmtp(pt)))));
+    return wanted.length ? wanted : h264.filter(pt => isHwH264(fmtp(pt)));
+}
+
+/**
+ * Deixa na m-section so os payloads `keep` (nesta ordem), os auxiliares (red, ulpfec, flexfec) e o rtx de cada um que ficou:
+ * o resto sai da linha m= e perde rtpmap, fmtp e rtcp-fb. Devolve a mudanca para o log, ou null se ja estava assim.
+ */
+function keepOnly(lines: string[], keep: string[]): string | null {
+    const parts = lines[0].split(" ");
+    const names = new Map(parseRtpmaps(lines).map(r => [r.pt, r.name.toLowerCase()]));
+    const aptOf = (pt: string) => /[ ;]apt=(\d+)/.exec(lines[fmtpIndex(lines, pt)] ?? "")?.[1];
+    const stay = new Set(keep);
+    for (const pt of parts.slice(3)) if (/^(red|ulpfec|flexfec)/.test(names.get(pt) ?? "")) stay.add(pt);
+    for (const pt of parts.slice(3)) if (names.get(pt) === "rtx" && stay.has(aptOf(pt) ?? "")) stay.add(pt);
+    const next = [...parts.slice(0, 3), ...keep, ...parts.slice(3).filter(pt => stay.has(pt) && !keep.includes(pt))].join(" ");
+    if (next === lines[0]) return null;
+    lines[0] = next;
+    const gone = parts.slice(3).filter(pt => !stay.has(pt));
+    for (let i = lines.length - 1; i > 0; i--) {
+        const pt = /^a=(?:rtpmap|fmtp|rtcp-fb):(\d+) /.exec(lines[i])?.[1];
+        if (pt && gone.includes(pt)) lines.splice(i, 1);
+    }
+    const nameOf = (pt: string) => (names.get(pt) ?? pt).toUpperCase();
+    const kept = new Set(keep.map(nameOf));
+    const out = new Set(gone.map(nameOf).filter(n => n !== "RTX" && !kept.has(n)));
+    return `só ${[...kept].join("/")} na lista${out.size ? ` (fora: ${[...out].join("/")})` : ""}`;
+}
+
+/** O outro lado manda video nesta m-section (sem direcao escrita vale sendrecv). */
+const remoteSends = (lines: string[]) => !lines.some(l => /^a=(recvonly|inactive)\s*$/.test(l));
+
+/**
+ * A marca do Telinha numa m-section de video da OFERTA que sai pela sinalizacao: "eu envio aqui, pela placa, em X, e a minha
+ * lista ja e so ele". Quem recebe pode entao tirar o resto da oferta sem tirar o codec de ninguem (RemoteSdpPlan.offerMarks).
+ * Nunca chega num setLocal/RemoteDescription nosso (peerConnection.ts); uma versao antiga a recebe crua, e o Chromium ignora
+ * atributo desconhecido.
+ */
+const GPU_MARK = "a=x-telinha-gpu:";
+/** Os valores aceitos: o da marca vem da rede, so e comparado com estes. */
+const MARK_CODECS: readonly VideoCodecName[] = ["h265", "av1", "h264"];
+
+/** As m-sections do SDP, cada uma a partir da linha m= (a 1a parte e o cabecalho). Juntar de volta da o mesmo texto. */
+const splitSections = (sdp: string) => sdp.split(/^(?=m=)/m);
+const midOf = (section: string) => /^a=mid:(\S+)/m.exec(section)?.[1] ?? null;
+
+/** Poe a marca nas m-sections de video `mids` (as em que enviamos). */
+export function addGpuMarks(sdp: string, mids: ReadonlySet<string>, codec: VideoCodecName | null): string {
+    if (!codec || !MARK_CODECS.includes(codec)) return sdp;
+    return splitSections(sdp).map(s => s.startsWith("m=video") && mids.has(midOf(s) ?? "")
+        ? s.replace(/^(a=mid:[^\r\n]*)(\r?\n)/m, (_, line, eol) => `${line}${eol}${GPU_MARK}${CODEC_RTP_NAME[codec]}${eol}`) : s).join("");
+}
+
+/** Le as marcas (mid → codec; so os valores de MARK_CODECS, so em m-section de video) e as tira do SDP. */
+export function takeGpuMarks(sdp: string): { sdp: string; marks: Map<string, VideoCodecName>; } {
+    const marks = new Map<string, VideoCodecName>();
+    if (!sdp.includes(GPU_MARK)) return { sdp, marks };
+    for (const section of splitSections(sdp)) {
+        const mid = midOf(section);
+        const value = section.split(/\r?\n/).find(l => l.startsWith(GPU_MARK))?.slice(GPU_MARK.length);
+        const codec = MARK_CODECS.find(c => CODEC_RTP_NAME[c] === value);
+        if (section.startsWith("m=video") && mid && codec) marks.set(mid, codec);
+    }
+    return { sdp: sdp.split(/(?<=\n)/).filter(l => !l.startsWith(GPU_MARK)).join(""), marks };
+}
+
+/** Os mids das m-sections de video do SDP. */
+export function videoMidsOf(sdp: string): Set<string> {
+    return new Set(splitSections(sdp).filter(s => s.startsWith("m=video")).map(midOf).filter((m): m is string => !!m));
+}
+
 function addVideoBitrate(lines: string[], startKbps: number, maxKbps: number): string | null {
     const params = `x-google-start-bitrate=${startKbps};x-google-max-bitrate=${maxKbps}`;
     const touched: string[] = [];
@@ -259,6 +388,7 @@ export function mungeRemoteSdp(sdp: string, plan: RemoteSdpPlan): MungeResult {
 
     const changes: string[] = [];
     const notes: string[] = [];
+    let missing: true | undefined;
     for (const lines of sections) {
         const kind = /^m=(\w+)/.exec(lines[0])?.[1];
         const mid = lines.find(l => l.startsWith("a=mid:"))?.slice(6).trim();
@@ -266,7 +396,17 @@ export function mungeRemoteSdp(sdp: string, plan: RemoteSdpPlan): MungeResult {
 
         if (kind === "video") {
             if (plan.codec && plan.videoMids.has(mid)) {
-                const c = reorderVideoCodecs(lines, plan.codec, plan.h264Profile, plan.h264Backup, notes);
+                const pts = lines[0].split(" ").slice(3);
+                const ours = plan.gpuOnly ? gpuPayloads(lines, pts, plan) : [];
+                if (plan.gpuOnly && !ours.length) missing = true;
+                // o que ele envia aqui e tem que continuar na lista; null = ele envia e nao disse em que: a oferta fica inteira
+                let his: string[] | null = [];
+                if (plan.offerMarks && remoteSends(lines)) {
+                    const mark = plan.offerMarks.get(mid);
+                    his = mark ? gpuPayloads(lines, pts, { codec: mark }) : null;
+                }
+                const c = ours.length && his ? keepOnly(lines, [...new Set([...ours, ...his])])
+                    : reorderVideoCodecs(lines, plan.codec, plan.h264Profile, plan.h264Backup, notes);
                 if (c) changes.push(`mid ${mid}: ${c}`);
             }
             if (plan.bitrate) {
@@ -279,6 +419,6 @@ export function mungeRemoteSdp(sdp: string, plan: RemoteSdpPlan): MungeResult {
         }
     }
 
-    if (!changes.length) return { sdp, changes, notes };
-    return { sdp: [...head, ...sections.flat()].join(eol), changes, notes };
+    const result: Omit<MungeResult, "sdp"> = { changes, notes, ...(missing ? { missing } : {}) };
+    return { sdp: changes.length ? [...head, ...sections.flat()].join(eol) : sdp, ...result };
 }

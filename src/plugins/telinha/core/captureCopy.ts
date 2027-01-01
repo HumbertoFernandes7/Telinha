@@ -117,7 +117,7 @@ export interface CaptureCopyEnv {
  * Uma RTCPeerConnection nunca negociada com a faixa ORIGINAL: o envio do WebRTC criado no addTrack pede um quadro novo ao
  * capturador quando a tela fica parada (ver o topo). Nao codifica nem manda nada (nunca ha oferta). null = indisponivel.
  */
-function refreshHolder(env: CaptureCopyEnv, source: MediaStreamTrack): { close(): void; } | null {
+export function refreshHolder(env: CaptureCopyEnv, source: MediaStreamTrack): { close(): void; } | null {
     if (typeof env.RTCPeerConnection !== "function") return null;
     try {
         const pc = new env.RTCPeerConnection();
@@ -166,7 +166,7 @@ export const COPY_LOG_MS = 30_000;
  * abertas a copia derrubava o envio (God of War: 27 → 11 fps, 79% dos quadros recusados); o codigo fica para testes.
  */
 export const COPY_ON_ARRIVAL = false;
-const POLL_MS = 2000;
+export const POLL_MS = 2000;
 
 const METHOD_TEXT: Record<CopyMethod, string> = { webgpu: "WebGPU", canvas2d: "canvas 2D" };
 
@@ -177,7 +177,7 @@ let lastUnavailable: string | null = null;
 let envOverride: CaptureCopyEnv | null = null;
 let copyOnOverride: boolean | null = null;
 
-function browserEnv(): CaptureCopyEnv {
+export function browserEnv(): CaptureCopyEnv {
     if (envOverride) return envOverride;
     const g = globalThis as any;
     return {
@@ -197,24 +197,24 @@ function utf8Base64(text: string): string {
     return btoa(bin);
 }
 
-/** O Worker com o codigo da copia: blob: e, se o CSP recusar, data:. Lanca se nenhum der. */
-function newWorker(env: CaptureCopyEnv): { worker: Worker; release(): void; } {
+/** O Worker com o codigo da copia (ou `source`: core/evenTrack.ts): blob: e, se o CSP recusar, data:. Lanca se nenhum der. */
+export function newWorker(env: CaptureCopyEnv, source = COPY_WORKER_SOURCE): { worker: Worker; release(): void; } {
     const W = env.Worker!;
     let url: string | null = null;
     try {
         if (env.createObjectURL) {
-            url = env.createObjectURL(new Blob([COPY_WORKER_SOURCE], { type: "text/javascript;charset=utf-8" }));
+            url = env.createObjectURL(new Blob([source], { type: "text/javascript;charset=utf-8" }));
             const u = url;
             return { worker: new W(u), release: () => env.revokeObjectURL?.(u) };
         }
     } catch {
         if (url) env.revokeObjectURL?.(url);
     }
-    return { worker: new W("data:text/javascript;base64," + utf8Base64(COPY_WORKER_SOURCE)), release: () => { } };
+    return { worker: new W("data:text/javascript;base64," + utf8Base64(source)), release: () => { } };
 }
 
 /** A proxima mensagem do Worker de um destes tipos (ou o erro dele), ate `ms`. */
-function nextMessage(worker: Worker, types: string[], ms: number): Promise<any> {
+export function nextMessage(worker: Worker, types: string[], ms: number): Promise<any> {
     return new Promise((resolve, reject) => {
         const done = (fn: () => void) => {
             clearTimeout(timer);

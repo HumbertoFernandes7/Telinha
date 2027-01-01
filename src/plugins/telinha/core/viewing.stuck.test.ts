@@ -127,7 +127,7 @@ test("a conexao com ele cai depois do aviso (ele recusa renegociar a conexao tra
     assert.equal(v?.status, "ended");
 });
 
-test("com a imagem chegando, o aviso e ignorado; sem sessao para esse peer, tambem", async t => {
+test("com a imagem ja na tela (o envio dele parou no meio): a frase da placa, o stream fica; sem sessao para esse peer, ignorado", async t => {
     const clock = useFakeClock(t);
     stuck();
     const pc = addStreamer(room, "peerA");
@@ -138,5 +138,14 @@ test("com a imagem chegando, o aviso e ignorado; sem sessao para esse peer, tamb
     await clock.tickAsync(600, 150);
     assert.equal((await viewerOf("peerA"))?.status, "playing");
     stuck();
-    assert.equal((await viewerOf("peerA"))?.status, "playing");
+    let v = await viewerOf("peerA");
+    assert.deepEqual([v?.status, v?.error], ["error", STUCK]);
+    assert.ok(v?.stream === stream, "o audio dele continua");
+    // as estatisticas (com os quadros de antes) nao desfazem o aviso
+    sampleStats();
+    await clock.tickAsync(3000, 150);
+    sampleStats();
+    await clock.tickAsync(300, 150);
+    v = await viewerOf("peerA");
+    assert.deepEqual([v?.status, v?.error], ["error", STUCK]);
 });

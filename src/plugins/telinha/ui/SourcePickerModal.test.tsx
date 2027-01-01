@@ -446,7 +446,7 @@ describe("SourcePickerModal: aceleracao de hardware do Discord", () => {
 
 describe("SourcePickerModal: Trocar com a captura bloqueada (streaming.ts → recaptureLock)", () => {
     const STARTING = "A qualidade pode mudar assim que o vídeo começar a sair para todos (alguns segundos)";
-    const STUCK = "A placa de vídeo travou num envio: a qualidade só pode mudar depois de reiniciar o Discord";
+    const STUCK = "Um envio ficou parado na placa de vídeo: a qualidade só pode mudar depois de reiniciar o Discord";
 
     beforeEach(() => {
         resetVencordFakes();

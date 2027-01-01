@@ -13,7 +13,7 @@
 // Rodar:  pnpm test:file src/plugins/telinha/core/stuckEncoder.h265.test.ts  (todos: pnpm test:unit)
 
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { after, before, describe, test, type TestContext } from "node:test";
 
 import { getEventLog, type TelinhaEvent } from "@plugins/telinha/store";
 import { eventually } from "@test/fakes/clock";
@@ -437,7 +437,8 @@ describe("falhas no ar e o botao", () => {
 });
 
 describe("falhas no envio sem travar (noteHwOnlySendFailure): so a 2a da sessao desliga o H.265 de vez", () => {
-    test("1a falha: so nesta sessao (nada salvo, o H.265 continua para os proximos); 2a: travou salvo (source stream, com a versao e a marca)", async () => {
+    test("1a falha: so nesta sessao (nada salvo, o H.265 continua para os proximos); 2a: travou salvo (source stream, com a versao e a marca)", async t => {
+        t.mock.timers.enable({ apis: ["Date"], now: AT });
         resetHwOnlySendFailuresForTests();
         pluginSettings.set("hwH265Probe", { at: AT, env: NV_ENV, verdict: "ok", detail: "x", codec: CODEC });
         settleH265(NV_ENV, 0);
@@ -448,6 +449,7 @@ describe("falhas no envio sem travar (noteHwOnlySendFailure): so a 2a da sessao 
         assert.equal(h265ProbeRecord()?.verdict, "ok", "nada salvo");
         assert.match(h265Line()!, /sonda WebCodecs H\.265: falhou uma vez num envio nesta sessão \(o WebRTC trocou o H\.265 por VP9 numa transmissão \(theeux\)\); só aquele espectador saiu, desliga de vez se falhar de novo; /);
 
+        t.mock.timers.tick(16_000);
         assert.equal(noteHwOnlySendFailure("h265", "o WebRTC trocou o H.265 por VP9 numa transmissão (gupi)"), "confirmed");
         assert.equal(getLocalCaps().h265ProbeOk, false, "a 2a desliga agora");
         await eventually(() => h265ProbeRecord()?.verdict === "broken");
@@ -458,7 +460,9 @@ describe("falhas no envio sem travar (noteHwOnlySendFailure): so a 2a da sessao 
         assert.equal(stuckRecord(), null, "o H.264 nao leva a culpa");
     });
 
-    test("depois de confirmado, outra falha grava de novo; o detalhe longo e cortado para caber a marca (300 caracteres)", async () => {
+    test("depois de confirmado, outra falha grava de novo; o detalhe longo e cortado para caber a marca (300 caracteres)", async t => {
+        // o episodio confirmado do teste anterior ja passou
+        t.mock.timers.enable({ apis: ["Date"], now: AT + 60_000 });
         const long = "z".repeat(400);
         assert.equal(noteHwOnlySendFailure("h265", long), "confirmed");
         await eventually(() => h265ProbeRecord()?.detail.startsWith("zzz") === true);
@@ -540,6 +544,24 @@ describe("a 1a falha no envio fica salva como suspeita; a proxima, em outra sess
         assert.equal(raw()?.suspect, undefined);
     });
 
+    test("o ok lido do store e um Proxy do Vencord (tambem o env): a suspeita e gravada so com dados clonaveis (0.4.11: 'An object could not be cloned')", async () => {
+        const proxied = { at: AT, env: new Proxy({ ...NV_ENV }, {}), verdict: "ok", detail: "x", codec: CODEC, source: "probe", v: 2 };
+        pluginSettings.set("hwH265Probe", new Proxy(proxied, {}));
+        assert.throws(() => structuredClone({ ...(pluginSettings.get("hwH265Probe") as object) }), /could not be cloned/, "o espalhado continua com o env Proxy");
+        newSession();
+        const since = logMark();
+        assert.equal(noteHwOnlySendFailure("h265", "falha clonavel"), "first");
+        await eventually(() => suspectOf()?.detail === "falha clonavel");
+        const saved = structuredClone(raw());
+        assert.deepEqual({ ...saved, suspect: { ...(saved!.suspect as object), at: 0 } }, {
+            at: AT, env: NV_ENV, verdict: "ok", detail: "x", codec: CODEC, source: "probe", v: HW_ONLY_RECORD_VERSION,
+            suspect: { at: 0, env: NV_ENV, verdict: "broken", detail: "falha clonavel" }
+        });
+        assert.ok(!since().some(l => l.includes("Não deu para salvar")), since().join("\n"));
+        pluginSettings.set("hwH265Probe", null);
+        newSession();
+    });
+
     test("\"Tentar a placa de vídeo de novo\" limpa a suspeita (sozinha ou junto de um ok)", () => {
         const suspect = { at: AT, env: NV_ENV, verdict: "broken", detail: "s" };
         for (const record of [
@@ -568,5 +590,82 @@ describe("a 1a falha no envio fica salva como suspeita; a proxima, em outra sess
         await eventually(() => h265ProbeRecord()?.verdict === "broken");
         pluginSettings.set("hwH265Probe", null);
         newSession();
+    });
+});
+
+// Com 2 espectadores o mesmo problema chama noteHwOnlySendFailure 2 vezes em menos de 1 s: e UMA falha.
+describe("chamadas ate 15 s do comeco de uma falha sao a mesma falha", () => {
+    const raw = () => pluginSettings.get("hwH265Probe") as Record<string, unknown> | null;
+    const suspectOf = () => raw()?.suspect as { verdict: string; detail: string; } | undefined;
+    const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+    const OK = { at: AT, env: NV_ENV, verdict: "ok", detail: "x", codec: CODEC, source: "probe", v: HW_ONLY_RECORD_VERSION };
+    const start = (t: TestContext) => {
+        t.mock.timers.enable({ apis: ["Date"], now: AT });
+        resetHwOnlySendFailuresForTests();
+        pluginSettings.set("hwH265Probe", OK);
+        setH265ProbeOk(true);
+    };
+
+    test("2 falhas juntas: \"first\" nas duas, o H.265 continua; a janela conta do comeco (14 s: a mesma; 16 s: confirma)", async t => {
+        start(t);
+        assert.equal(noteHwOnlySendFailure("h265", "a"), "first");
+        assert.equal(noteHwOnlySendFailure("h265", "b"), "first");
+        await eventually(() => suspectOf() !== undefined);
+        t.mock.timers.tick(14_000);
+        assert.equal(noteHwOnlySendFailure("h265", "c"), "first", "a suspeita do proprio episodio nao conta como anterior");
+        await settle();
+        assert.equal(suspectOf()?.detail, "a", "sem gravar de novo");
+        assert.equal(getLocalCaps().h265ProbeOk, true);
+        t.mock.timers.tick(2_000);
+        assert.equal(noteHwOnlySendFailure("h265", "d"), "confirmed", "a chamada dos 14 s nao estendeu o episodio");
+        assert.equal(getLocalCaps().h265ProbeOk, false);
+        await eventually(() => h265ProbeRecord()?.verdict === "broken");
+    });
+
+    test("broken depois de offHw no mesmo episodio: o que foi gravado vira broken (a suspeita e o confirmado)", async t => {
+        start(t);
+        assert.equal(noteHwOnlySendFailure("h265", "1", "offHw"), "first");
+        assert.equal(noteHwOnlySendFailure("h265", "2"), "first");
+        await eventually(() => suspectOf()?.verdict === "broken");
+        assert.equal(suspectOf()?.detail, "1");
+
+        resetHwOnlySendFailuresForTests();
+        pluginSettings.set("hwH265Probe", OK);
+        assert.equal(noteHwOnlySendFailure("h265", "1", "offHw"), "first");
+        await eventually(() => suspectOf() !== undefined);
+        t.mock.timers.tick(16_000);
+        assert.equal(noteHwOnlySendFailure("h265", "2", "offHw"), "confirmed");
+        await eventually(() => h265ProbeRecord()?.verdict === "offHw");
+        assert.equal(noteHwOnlySendFailure("h265", "3"), "confirmed");
+        await eventually(() => h265ProbeRecord()?.verdict === "broken");
+        assert.equal(h265ProbeRecord()?.detail, "2 [2ª falha nesta sessão]");
+    });
+
+    test("episodio confirmado repetido devolve \"confirmed\" sem gravar de novo", async t => {
+        start(t);
+        assert.equal(noteHwOnlySendFailure("h265", "1"), "first");
+        t.mock.timers.tick(16_000);
+        assert.equal(noteHwOnlySendFailure("h265", "2"), "confirmed");
+        await eventually(() => h265ProbeRecord()?.verdict === "broken");
+        pluginSettings.set("hwH265Probe", OK);
+        t.mock.timers.tick(1_000);
+        assert.equal(noteHwOnlySendFailure("h265", "3"), "confirmed");
+        await settle();
+        assert.deepEqual(raw(), OK);
+    });
+
+    test("o botao zera a contagem, mesmo com o travou salvo: a proxima falha e a 1a", async t => {
+        start(t);
+        assert.equal(noteHwOnlySendFailure("h265", "1"), "first");
+        t.mock.timers.tick(16_000);
+        assert.equal(noteHwOnlySendFailure("h265", "2"), "confirmed");
+        await eventually(() => h265ProbeRecord()?.verdict === "broken");
+        forgetStuckEncoder();
+        assert.equal(h265ProbeRecord()?.verdict, "broken", "o travou salvo fica");
+        t.mock.timers.tick(1_000);
+        assert.equal(noteHwOnlySendFailure("h265", "3"), "first");
+        await eventually(() => suspectOf()?.detail === "3");
+        resetHwOnlySendFailuresForTests();
+        pluginSettings.set("hwH265Probe", null);
     });
 });
