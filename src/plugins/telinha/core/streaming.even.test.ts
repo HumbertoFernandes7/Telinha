@@ -5,7 +5,7 @@
  */
 
 // Testes do acerto do tamanho dos quadros dentro da transmissao (core/streaming.ts + core/evenTrack.ts), com o navegador
-// falso (test/fakes/captureCopy.ts): quando liga (textura + janela, ou tela impar), quem usa a faixa corrigida (envios e
+// falso (test/fakes/captureCopy.ts): quando liga (janela; tela, screenGoesDirect), quem usa a faixa corrigida (envios e
 // previa) e quem continua na original, a falha (a transmissao para; a original nunca vai para um envio), entrar, sair e
 // trocar de fonte, o multiplo e a escala da familia dele (a antiga num tamanho novo nunca da impar), a preferencia que impede o
 // WebRTC de reduzir sozinho no H.265/AV1, a culpa do H.265 e a peca parada no checkStall.
@@ -19,6 +19,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 
 import { getLocalPreviewStream } from "@plugins/telinha/actions";
 import { getState } from "@plugins/telinha/store";
+import { installWebAudio } from "@test/fakes/audio";
 import { type FakeCopyEnv, fakeCopyEnv, type FakeCopyWorker } from "@test/fakes/captureCopy";
 import { installNative } from "@test/fakes/native";
 import { pluginSettings } from "@test/fakes/vencord";
@@ -37,7 +38,7 @@ import { type EvenTrackStats, FIRST_FRAME_MS, resetEvenTrackForTests } from "./e
 import { isContained } from "./peerConnection";
 import { paddedSide, scaledSize } from "./quality/levels";
 import { setGpuOnlyListForTests } from "./sdp";
-import { EVEN_MISSING_TEXT, H264_STALL_MS, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
+import { EVEN_MISSING_TEXT, H264_STALL_MS, QUALITY, screenGoesDirect, screenMultiple, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
 import { resetHwOnlySendFailuresForTests } from "./stuckEncoder";
 
 const TEXTURE_ON = { loader: true, build: 26300, supported: true, saved: true, requested: true, applied: true, loaderNote: null, enableFeatures: null, saveError: null };
@@ -190,6 +191,9 @@ afterEach(async () => {
     await turns();
 });
 
+/** O acerto do tamanho nao liga (a leitura do 1o quadro da tela, sim). */
+const noGenerator = () => setCaptureCopyEnvForTests({ ...fake.env, MediaStreamTrackGenerator: undefined });
+
 describe("acerto do tamanho: quando liga", () => {
     for (const [what, width, height] of [["ímpar", 1219, 800], ["par que não é múltiplo de 12", 1280, 720], ["múltiplo de 12", 1920, 1080]] as const) {
         test(`janela em tamanho ${what} (${width}x${height}): os envios e a prévia usam a faixa corrigida; o resto fica na original`, async () => {
@@ -219,9 +223,27 @@ describe("acerto do tamanho: quando liga", () => {
         });
     }
 
-    for (const [width, height] of [[2560, 1440], [1366, 768]]) {
-        test(`tela em tamanho par (${width}x${height}): nada muda, a captura vai direto`, async () => {
-            await start(width, height, screenOptions());
+    test("a regra da tela: direto só se é par e cabe com folga no limite, ou é o tamanho exato dele a partir de 1080p", () => {
+        for (const [width, height, quality, direct] of [
+            [1920, 1080, "1080p60", true], [2560, 1440, "1440p60", true], [1366, 768, "1080p60", true], [1920, 1080, "1440p60", true],
+            [1280, 720, "720p60", false], [405, 720, "720p60", false], [608, 1080, "1080p60", false], [608, 1080, "720p60", false],
+            [1728, 1080, "1080p60", false], [1920, 804, "1080p60", false], [2560, 1067, "1440p60", false], [1365, 768, "1080p60", false]
+        ] as const) assert.equal(screenGoesDirect({ width, height }, QUALITY[quality]), direct, `${width}x${height} em ${quality}`);
+    });
+
+    test("o múltiplo da tela: 8 em 720p, para o 1280x720 comum seguir intacto; nas outras, pela altura real", () => {
+        for (const [width, height, quality, multiple, out] of [
+            [1280, 720, "720p60", 8, [1280, 720]], [405, 720, "720p60", 8, [408, 720]], [1275, 720, "720p60", 8, [1280, 720]],
+            [608, 1080, "720p60", 12, [612, 1080]], [608, 1080, "1080p60", 12, [612, 1080]], [2229, 1440, "1440p60", 8, [2232, 1440]]
+        ] as const) {
+            const n = screenMultiple({ width, height }, QUALITY[quality]);
+            assert.deepEqual([n, paddedSide(width, n), paddedSide(height, n)], [multiple, ...out], `${width}x${height} em ${quality}`);
+        }
+    });
+
+    for (const [width, height, quality] of [[2560, 1440, "1440p60"], [1920, 1080, "1080p60"], [1366, 768, "1080p60"]] as const) {
+        test(`tela em tamanho par (${width}x${height} em ${quality}): nada muda, a captura vai direto`, async () => {
+            await start(width, height, screenOptions({ quality }));
             assert.equal(fake.workers.length, 0);
             assert.ok(!rt.local!.even);
             same(rt.local!.stream, latest().stream, "o mesmo stream do getDisplayMedia");
@@ -247,12 +269,16 @@ describe("acerto do tamanho: quando liga", () => {
         assert.ok(fake.holders[0].tracks[0] === r.track && fake.holders[0].closed, "a conexao que pede o quadro com a tela parada");
     }
 
-    for (const [asked, real, multiple] of [
-        [[1280, 720], [1275, 720], 12], [[1280, 720], [405, 720], 12], [[2560, 1440], [2560, 1067], 12], [[2560, 1440], [2229, 1440], 8]
+    for (const [quality, asked, real, multiple] of [
+        ["720p60", [1280, 720], [1275, 720], 8], ["720p60", [1280, 720], [405, 720], 8],
+        ["1440p60", [2560, 1440], [2560, 1067], 12], ["1440p60", [2560, 1440], [2229, 1440], 8]
     ] as const) {
         test(`tela pedida em ${asked.join("x")} que chega em ${real.join("x")}: liga (múltiplo de ${multiple}, pela altura real) e a live não para`, async () => {
             fake.firstFrame = { width: real[0], height: real[1] };
-            await start(asked[0], asked[1], screenOptions());
+            const since = logMark();
+            await start(asked[0], asked[1], screenOptions({ quality }));
+            assert.deepEqual([rt.local!.info.width, rt.local!.info.height], real, "o tamanho mostrado é o real, não o pedido");
+            assert.ok(since().some(l => l.startsWith(`Transmitindo ${real.join("x")} @ 60 fps`)), since().join("\n"));
             const v = await watcher(`real${real[0]}`, H265);
             assert.deepEqual([sendPlanFor(v.peerId)?.codec, sendPlanFor(v.peerId)?.gpuOnly], ["h265", true]);
             resizeCapture(real[0], real[1]);
@@ -266,7 +292,45 @@ describe("acerto do tamanho: quando liga", () => {
         });
     }
 
-    for (const [asked, real] of [[[1280, 720], [1280, 720]], [[1920, 1080], [608, 1080]], [[1281, 720], [1280, 720]]] as const) {
+    // pares no comeco, mas reduzidos pelo limite da qualidade: o jogo troca a resolucao no meio (1920x1080 → 1360x768), ou o
+    // Chromium reaproveita a captura da qualidade de antes (1080p → 720p na tela em pe do dono: o 1o quadro veio 608x1080)
+    for (const [quality, asked, first, then] of [
+        ["720p60", [1280, 720], [1280, 720], [1275, 720]], ["720p60", [1280, 720], [608, 1080], [405, 720]], ["1080p60", [1920, 1080], [1728, 1080], [1687, 1080]]
+    ] as const) {
+        test(`tela em ${quality} que começa par em ${first.join("x")} e passa para ${then.join("x")} no meio: a peça já está ligada e a live não para`, async () => {
+            fake.firstFrame = { width: first[0], height: first[1] };
+            await start(asked[0], asked[1], screenOptions({ quality }));
+            const v = await watcher(`meio${first[0]}`, H265);
+            resizeCapture(first[0], first[1]);
+            await seconds(rig, 2);
+            resizeCapture(then[0], then[1]);
+            await seconds(rig, 2);
+            assert.ok(rt.local?.viewers.has(v.peerId), "a live continua");
+            assert.equal(getState().lastError, null);
+            same(v.sender.track, fake.generators[0], "o envio usa a faixa corrigida");
+            assertNeverOriginal();
+        });
+    }
+
+    test("a peça não liga numa tela par que pediria uma: a live não é recusada, a captura vai direto pela placa", async () => {
+        noGenerator();
+        await start(1280, 720, screenOptions({ quality: "720p60" }));
+        assertReadClosed(1);
+        assert.ok(!rt.local!.even && !rt.local!.onlyVp9);
+        same(rt.local!.stream, latest().stream, "o mesmo stream do getDisplayMedia");
+        const v = await watcher("parsempeca", H265);
+        assert.deepEqual([sendPlanFor(v.peerId)?.codec, sendPlanFor(v.peerId)?.gpuOnly], ["h265", true]);
+        assert.equal(getState().lastError, null);
+    });
+
+    test("2K escolhido numa tela de 1080p: o aviso sai já no começo, pelo tamanho real", async () => {
+        fake.firstFrame = { width: 1920, height: 1080 };
+        const since = logMark();
+        await start(2560, 1440, screenOptions({ quality: "1440p60" }));
+        assert.ok(since().includes("2K escolhido, a tela tem 1080p: enviando 1080p"), since().join("\n"));
+    });
+
+    for (const [asked, real] of [[[1280, 720], [1280, 720]], [[1920, 1080], [1366, 768]], [[1281, 720], [1280, 720]]] as const) {
         test(`tela pedida em ${asked.join("x")} que chega em ${real.join("x")} (par): nada liga, a captura vai direto; o 1º envio sai sem redução`, async () => {
             fake.firstFrame = { width: real[0], height: real[1] };
             await start(asked[0], asked[1], screenOptions());
@@ -310,20 +374,20 @@ describe("acerto do tamanho: quando liga", () => {
         assert.ok(rt.local && !rt.local.even);
     });
 
-    test("tela: sair do canal enquanto espera o 1º quadro: tudo para, o clone também, e nada vai ao ar", async () => {
+    test("tela: sair do canal e entrar em outro enquanto espera o 1º quadro: tudo para, o clone também, e nada vai ao ar", async () => {
         fake.firstFrame = "never";
         const pending = start(1280, 720, screenOptions());
         pending.catch(() => { });
         for (let i = 0; i < 50 && !fake.readers.length; i++) await turns(1);
         assert.equal(fake.readers[0].track.readyState, "live");
         await leaveCall(rig);
+        await enterCall(rig);
         fake.readers[0].push(1275, 720);
         await assert.rejects(pending, /Você saiu do canal de voz enquanto a transmissão começava\./);
         assert.ok(!rt.local);
         assertReadClosed(1);
         assert.equal(latest().track.readyState, "ended");
         assert.equal(fake.generators[0].readyState, "ended", "a peça que ligou nesse meio tempo também");
-        await enterCall(rig);
     });
 
     test("a janela não lê o 1º quadro: liga direto, com a altura do getSettings", async () => {
@@ -384,7 +448,6 @@ describe("acerto do tamanho: quando liga", () => {
         same(videoOf(rt.local!.stream)[0], fake.generators[0], "a faixa corrigida");
     });
 
-    const noGenerator = () => setCaptureCopyEnvForTests({ ...fake.env, MediaStreamTrackGenerator: undefined });
     const NO_LINE = "Captura pela placa: não deu para ligar o acerto do tamanho dos quadros (sem MediaStreamTrackProcessor/Generator)";
 
     test("não ligou (null), tela ímpar: a transmissão nem começa e a captura para; a mensagem diz o que fazer", async () => {
@@ -438,6 +501,9 @@ describe("acerto do tamanho: quando liga", () => {
             resizeCapture(1221, 803);
             await seconds(rig, 1);
             assert.ok(rt.local);
+            // nem volta para a placa sozinha num tamanho par: ela comecou impar
+            resizeCapture(1220, 804);
+            await seconds(rig, 1);
 
             pluginSettings.set("codec", "h265");
             const added = rig.room.streamsAdded.length;
@@ -485,7 +551,17 @@ describe("acerto do tamanho: quando liga", () => {
         await seconds(rig, 1);
         assert.ok(live(), "ninguém assistindo");
         assert.equal(live()!.onlyVp9, true, "mas ninguém entra pela placa nesta captura");
-        stopStreaming();
+        const early = await watcher("viraimparcedo", { v: 1, h264High: true, h265: true });
+        assert.ok(!live()!.viewers.has(early.peerId), "enquanto ela está ímpar");
+        // de volta a um tamanho par, a placa serve de novo; e impar outra vez, nao
+        resizeCapture(1366, 768);
+        await seconds(rig, 1);
+        const back = await watcher("voltapar", { v: 1, h264High: true, h265: true });
+        assert.ok(live()!.viewers.has(back.peerId), "quem entra depois vai pela placa");
+        assert.equal(sendPlanFor(back.peerId)?.codec, "h265");
+        resizeCapture(1365, 768);
+        await seconds(rig, 1);
+        assert.ok(!live(), "ímpar de novo, com gente em H.265: para");
 
         // so com gente em H.264 (ele aguenta o impar, pelo OpenH264 de passagem), a live continua, como na 0.4.18
         await start(1920, 1080, screenOptions());
@@ -623,6 +699,96 @@ describe("acerto do tamanho: entrar, sair, trocar e falhar", () => {
         assert.equal(fake.worker.ops().at(-1), "stop");
         assert.equal(fake.holders[0].closed, true);
         await enterCall(rig);
+    });
+
+    // o que pode mudar enquanto a captura nova espera o 1o quadro (tela) ou a peca (janela)
+    const waits = [
+        ["o 1º quadro da tela", () => screenOptions({ access: undefined }), () => { fake.firstFrame = "never"; }, () => fake.readers.length, () => fake.readers[0].push(1280, 720)],
+        ["a peça da janela", () => windowOptions({ access: undefined, source: { id: "window:99:0", name: "Outro", kind: "window" } }), () => { fake.hello = false; }, () => fake.workers.length - 1, () => fake.worker.emit({ type: "hello" })]
+    ] as const;
+    /** Troca da janela no ar (com senha) para outra captura, com `during` no meio da espera. Devolve o erro e a captura nova. */
+    async function switching([, opts, hold, waiting, release]: typeof waits[number], during: () => unknown) {
+        await start(1219, 800, windowOptions({ access: "password", password: "segredo123" }));
+        const before = rt.local!;
+        hold();
+        const pending = start(1280, 720, opts()).then(() => null, (e: Error) => e.message);
+        for (let i = 0; i < 50 && !waiting(); i++) await turns(1);
+        assert.ok(waiting() && captures.length === 2, "na espera");
+        await during();
+        release();
+        const error = await pending;
+        return { before, error, track: latest().track };
+    }
+
+    for (const wait of waits) {
+        test(`a captura nova acaba sozinha enquanto espera ${wait[0]}: nada morto no ar, o motivo aparece e a transmissão de antes continua`, async () => {
+            const { before, error, track } = await switching(wait, () => latest().track.end());
+            assert.match(error ?? "", /^A transmissão parou: .*placa de vídeo .*reiniciou/);
+            assert.equal(getState().lastError, error);
+            same(rt.local, before, "a de antes");
+            assert.equal(captures[0].track.readyState, "live");
+            assert.equal(track.readyState, "ended");
+            assert.ok(fake.generators.slice(1).every(g => g.readyState === "ended"), "a peça da nova também para");
+        });
+
+        test(`parar a transmissão enquanto a captura nova espera ${wait[0]}: ela não volta sozinha (e aberta, sem a senha)`, async () => {
+            const { error, track } = await switching(wait, () => stopStreaming());
+            assert.equal(error, "A transmissão parou enquanto a captura nova começava. É só transmitir de novo.");
+            assert.ok(!rt.local);
+            assert.equal(track.readyState, "ended");
+            assert.ok(fake.generators.every(g => g.readyState === "ended"));
+        });
+
+        test(`trocar de canal enquanto a captura nova espera ${wait[0]}: ela não vai para o canal novo`, async () => {
+            const { error, track } = await switching(wait, async () => {
+                await leaveCall(rig);
+                await enterCall(rig);
+            });
+            assert.equal(error, "Você saiu do canal de voz enquanto a transmissão começava.");
+            assert.ok(!rt.local);
+            assert.equal(track.readyState, "ended");
+            assert.ok(fake.generators.every(g => g.readyState === "ended"));
+        });
+    }
+
+    test("parar a transmissão enquanto o sistema abre a captura nova: também não volta", async () => {
+        await start(1219, 800, windowOptions({ access: "password", password: "segredo123" }));
+        const getDisplayMedia = rig.rtc.mediaDevices.getDisplayMediaImpl;
+        rig.rtc.mediaDevices.getDisplayMediaImpl = async constraints => {
+            stopStreaming();
+            return getDisplayMedia(constraints);
+        };
+        try {
+            await assert.rejects(start(1920, 1080, screenOptions({ access: undefined })), /A transmissão parou enquanto a captura nova começava/);
+        } finally {
+            rig.rtc.mediaDevices.getDisplayMediaImpl = getDisplayMedia;
+        }
+        assert.ok(!rt.local);
+        assert.equal(latest().track.readyState, "ended");
+    });
+
+    test("o ajudante de áudio morre enquanto a tela espera o 1º quadro: a live começa com o aviso de sem áudio", async () => {
+        const webAudio = installWebAudio();
+        let endAudio!: (r: unknown) => void;
+        rig.native.telinha.startScreenAudio = async () => ({ ok: true, id: 8, sampleRate: 48000, channels: 2 });
+        rig.native.telinha.readScreenAudio = () => new Promise(resolve => {
+            endAudio = resolve;
+        });
+        fake.firstFrame = "never";
+        try {
+            const pending = start(1920, 1080, screenOptions({ withAudio: true }));
+            for (let i = 0; i < 50 && !fake.readers.length; i++) await turns(1);
+            endAudio({ pcm: null, ended: true, reason: "o ajudante fechou" });
+            await turns();
+            fake.readers[0].push(1920, 1080);
+            await pending;
+            assert.equal(getState().lastError, "A transmissão continua, mas sem áudio: o ajudante fechou.");
+            assert.equal(getState().local?.hasAudio, false);
+        } finally {
+            stopStreaming();
+            webAudio.restore();
+            await textureCapture(true);
+        }
     });
 
     test("um erro depois de ela ligar, numa troca de fonte: a nova para e a transmissão que estava no ar continua com a dela", async () => {

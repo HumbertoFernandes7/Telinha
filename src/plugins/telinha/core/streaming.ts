@@ -37,7 +37,7 @@ import {
     whyNoGpuSendHere, whyNoHwOnlyHere
 } from "./codec";
 import { blockOf, captureTrackOf, getPc, type LocalCapture, peerLabel, publish, rt, setLastError } from "./context";
-import { type EvenTrack, firstFrameSize, startEvenTrack } from "./evenTrack";
+import { type EvenTrack, firstFrameSize, type FrameSize, startEvenTrack } from "./evenTrack";
 import { DUAL_GPU_BAR_SUFFIX } from "./gpuAdapters";
 import { discordHwAccelSetting } from "./hwAccel";
 import { isIdentityConfigured } from "./identity/config";
@@ -50,7 +50,7 @@ import { me, sendPresence } from "./presence";
 import { CaptureMonitor } from "./quality/captureMonitor";
 import { isQuality, QUALITIES, RESOLUTION_WIDTH, sourceSizeNote } from "./quality/choice";
 import { QualityController } from "./quality/controller";
-import { type CaptureSize, encodingFor, LEVELS, levelText, paddedSide, scaledSize } from "./quality/levels";
+import { type CaptureSize, encodingFor, frameMultiple, LEVELS, levelText, paddedSide, scaledSize } from "./quality/levels";
 import { isHardwareEncoder } from "./quality/stats";
 import { onScreenAudioHelperProblem } from "./screenAudioChromium";
 import { gpuOnlyList, h264ProfileLevelId, type HwOnlyCodec, isH264High, isHwOnlyCodec, sameH264Profile, type VideoCodecName } from "./sdp";
@@ -239,6 +239,8 @@ interface CaptureExtras {
     source: { width: number; height: number; };
     /** performance.now() da ultima mudanca de tamanho vista (checkCaptureSize) */
     resizedAt: number;
+    /** o onlyVp9 da captura foi ligado no meio (checkCaptureSize): volta quando o tamanho voltar a par */
+    wentOdd?: boolean;
 }
 
 /** Depois de a janela capturada mudar de tamanho: OpenH264 nesse meio tempo e a reducao antiga, sendo reaplicada (checkEncoder). */
@@ -300,6 +302,26 @@ function sourceSizeOf(local: LocalCapture): { width: number; height: number; } {
 }
 
 const oddSize = (width = 0, height = 0) => width % 2 !== 0 || height % 2 !== 0;
+
+/**
+ * Tela com a captura por textura: pode ir direto, sem o acerto do tamanho (core/evenTrack.ts)? `real` = o 1o quadro. So se e
+ * par e nada indica que o limite da qualidade a reduz (reduzida, ela para em qualquer tamanho, par ou impar, e muda quando o
+ * jogo troca a resolucao): cabe com folga no limite, ou e o tamanho exato dele a partir de 1080p (a tela cheia comum, sem o
+ * custo do Worker). Em 720p o exato nao basta: 1920x1080 chega 1280x720, e o jogo em 1360x768, 1275x720.
+ */
+export function screenGoesDirect(real: FrameSize, limit: { width: number; height: number; }): boolean {
+    if (oddSize(real.width, real.height)) return false;
+    return (real.width < limit.width && real.height < limit.height)
+        || (real.width === limit.width && real.height === limit.height && limit.height >= 1080);
+}
+
+/**
+ * O N do acerto do tamanho numa tela (levels.frameMultiple, pela altura real). Em 720p, o degrau mais baixo, nada e reduzido
+ * depois: basta 8, e o 1280x720 da tela comum segue intacto (com 12 viraria 1284x720, pintado a cada quadro).
+ */
+export function screenMultiple(real: FrameSize, limit: { height: number; }): number {
+    return limit.height <= 720 && real.height <= limit.height ? 8 : frameMultiple(real.height);
+}
 
 /**
  * O que vai para os encoders antes da nossa reducao: com o acerto do tamanho (local.even), o tamanho que sai dele (antes do
@@ -413,6 +435,9 @@ const EVEN_FAILED_TEXT = "A transmissão parou por um problema na captura. É s�
 /** O acerto do tamanho nao ligou numa tela impar, e sem ele um quadro impar chegaria a placa: a transmissao nem comeca. */
 export const EVEN_MISSING_TEXT = "Não deu para preparar a captura. Tente transmitir de novo. Se continuar, escolha VP9 em \"Formato de vídeo\".";
 
+/** A captura terminou sozinha, sem a captura pela placa (com ela, o texto e o do captureEndedText). */
+const CAPTURE_ENDED_TEXT = "A transmissão parou: a janela foi fechada ou a captura foi interrompida.";
+
 const CHROMIUM_AUDIO_CUT_TEXT = "O som da tela foi desligado por segurança: o Discord não isolou o próprio som. Reabra o Discord.";
 /** A segunda checagem do som pelo Chromium, depois da captura comecar (o servico de audio pode subir num Utility so no getDisplayMedia). */
 const CHROMIUM_AUDIO_RECHECK_MS = 3000;
@@ -464,8 +489,10 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
     }
 
     const { source, profile, access: chosenAccess } = validateOptions(opts);
+    // a sala e a transmissao no ar agora: se mudarem ate a captura nova ficar pronta, ela e descartada (ver `gone`)
+    const { room, local: onAir } = rt;
     // com a transmissao no ar, capturar de novo desmonta o envio de cada espectador (stopCapture): recaptureLock
-    const early = rt.local && recaptureLock(qualityLockOf(rt.local), rt.local.source.id === source.id);
+    const early = onAir && recaptureLock(qualityLockOf(onAir), onAir.source.id === source.id);
     if (early) throw new Error(early);
     const kind = source.id.startsWith("screen:") ? "screen" : "window";
     // Linux (fonte do PipeWire, ":s"): o seletor do sistema nao diz de qual processo e a janela; vai o PC sem o Discord
@@ -530,7 +557,6 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         // tempo (noGpuSendText: a captura nova recusaria todo mundo). Desiste sem mexer na captura no ar: so a nova para. Daqui
         // ate a troca, quem pede para assistir espera (deferredJoins) e recebe a captura nova: nada novo comeca no envio que o
         // stopCapture vai desmontar
-        const onAir = rt.local;
         const late = onAir && (recaptureLock(qualityLockOf(onAir), onAir.source.id === source.id) ?? noGpuSendText());
         if (late) {
             stream.getTracks().forEach(t => t.stop());
@@ -544,7 +570,11 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         if (wantScreenAudio && !screenViaChromium) {
             try {
                 const screenAudio = await startScreenAudioCapture({
-                    onEnded: reason => setLastError(`A transmissão continua, mas sem áudio: ${reason}.`)
+                    onEnded: reason => {
+                        // ainda antes de ir ao ar: o aviso e repetido depois que o rt.lastError e limpo, como o do corte
+                        audioCutText = `A transmissão continua, mas sem áudio: ${reason}.`;
+                        setLastError(audioCutText);
+                    }
                 });
                 stream.addTrack(screenAudio.track);
             } catch (e) {
@@ -562,31 +592,35 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         // os envios usam a captura direto. Ligada (so em teste) e indisponivel: null, tambem direto
         const texture = textureCaptureActive();
         // com a textura, a janela chega no tamanho exato dela, e o encoder H.265 da placa nao aceita impar: os envios usam a
-        // faixa completada com preto (core/evenTrack.ts), seja qual for o codec (quem entra depois pode ir em outro). Tela de
-        // tamanho par: nada, a captura direto. null (nao ligou, ja logou; com o PC carregado o Worker pode passar do prazo):
-        // a janela vai na faixa original com a lista inteira (shortListFor), como na 0.4.18; numa tela impar a lista so tem
-        // o codec da placa (sendPlanFor), entao so transmite com o VP9 escolhido na mao (onlyVp9)
+        // faixa completada com preto (core/evenTrack.ts), seja qual for o codec (quem entra depois pode ir em outro). Tela: so
+        // quando e impar ou pode ficar (screenGoesDirect). null (nao ligou, ja logou; com o PC carregado o Worker pode passar
+        // do prazo): a janela vai na faixa original com a lista inteira (shortListFor), como na 0.4.18, e a tela par vai
+        // direto; numa tela impar a lista so tem o codec da placa (sendPlanFor), entao so transmite com o VP9 escolhido na mao
+        // (onlyVp9)
         let onlyVp9 = false;
+        // tela: o limite da qualidade pode deixa-la impar (1360x768 em 720p = 1275x720), e o getSettings() agora ainda diz o
+        // tamanho pedido (1280x720). Vale o do 1o quadro; sem ele, o getSettings() (e o checkCaptureSize, de rede)
+        const real = texture && kind === "screen" ? await firstFrameSize(video) : null;
         if (texture) {
-            // tela: o limite da qualidade pode deixa-la impar (1360x768 em 720p = 1275x720), e o getSettings() agora ainda diz
-            // o tamanho pedido (1280x720). Vale o do 1o quadro; sem ele, o getSettings() (e o checkCaptureSize, de rede)
-            const real = kind === "screen" ? await firstFrameSize(video) : null;
             const size = real ?? video.getSettings();
-            if (kind === "window" || oddSize(size.width, size.height)) {
-                even = await startEvenTrack(video, undefined, real?.height);
-                onlyVp9 = !even && gpuOnlyList() && kind === "screen";
+            const odd = oddSize(size.width, size.height);
+            if (kind === "window" || (real ? !screenGoesDirect(real, profile) : odd)) {
+                even = await startEvenTrack(video, undefined, real ? screenMultiple(real, profile) : undefined);
+                onlyVp9 = !even && odd && gpuOnlyList() && kind === "screen";
             }
-        }
-        if (onlyVp9 && !vp9ByHand()) {
-            stream.getTracks().forEach(t => t.stop());
-            throw new Error(EVEN_MISSING_TEXT);
         }
         const copy = texture && !even && copyOnArrival() ? await startCaptureCopy(video) : null;
         if (texture && !copyOnArrival()) log.info("Captura pela placa: cópia na hora desligada (padrão desde a 0.3.8)");
-        if (!rt.room) {
+        // o que mudou durante as esperas: a captura nova nao serve mais e so ela para. Com a transmissao que estava no ar
+        // parada, seguir a traria de volta sozinha, e sem a senha dela; e a captura que ja acabou nao avisa mais ("ended")
+        const gone = rt.room !== room ? "Você saiu do canal de voz enquanto a transmissão começava."
+            : rt.local !== onAir ? "A transmissão parou enquanto a captura nova começava. É só transmitir de novo."
+                : video.readyState === "ended" ? captureEndedText(kind)?.message ?? CAPTURE_ENDED_TEXT
+                    : onlyVp9 && !vp9ByHand() ? EVEN_MISSING_TEXT : null;
+        if (gone) {
             copy?.stop();
             stream.getTracks().forEach(t => t.stop());
-            throw new Error("Você saiu do canal de voz enquanto a transmissão começava.");
+            throw new Error(gone);
         }
         const [audio] = stream.getAudioTracks();
 
@@ -602,7 +636,8 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
                 : `Áudio da tela: o Chromium do Discord não entregou faixa de áudio; transmitindo a tela sem áudio — ${report?.audio?.reason ?? "sem decisão do handler"}`);
         } else if (wantScreenAudio) log.info(`Áudio da tela: ${audio ? `${helperName} (o PC sem o Discord)` : "sem faixa de áudio"}`);
 
-        const s = video.getSettings();
+        // numa tela o getSettings() ainda pode dizer o tamanho pedido: aparece o do 1o quadro
+        const s = { ...video.getSettings(), ...real };
         const info: StreamInfo = {
             kind,
             title: source.name.slice(0, 200),
@@ -657,7 +692,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
             const gpu = captureEndedText(kind);
             log.warn(gpu?.log ?? "A captura terminou sozinha (janela fechada ou captura interrompida pelo sistema)");
             stopStreaming("a captura terminou");
-            setLastError(gpu?.message ?? "A transmissão parou: a janela foi fechada ou a captura foi interrompida.");
+            setLastError(gpu?.message ?? CAPTURE_ENDED_TEXT);
         });
 
         log.info(`Transmitindo ${info.width}x${info.height} @ ${info.fps} fps${info.hasAudio ? " com áudio" : ""} · quem pode assistir: ${ACCESS_LABEL[local.access]}`);
@@ -794,10 +829,14 @@ function checkCaptureSize(ex: CaptureExtras) {
     if (now.width === before.width && now.height === before.height) return;
     ex.size = now;
     ex.resizedAt = performance.now();
-    // uma tela que era par (sem o acerto) ficou impar no meio: nao deve acontecer, mas a lista so com H.265 (ou AV1) nao
-    // aguenta. So com gente em H.264, segue (ele vai pelo OpenH264 de passagem, como na 0.4.18). Janela sem o acerto: nada
-    if (shortListFor(local) && !local.even && !local.onlyVp9 && oddSize(now.width, now.height) && textureCaptureActive()) {
-        local.onlyVp9 = true;
+    // uma tela sem o acerto ficou impar no meio. Raro: ela foi direto por caber no limite da qualidade (screenGoesDirect) e
+    // passou dele, ou o 1o quadro nao veio, ou o acerto nao ligou. A lista so com H.265 (ou AV1) nao aguenta. So com gente em
+    // H.264, segue (ele vai pelo OpenH264 de passagem, como na 0.4.18). De volta a par, a placa serve de novo para quem entra
+    // (o onlyVp9 do startStreaming fica). Janela sem o acerto: nada
+    const odd = oddSize(now.width, now.height);
+    if (ex.wentOdd && !odd) local.onlyVp9 = ex.wentOdd = false;
+    if (shortListFor(local) && !local.even && !local.onlyVp9 && odd && textureCaptureActive()) {
+        local.onlyVp9 = ex.wentOdd = true;
         if ([...local.viewers].some(peerId => isHwOnlyCodec(sends.get(peerId)?.decision.codec ?? "vp9"))) {
             log.warn(`A captura passou para ${now.width}x${now.height} (ímpar) e a placa de vídeo só aceita tamanho par`);
             stopStreaming("a captura ficou com tamanho ímpar");

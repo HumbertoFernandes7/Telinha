@@ -166,10 +166,10 @@ export async function firstFrameSize(source: MediaStreamTrack, env: CaptureCopyE
 }
 
 /**
- * Liga a peca sobre `source` (a faixa de video da captura). `height`: a altura real dela, se ja conhecida (firstFrameSize).
- * null = indisponivel (ja logou uma linha; ver o topo). Nunca lanca.
+ * Liga a peca sobre `source` (a faixa de video da captura). `known`: o N, quando quem chama ja sabe o tamanho real dela
+ * (firstFrameSize); sem ele, pela altura do getSettings(). null = indisponivel (ja logou uma linha; ver o topo). Nunca lanca.
  */
-export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyEnv = browserEnv(), height?: number): Promise<EvenTrack | null> {
+export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyEnv = browserEnv(), known?: number): Promise<EvenTrack | null> {
     const unavailable = (why: string) => {
         lastReport = { stats: null, failed: null, unavailable: why };
         log.warn(`Captura pela placa: não deu para ligar o acerto do tamanho dos quadros (${why})`);
@@ -191,7 +191,7 @@ export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyE
         release();
     };
 
-    const multiple = frameMultiple(height ?? source.getSettings().height ?? 0);
+    const multiple = known ?? frameMultiple(source.getSettings().height ?? 0);
     let generator: (MediaStreamTrack & { writable: WritableStream; }) | null = null;
     try {
         await nextMessage(worker, ["hello"], COPY_START_TIMEOUT_MS);

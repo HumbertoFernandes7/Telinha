@@ -53,7 +53,9 @@ before(async () => {
     pluginSettings.set("requireVerifiedIdentity", false);
     await enterCall(rig, [FRIEND_ID, OTHER_ID]);
     rig.rtc.mediaDevices.getDisplayMediaImpl = constraints => {
-        const s = captureStream({ audio: !!constraints.audio, video: { width: 2560, height: 1440, frameRate: 60 } });
+        // uma tela do tamanho exato da qualidade: vai sem o acerto do tamanho (streaming.ts → screenGoesDirect), que tira a copia
+        const { width, height } = constraints.video as { width: { max: number; }; height: { max: number; }; };
+        const s = captureStream({ audio: !!constraints.audio, video: { width: width.max, height: height.max, frameRate: 60 } });
         captured = s.getVideoTracks()[0];
         return Promise.resolve(s);
     };
