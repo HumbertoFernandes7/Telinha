@@ -43,6 +43,7 @@ node teste/ponte.mjs servidor.log ssh -T usuario@192.168.0.110 "./telinha-servid
 | `-max-espectadores` | 5 | quantos assistem ao mesmo tempo |
 | `-total-mbps` | 45 | quanto o aparelho envia, somando todos |
 | `-live-mbps` | 20 | teto da live |
+| `-interface` | vazio | no lugar de `-ip`: usa o IPv4 dela e sai se ele mudar |
 | `-stun` | vazio | servidor STUN (`endereço:porta`), para quem assiste de fora de casa |
 | `-http`, `-porta-video` | `127.0.0.1:8787`, 8788 | `0.0.0.0` é recusado; `-` (só com `-modo-teste`) fala pela entrada e saída do programa |
 | `-modo-teste` | desligado | liga as mensagens, o WHIP, o WHEP e a página; exige `-http` em `127.0.0.1` ou `-` |
@@ -53,6 +54,21 @@ ficaria abaixo de 8 Mbps, o próximo é recusado. O token também pode vir em `T
 
 Com `-stun`, a resposta leva também o endereço público, pela mesma porta UDP: nada se abre no roteador. Não resolve
 roteador com NAT simétrico. Quem está de fora precisa de um STUN do lado dele, e a combinação ainda não chega lá fora.
+
+## Ligado junto com o aparelho
+
+A pasta `instalacao` transforma o servidor num serviço (systemd e nftables), com usuário próprio. Copie os arquivos dela e o
+programa para uma pasta do aparelho e rode `sudo sh instalar.sh`. Repetir atualiza, e o programa de antes fica em
+`/usr/local/lib/telinha-servidor/anterior`.
+
+- **Disco:** ele só enxerga o próprio programa e o endereço do DNS, e não grava nada.
+- **Rede:** a `63_telinha_servidor.nft` vale só para o usuário dele. Passam o vídeo pela 8788 e o DNS. O próprio aparelho, o
+  roteador e a rede de casa ficam fora, menos as portas altas UDP, porque quem transmite pode estar na mesma casa.
+- **Endereço:** `-interface wlan0` no lugar de `-ip`. Se o roteador trocar o IP, ele sai e liga de novo no certo.
+- **Do PC, sem túnel:** `instalacao/ponte.py` faz no aparelho o outro lado da `teste/ponte.mjs`. Fechar a ponte não desliga
+  mais o servidor.
+
+Estado: `systemctl status telinha-servidor` e `journalctl -u telinha-servidor`.
 
 ## Mensagens (modo de teste)
 
@@ -88,7 +104,8 @@ Ao reiniciar o codificador, continue a sequência ou refaça a conexão.
 
 ## Desinstalar
 
-Pare com Ctrl+C e apague o programa e o arquivo `token`. Ele não grava mais nada, não cria serviço e não mexe no firewall.
+Ligado à mão: pare com Ctrl+C e apague o programa e o arquivo `token`; ele não grava mais nada. Como serviço:
+`sudo sh instalar.sh remover`.
 
 ## Licenças
 
