@@ -18,7 +18,7 @@ import { liveHost, READY, readyLine } from "@test/helpers/live-program";
 import { feed } from "@test/helpers/wpd-audio";
 
 import type { LiveStart } from "./core/server/types";
-import { listSources, liveServerCall, readLive, resetDisplayMedia, sendLive, startLive, stopLive } from "./native";
+import { listSources, liveServerCall, readLive, resetDisplayMedia, sendLive, startLive, stopLive, waitLive } from "./native";
 
 const defaults = screen.displays;
 const ev = ipcEvent();
@@ -129,6 +129,7 @@ describe("ligacao com o programa", () => {
         assert.equal(sendLive(ev, r.id, { cmd: "keyframe" }), true, "outro id nao para este");
         stopLive(ev, r.id);
         assert.deepEqual(await readLive(ev, r.id, 1000), { events: [], ended: true });
+        await waitLive(ev, 1);
     });
 
     test("parar o plugin fecha o programa; stopLive sem id tambem, mesmo abrindo", async t => {
