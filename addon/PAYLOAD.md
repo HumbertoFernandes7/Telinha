@@ -42,6 +42,7 @@ dist/addon/
 | `telinha.renderer.js` | the Telinha plugin, renderer side (built from `src/plugins/telinha`, CSS inlined; **no `telinha.css`**) | `main.js` |
 | `telinha.main.js` | the Telinha plugin natives (`native.ts`), CommonJS | `main.js` |
 | `telinha-audio.exe` | whole-screen audio helper (`native-audio/`), spawned by `telinha.main.js`; also its one-shot `--gpu-priority` mode (Discord's GPU priority while streaming, section 6.1) | `telinha.main.js` |
+| `telinha-live.exe` | the program of the live through the server (`native-capture/`), spawned by `telinha.main.js`; **optional**: an antivirus may delete it (below) | `telinha.main.js` |
 | `stub-template.js` | template of the stub's `index.js` (section 3) | installers |
 | `version.json` | build identity + SHA-256 of every other file (below) | installers |
 
@@ -71,8 +72,8 @@ siblings by these names.
 }
 ```
 
-- `files` lists every payload file except `version.json` itself. The installer verifies size + SHA-256 of each
-  extracted file and aborts (leaving the previous install intact) on any mismatch.
+- `files` lists every payload file except `version.json` itself and the `optional` ones. The installer verifies size +
+  SHA-256 of each extracted file and aborts (leaving the previous install intact) on any mismatch.
 - `vencordBaseCommit`: the upstream Vencord commit the plugin was compiled against. The plugin uses only
   `window.Vencord` exports that are stable across releases, so a newer official Vencord is expected to work; the
   installer may show this value but must not refuse on a mismatch.
@@ -86,9 +87,10 @@ siblings by these names.
 }
 ```
 
-Absent in every payload so far. It sits outside `files` because every file in `files` is mandatory (a missing one refuses the
-update); an optional file is checked the same way (size + SHA-256) and copied next to the others, but **nothing that happens
-to it stops an install, an update, a rollback or Discord's start** (the one exception is in 8.3):
+`build-addon.mjs` lists exactly this file; packages up to 0.4.19 have no `optional`. It sits outside `files` because every
+file in `files` is mandatory (a missing one refuses the update); an optional file is checked the same way (size +
+SHA-256) and copied next to the others, but **nothing that happens to it stops an install, an update, a rollback or
+Discord's start** (the one exception is in 8.3):
 
 - Missing from the zip, different from `version.json`, or not writable: the install / update goes on without it, and it is
   logged. Only a verified copy is ever put in `addon\`.

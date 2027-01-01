@@ -79,8 +79,8 @@ cl /nologo /std:c++20 /O2 /MT /W4 /WX /EHsc /permissive- /guard:cf /utf-8 /DUNIC
 if errorlevel 1 exit /b 1
 echo [native-capture] OK: %ROOT%bin\prova.exe
 
-"%ROOT%bin\test-unit.exe"
-if errorlevel 1 exit /b 1
+rem quem morre no meio (ou nem abre) sai com codigo negativo, que o "if errorlevel 1" nao ve
+"%ROOT%bin\test-unit.exe" || exit /b 1
 
 :dist
 if not defined DIST exit /b 0

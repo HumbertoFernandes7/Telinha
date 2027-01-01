@@ -15,7 +15,9 @@
  * The installer in the notes is dist\installer\TelinhaInstaller.exe when it was built, else a stand-in (only its hash is
  * used). Never touches the real Discord, %APPDATA% or GitHub.
  */
+import { unzipSync, zipSync } from "fflate";
 import { existsSync, readFileSync } from "fs";
+import { createRequire } from "module";
 import { dirname, join } from "path";
 
 import { INSTALLER, novidadesFor, renderNotes, TEMPLATE, verifyRelease } from "../../scripts/release.mjs";
@@ -73,6 +75,12 @@ check(`commit line names ${commit}`, notes.includes(`Código-fonte desta versão
 
 console.log("\nR2 the release through the updater's own checks (an installed 0.0.0 updates to it)");
 for (const c of await verifyRelease({ version, notes, zip, zipName, sumText, installer })) check(c.label, c.ok, c.detail);
+{
+    // quem está na 0.4.19 recebe esta versão pelo atualizador de lá, que não conhece `optional`
+    const old = createRequire(import.meta.url)("./fake/updater-0.4.19.js").readPayloadZip(zip);
+    check("the 0.4.19 updater takes the same zip and only leaves telinha-live.exe out", old.manifest.version === version &&
+        old.files.size === Object.keys(payload.version.files).length && old.ignored.join() === "telinha-live.exe", old.ignored);
+}
 
 console.log("\nR3 the same checks catch a broken release");
 {
@@ -84,6 +92,14 @@ console.log("\nR3 the same checks catch a broken release");
     await failed("tag one version ahead of the zip's version.json", { version: version.replace(/\d+$/, n => String(Number(n) + 1)) });
     await failed("installed copy already on this version (no update)", { installedVersion: version });
     await failed(".sha256 of another file", { sumText: `${"1".repeat(64)}  ${zipName}\n` });
+
+    // o resto todo certo, hashes inclusive: só a conferência do programa pode reclamar
+    const { "telinha-live.exe": _, ...rest } = unzipSync(zip);
+    const without = Buffer.from(zipSync(rest));
+    const swap = text => text.replaceAll(sha256(zip), sha256(without));
+    const checks = await verifyRelease({ version, installer, zipName, zip: without, notes: swap(notes), sumText: swap(sumText) });
+    const wrong = checks.filter(c => !c.ok).map(c => c.label);
+    check("a zip without telinha-live.exe", wrong.length === 1 && /carries telinha-live\.exe/.test(wrong[0]), wrong);
 }
 
 finish();
