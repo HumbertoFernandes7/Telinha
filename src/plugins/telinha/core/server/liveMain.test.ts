@@ -29,7 +29,7 @@ import { LIVE_HELPER, type LiveCommand, type LiveEvent, type LiveStart } from ".
 const OPTS = { maxHeight: 1080, fps: 60, kbps: 12_000 } as const;
 const WINDOW = "window:1234";
 const KEY = "0123456789abcdef".repeat(2);
-const CONNECT: LiveCommand = { cmd: "connect", sid: 1234567, up: KEY, down: "f".repeat(32), upsalt: "00ff00ff", downsalt: "a1b2c3d4", routes: "192.168.0.110:8788,200.1.2.3:41234" };
+const CONNECT: LiveCommand = { cmd: "connect", sid: 1234567, up: KEY, down: "f".repeat(32), upsalt: "00ff00ff", downsalt: "a1b2c3d4", routes: "192.168.0.50:8788,200.1.2.3:41234" };
 
 // o modulo instala UM gancho em process.once("exit"): guardo-o para chamar a mao
 const exitHooks: (() => void)[] = [];

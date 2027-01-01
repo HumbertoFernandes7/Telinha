@@ -36,10 +36,10 @@ export function parseServerAddress(text: string, testBuild = TEST_SERVER): Serve
 declare const TELINHA_PROJECT_SERVER: string | undefined;
 
 /**
- * O endereco do servidor do Telinha ("TL1-…", nao e segredo). Vazio = ele ainda nao existe: nada e mandado a ele
- * (usage.ts), e quem nao tem endereco salvo continua sem nenhum.
+ * O endereco do servidor do Telinha: nao e segredo, porque so quem o dono liberou o usa. Vazio (os testes) = nao ha servidor
+ * do Telinha: nada e mandado a ele (usage.ts), e quem nao tem endereco salvo continua sem nenhum.
  */
-export const PROJECT_SERVER: string = typeof TELINHA_PROJECT_SERVER === "undefined" ? "" : TELINHA_PROJECT_SERVER;
+export const PROJECT_SERVER: string = typeof TELINHA_PROJECT_SERVER === "undefined" ? "TL1-ib2__j02dvFsmwONpg5reH3--MPpXBqlH8kR7G9g3myMuBKR" : TELINHA_PROJECT_SERVER;
 
 /** O endereco que vale: o salvo (liveServerAddress: so o que foi colado ou entregue) ou, sem ele, o do servidor do Telinha. */
 export const serverAddressInUse = (saved: string) => saved.trim() || PROJECT_SERVER;

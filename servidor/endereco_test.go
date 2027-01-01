@@ -35,7 +35,7 @@ func TestInterfaceDaOEndereco(t *testing.T) {
 		t.Fatalf("leConfig = %v %q, %v", c.ip, c.interfaceRede, err)
 	}
 	for _, mau := range [][]string{
-		{"-interface", nome, "-ip", "192.168.0.110"}, // os dois: qual vale?
+		{"-interface", nome, "-ip", "192.168.0.50"}, // os dois: qual vale?
 		{"-interface", "nao-existe-0"},
 		{},
 	} {

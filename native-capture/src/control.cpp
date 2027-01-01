@@ -27,7 +27,7 @@ bool ReadHex(const std::string& line, const char* key, std::array<BYTE, N>& out)
     return true;
 }
 
-/** "192.168.0.110:8788,...", de 1 a 6. */
+/** "192.168.0.50:8788,...", de 1 a 6. */
 bool ReadRoutes(const std::string& line, std::vector<sockaddr_in>& out) {
     std::string text;
     if (!JsonText(line, "routes", text)) return false;

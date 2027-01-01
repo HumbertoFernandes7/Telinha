@@ -81,7 +81,7 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 		}
 		c.ip = ips[0]
 	} else if c.ip = net.ParseIP(ip).To4(); c.ip == nil || c.ip.IsUnspecified() {
-		return c, errors.New("-ip: informe o IPv4 deste aparelho na rede de casa (ex.: 192.168.0.110), não 0.0.0.0")
+		return c, errors.New("-ip: informe o IPv4 deste aparelho na rede de casa (ex.: 192.168.0.50), não 0.0.0.0")
 	}
 	if c.http != semPorta {
 		maquina, _, falha := net.SplitHostPort(c.http)

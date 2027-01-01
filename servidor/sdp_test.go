@@ -218,7 +218,7 @@ func TestConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := func(v string) func(string) string { return func(string) string { return v } }
-	ok := []string{"-ip", "192.168.0.110"}
+	ok := []string{"-ip", "192.168.0.50"}
 	c, err := leConfig(append(ok, "-token-arquivo", arquivo), env(""))
 	if err != nil || c.stun != "" || c.http != "127.0.0.1:8787" || c.maxEspectadores != 5 {
 		t.Fatalf("%v %+v", err, c)
@@ -228,10 +228,10 @@ func TestConfig(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{}, {"-ip", "0.0.0.0"}, {"-ip", "::"}, {"-ip", "casa"},
-		{"-ip", "192.168.0.110", "-http", ":8787"}, {"-ip", "192.168.0.110", "-http", "0.0.0.0:8787"}, {"-ip", "192.168.0.110", "-http", "[::]:8787"},
-		{"-ip", "192.168.0.110", "-http", "-"},
-		{"-ip", "192.168.0.110", "-stun", "stun.exemplo.com"}, {"-ip", "192.168.0.110", "-stun", ":3478"},
-		{"-ip", "192.168.0.110", "-total-mbps", "1"}, {"-ip", "192.168.0.110", "-total-mbps", "8.5"}, {"-ip", "192.168.0.110", "-max-espectadores", "0"},
+		{"-ip", "192.168.0.50", "-http", ":8787"}, {"-ip", "192.168.0.50", "-http", "0.0.0.0:8787"}, {"-ip", "192.168.0.50", "-http", "[::]:8787"},
+		{"-ip", "192.168.0.50", "-http", "-"},
+		{"-ip", "192.168.0.50", "-stun", "stun.exemplo.com"}, {"-ip", "192.168.0.50", "-stun", ":3478"},
+		{"-ip", "192.168.0.50", "-total-mbps", "1"}, {"-ip", "192.168.0.50", "-total-mbps", "8.5"}, {"-ip", "192.168.0.50", "-max-espectadores", "0"},
 	} {
 		if _, err := leConfig(args, env(tokenTeste)); err == nil {
 			t.Errorf("devia recusar %v", args)

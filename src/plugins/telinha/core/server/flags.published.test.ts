@@ -12,9 +12,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-test("vazio, ou um endereco publicado inteiro", async () => {
+test("um endereco publicado inteiro", async () => {
     delete (globalThis as { TELINHA_PROJECT_SERVER?: string; }).TELINHA_PROJECT_SERVER;
     const { parseServerAddress, PROJECT_SERVER, serverAddressInUse } = await import("./flags");
-    assert.ok(PROJECT_SERVER === "" || parseServerAddress(PROJECT_SERVER)?.kind === "relay", PROJECT_SERVER);
+    assert.equal(parseServerAddress(PROJECT_SERVER)?.kind, "relay", PROJECT_SERVER);
     assert.equal(serverAddressInUse("  "), PROJECT_SERVER);
 });

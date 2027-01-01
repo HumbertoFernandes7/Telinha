@@ -1631,12 +1631,12 @@ func TestConfigAcesso(t *testing.T) {
 	t.Parallel()
 	env := func(string) string { return tokenTeste }
 	for dados, args := range map[string][]string{pastaDados: {}, "x": {"-dados", "x"}, "": {"-modo-teste"}} {
-		c, err := leConfig(append([]string{"-ip", "192.168.0.110"}, args...), env)
+		c, err := leConfig(append([]string{"-ip", "192.168.0.50"}, args...), env)
 		if err != nil || c.dados != dados {
 			t.Errorf("%v: %q %v", args, c.dados, err)
 		}
 	}
-	if _, err := leConfig([]string{"-ip", "192.168.0.110", "-modo-teste", "-dados", "x"}, env); err == nil || !strings.Contains(err.Error(), "-dados") {
+	if _, err := leConfig([]string{"-ip", "192.168.0.50", "-modo-teste", "-dados", "x"}, env); err == nil || !strings.Contains(err.Error(), "-dados") {
 		t.Error("o modo de teste convive com o acesso:", err)
 	}
 	// pasta que não serve: o servidor não liga, e diz por quê

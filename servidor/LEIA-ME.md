@@ -19,7 +19,7 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../
 
 ```sh
 (umask 077; head -c 24 /dev/urandom | base64 > token)          # uma vez só
-./telinha-servidor -ip 192.168.0.110 -token-arquivo token -modo-teste
+./telinha-servidor -ip 192.168.0.50 -token-arquivo token -modo-teste
 ```
 
 Sem `-modo-teste` vale a lista de [quem pode usar](#quem-pode-usar), que precisa estar preparada, e por HTTP só o `/estado`
@@ -29,14 +29,14 @@ responde: as mensagens, o WHIP, o WHEP e a página não existem.
 `127.0.0.1:8787`, que só o próprio aparelho alcança. Para usar do PC, abra um túnel e deixe a janela aberta:
 
 ```sh
-ssh -N -L 8787:127.0.0.1:8787 usuario@192.168.0.110
+ssh -N -L 8787:127.0.0.1:8787 usuario@192.168.0.50
 ```
 
 Se o aparelho não deixa abrir túnel (`AllowTcpForwarding no`), a ponte leva os pedidos pela própria sessão de ssh, sem porta
 nenhuma aberta nele; fechou a ponte, o servidor desliga:
 
 ```
-node teste/ponte.mjs servidor.log ssh -T usuario@192.168.0.110 "./telinha-servidor -ip 192.168.0.110 -token-arquivo token -modo-teste -http -"
+node teste/ponte.mjs servidor.log ssh -T usuario@192.168.0.50 "./telinha-servidor -ip 192.168.0.50 -token-arquivo token -modo-teste -http -"
 ```
 
 | Opção | Padrão | |
@@ -191,7 +191,7 @@ Ao reiniciar o codificador, continue a sequência ou refaça a conexão.
   Para não digitar: `http://localhost:8787/#token=...&modo=assistir&n=3`.
 - **Automáticos:** `go test ./...` (~1 min; `-short` pula os mais lentos). Não pegam incompatibilidade com o navegador.
 - **Carga sem navegador (Linux):** compile `./carga` do mesmo jeito e, com o servidor no ar:
-  `TELINHA_TOKEN="$(cat token)" ./carga -ip 192.168.0.110 -pid "$(pidof telinha-servidor)" -espectadores 3 -mbps 15`.
+  `TELINHA_TOKEN="$(cat token)" ./carga -ip 192.168.0.50 -pid "$(pidof telinha-servidor)" -espectadores 3 -mbps 15`.
   No mesmo aparelho, isso mede o processador, não o Wi-Fi.
 - **Estado:** `curl -H "Authorization: Bearer $(cat token)" http://127.0.0.1:8787/estado`
 

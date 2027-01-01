@@ -1081,7 +1081,7 @@ func TestRelaysDoTelinha(t *testing.T) {
 func TestConfigRelays(t *testing.T) {
 	t.Parallel()
 	le := func(args ...string) (config, error) {
-		return leConfig(append([]string{"-ip", "192.168.0.110"}, args...), func(string) string { return tokenTeste })
+		return leConfig(append([]string{"-ip", "192.168.0.50"}, args...), func(string) string { return tokenTeste })
 	}
 	if c, err := le(); err != nil || len(c.relays) != len(relaysDoTelinha) || c.relays[0].String() != relaysDoTelinha[0] {
 		t.Errorf("sem -relays: %v %v", c.relays, err)

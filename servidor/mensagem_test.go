@@ -495,7 +495,7 @@ func TestSemModoTeste(t *testing.T) {
 		t.Errorf("/estado: %d", codigo)
 	}
 
-	base := []string{"-ip", "192.168.0.110"}
+	base := []string{"-ip", "192.168.0.50"}
 	env := func(string) string { return tokenTeste }
 	c, err := leConfig(base, env)
 	if err != nil || c.modoTeste || c.prazo() != prazoConectar {
@@ -506,7 +506,7 @@ func TestSemModoTeste(t *testing.T) {
 		t.Errorf("modo de teste: %v, %v, prazo %v", err, c.modoTeste, c.prazo())
 	}
 	for _, mau := range [][]string{
-		{"-prazo-conectar", "180s"}, {"-modo-teste", "-prazo-conectar", "0s"}, {"-modo-teste", "-http", "192.168.0.110:8787"},
+		{"-prazo-conectar", "180s"}, {"-modo-teste", "-prazo-conectar", "0s"}, {"-modo-teste", "-http", "192.168.0.50:8787"},
 		{"-modo-teste", "-http", "127.0.0.2:8787"},
 	} {
 		if _, err := leConfig(append(base, mau...), env); err == nil {

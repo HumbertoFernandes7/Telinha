@@ -38,7 +38,7 @@ describe("chaves e endereco", () => {
         assert.deepEqual(parseServerAddress(TUNNEL, true), { kind: "tunnel", port: 8787, token: TOKEN });
         for (const bad of [
             "", "TL1-abc", ADDRESS + "x", "http://127.0.0.1:8787", "http://127.0.0.1:0#t", "http://127.0.0.1:65536#t",
-            "http://192.168.0.110:8787#t", "http://127.0.0.1:8787#a b", "http://127.0.0.1:8787#a\"b", "http://127.0.0.1:8787#a<b"
+            "http://192.168.0.50:8787#t", "http://127.0.0.1:8787#a b", "http://127.0.0.1:8787#a\"b", "http://127.0.0.1:8787#a<b"
         ]) assert.equal(parseServerAddress(bad, true), null, bad);
     });
 

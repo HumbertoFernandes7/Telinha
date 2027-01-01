@@ -666,7 +666,7 @@ void TestControl() {
     Expect(WaitForSingleObject(control.changed.get(), 300) == WAIT_OBJECT_0 && control.keyframe.exchange(false), "linha de 64 KB vale");
 
     // connect: cada campo torto e recusado pelo nome, sem repetir o que veio, e o certo ainda vale depois
-    const std::string key = "00112233445566778899aabbCCDDEEFF", salt = "0a0b0c0d", good = "192.168.0.110:8788,200.1.2.3:41234";
+    const std::string key = "00112233445566778899aabbCCDDEEFF", salt = "0a0b0c0d", good = "192.168.0.50:8788,200.1.2.3:41234";
     struct Fields { const char* wrong; std::string sid, up, down, upsalt, downsalt, routes; };
     const auto connect = [](const Fields& f) {
         return R"({"cmd":"connect","sid":)" + f.sid + R"(,"up":")" + f.up + R"(","down":")" + f.down + R"(","upsalt":")" + f.upsalt + R"(","downsalt":")" +
@@ -675,9 +675,9 @@ void TestControl() {
     for (const Fields& f : { Fields{ "sid", "16777216", key, key, salt, salt, good }, { "sid", "\"7\"", key, key, salt, salt, good },
              { "up", "7", key.substr(2), key, salt, salt, good }, { "up", "7", "zz" + key.substr(2), key, salt, salt, good }, { "down", "7", key, key + "00", salt, salt, good },
              { "upsalt", "7", key, key, "", salt, good }, { "downsalt", "7", key, key, salt, "0a0b0c0-", good }, { "routes", "7", key, key, salt, salt, "" },
-             { "routes", "7", key, key, salt, salt, "192.168.0.110" }, { "routes", "7", key, key, salt, salt, "192.168.0.110:" },
-             { "routes", "7", key, key, salt, salt, "192.168.0.110:0" }, { "routes", "7", key, key, salt, salt, "192.168.0.110:65536" },
-             { "routes", "7", key, key, salt, salt, "192.168.0.110:87x8" }, { "routes", "7", key, key, salt, salt, "192.168.0:8788" },
+             { "routes", "7", key, key, salt, salt, "192.168.0.50" }, { "routes", "7", key, key, salt, salt, "192.168.0.50:" },
+             { "routes", "7", key, key, salt, salt, "192.168.0.50:0" }, { "routes", "7", key, key, salt, salt, "192.168.0.50:65536" },
+             { "routes", "7", key, key, salt, salt, "192.168.0.50:87x8" }, { "routes", "7", key, key, salt, salt, "192.168.0:8788" },
              { "routes", "7", key, key, salt, salt, "telinha.com:8788" }, { "routes", "7", key, key, salt, salt, good + "," },
              { "routes", "7", key, key, salt, salt, good + "," + good + "," + good + ",1.2.3.4:5" } }) {
         send(connect(f));
