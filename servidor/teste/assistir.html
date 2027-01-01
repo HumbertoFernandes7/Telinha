@@ -1,0 +1,111 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!--
+    Quem assiste, no teste do caminho: abre este arquivo do disco no Chrome ou no Edge, manda a oferta a quem transmite
+    (caminho.mjs), cola a resposta e vê o vídeo, que vem direto do servidor. Nada é carregado da internet; só o STUN
+    pergunta o seu endereço de fora, e dá para apagá-lo.
+-->
+<html lang="pt-BR">
+<meta charset="utf-8">
+<title>Telinha: assistir (teste)</title>
+<style>
+    body { font: 14px system-ui, sans-serif; margin: 1rem; background: #1e1f22; color: #ddd }
+    textarea { width: 100%; height: 5rem; box-sizing: border-box }
+    video { width: 100%; background: #000; margin-top: .5rem }
+    pre { white-space: pre-wrap }
+</style>
+<p>
+    <label>STUN <input id="stun" value="stun.l.google.com:19302" size="28"></label>
+    <label><input type="checkbox" id="mic" checked> pedir o microfone antes (ele não é transmitido; sem isso o Chrome esconde o endereço do PC)</label>
+</p>
+<p><button id="gerar">1. Gerar a oferta</button> <button id="copiar" disabled>2. Copiar</button></p>
+<textarea id="oferta" readonly></textarea>
+<p>3. Mande a oferta a quem transmite, cole aqui a resposta e clique em <button id="aplicar" disabled>4. Assistir</button></p>
+<textarea id="resposta"></textarea>
+<pre id="aviso"></pre>
+<pre id="numeros"></pre>
+<video id="video" autoplay muted playsinline controls></video>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const amigo = "pagina-" + Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, "0")).join("");
+let pc, relogio;
+
+const passa = async (dados, Fluxo) => new Uint8Array(await new Response(new Blob([dados]).stream().pipeThrough(new Fluxo("deflate-raw"))).arrayBuffer());
+const empacota = async texto => btoa(String.fromCharCode(...await passa(texto, CompressionStream)));
+const desempacota = async texto => new TextDecoder().decode(await passa(Uint8Array.from(atob(texto), c => c.charCodeAt(0)), DecompressionStream));
+const diz = texto => { $("aviso").textContent = texto; };
+const falhou = e => diz("Falhou: " + e.message);
+
+$("gerar").onclick = async () => {
+    pc?.close();
+    clearInterval(relogio);
+    if ($("mic").checked) {
+        try {
+            (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop());
+        } catch {
+            // sem microfone a oferta sai assim mesmo
+        }
+    }
+    const stun = $("stun").value.trim();
+    pc = new RTCPeerConnection({ iceServers: stun ? [{ urls: "stun:" + stun }] : [] });
+    const codecs = RTCRtpReceiver.getCapabilities("video").codecs.filter(c => /\/(h265|rtx)$/i.test(c.mimeType));
+    if (!codecs.some(c => /h265$/i.test(c.mimeType))) return diz("Este navegador não abre H.265 com esta placa de vídeo.");
+    pc.addTransceiver("video", { direction: "recvonly" }).setCodecPreferences(codecs);
+    pc.ontrack = e => { $("video").srcObject = new MediaStream([e.track]); };
+    pc.onconnectionstatechange = () => diz("Conexão: " + pc.connectionState);
+    await pc.setLocalDescription();
+    // não há endereço avulso depois: a oferta vai inteira
+    await new Promise(pronto => {
+        if (pc.iceGatheringState === "complete") return pronto();
+        pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && pronto();
+        setTimeout(pronto, 2000);
+    });
+    let enderecos = 0, escondidos = 0;
+    const sdp = pc.localDescription.sdp.split("\r\n").filter(linha => {
+        if (!linha.startsWith("a=candidate:")) return true;
+        const [, , transporte, , ip] = linha.split(" ");
+        if (transporte.toLowerCase() !== "udp" || ip.includes(":") || enderecos === 24) return false;
+        enderecos++;
+        if (ip.endsWith(".local")) escondidos++;
+        return true;
+    }).join("\r\n");
+    $("oferta").value = "TL-OFERTA:" + await empacota(JSON.stringify({ amigo, sdp }));
+    $("copiar").disabled = $("aplicar").disabled = false;
+    diz(`Oferta pronta: ${enderecos - escondidos} endereços reais e ${escondidos} escondidos (.local).`);
+    relogio = setInterval(mede, 1000);
+};
+
+$("copiar").onclick = () => {
+    $("oferta").select();
+    navigator.clipboard.writeText($("oferta").value).catch(() => document.execCommand("copy"));
+};
+
+$("aplicar").onclick = async () => {
+    try {
+        const texto = $("resposta").value.replace(/\s/g, "");
+        if (!texto.startsWith("TL-RESPOSTA:")) return diz("A resposta começa com TL-RESPOSTA:");
+        await pc.setRemoteDescription({ type: "answer", sdp: await desempacota(texto.slice("TL-RESPOSTA:".length)) });
+    } catch (e) {
+        falhou(e);
+    }
+};
+
+let antes = { perdidos: 0, recebidos: 0, bytes: 0, hora: 0 };
+async function mede() {
+    const itens = [...(await pc.getStats()).values()];
+    const v = itens.find(i => i.type === "inbound-rtp" && i.kind === "video");
+    if (!v) return;
+    const par = itens.find(i => i.type === "candidate-pair" && i.nominated && i.state === "succeeded");
+    const agora = { perdidos: v.packetsLost, recebidos: v.packetsReceived, bytes: v.bytesReceived, hora: v.timestamp };
+    const perda = (p, r) => p + r ? (100 * Math.max(0, p) / (Math.max(0, p) + r)).toFixed(2) + "%" : "-";
+    $("numeros").textContent = [
+        `${v.framesPerSecond ?? 0} fps, ${v.frameWidth ?? 0}x${v.frameHeight ?? 0}`,
+        `${antes.hora ? ((agora.bytes - antes.bytes) * 8 / (agora.hora - antes.hora) / 1000).toFixed(1) : "-"} Mbps, RTT ${Math.round((par?.currentRoundTripTime ?? 0) * 1000)} ms`,
+        `perda no último segundo ${perda(agora.perdidos - antes.perdidos, agora.recebidos - antes.recebidos)}, no total ${perda(v.packetsLost, v.packetsReceived)}`,
+        `travadas: ${v.freezeCount ?? 0} (${(v.totalFreezesDuration ?? 0).toFixed(1)} s), imagens descartadas: ${v.framesDropped ?? 0}`
+    ].join("\n");
+    antes = agora;
+}
+</script>
+</html>

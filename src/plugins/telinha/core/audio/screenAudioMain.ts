@@ -71,11 +71,12 @@ let probeOk: Promise<ScreenAudioStatus> | null = null;
 let helperPathOverride: string | null = null;
 
 /**
- * Pasta do exe. Build do fork: ao lado do patcher.js (onde este codigo e empacotado), em .../Vencord/dist.
+ * Pasta dos exes (tambem a do telinha-live.exe, core/server/liveMain.ts). Build do fork: ao lado do patcher.js (onde este
+ * codigo e empacotado), em .../Vencord/dist.
  * Add-on (Vencord oficial + Telinha): o loader do add-on poe a pasta dele (%APPDATA%\Telinha\addon) em
  * TELINHA_HELPER_DIR antes de carregar este codigo (addon/PAYLOAD.md); so vale caminho absoluto.
  */
-function helperDir() {
+export function helperDir() {
     const fromLoader = process.env.TELINHA_HELPER_DIR;
     return fromLoader && isAbsolute(fromLoader) ? fromLoader : __dirname;
 }
@@ -124,13 +125,14 @@ function spawnFailure(e: NodeJS.ErrnoException): ScreenAudioStart {
 }
 
 /**
- * Por que o telinha-audio.exe nao abriu (o spawn falhou), em pt-BR. `who`: como a mensagem chama o exe (o audio da tela:
- * "o ajudante de áudio"; a prioridade na placa de video, core/captureBoostMain.ts: "o ajudante do Telinha").
+ * Por que o exe nao abriu (o spawn falhou), em pt-BR. `who`: como a mensagem chama o exe (o audio da tela: "o ajudante de
+ * áudio"; a prioridade na placa de video, core/captureBoostMain.ts: "o ajudante do Telinha"; core/server/liveMain.ts: "o
+ * programa da live", com outro `exe`).
  */
-export function spawnErrorReason(e: NodeJS.ErrnoException, who = "o ajudante de áudio") {
-    if (e?.code === "ENOENT") return `${who} (${SCREEN_AUDIO_HELPER}) não foi encontrado (o antivírus pode tê-lo removido)`;
+export function spawnErrorReason(e: NodeJS.ErrnoException, who = "o ajudante de áudio", exe = SCREEN_AUDIO_HELPER) {
+    if (e?.code === "ENOENT") return `${who} (${exe}) não foi encontrado (o antivírus pode tê-lo removido)`;
     if (e?.code === "EACCES" || e?.code === "EPERM" || e?.code === "UNKNOWN")
-        return `o Windows ou o antivírus bloqueou ${who} (${SCREEN_AUDIO_HELPER})`;
+        return `o Windows ou o antivírus bloqueou ${who} (${exe})`;
     return `não foi possível abrir ${who}: ${e?.code ?? ""} ${e?.message ?? String(e)}`.trim();
 }
 
@@ -208,7 +210,7 @@ function take(cap: Capture): Uint8Array {
     return out;
 }
 
-function stopChild(child: ChildProcessWithoutNullStreams) {
+export function stopChild(child: ChildProcessWithoutNullStreams) {
     // fechar o stdin e o pedido educado de parada; se nao sair, mata
     try {
         child.stdin.end();
@@ -316,11 +318,12 @@ export function screenAudioStatusMain(): Promise<ScreenAudioStatus> {
 }
 
 /**
- * Inicia a captura de todo o audio do PC menos a arvore de `excludePid` (o native.ts passa process.pid,
- * o processo main do Discord). Para uma captura anterior. Nunca rejeita: devolve { ok: false, reason }.
+ * Inicia a captura de todo o audio do PC menos a arvore de `pid` (o native.ts passa process.pid, o processo main do
+ * Discord); com `include`, o contrario: so a arvore de `pid` (janela, na live pelo servidor; so Windows).
+ * Para uma captura anterior. Nunca rejeita: devolve { ok: false, reason }.
  * Linux: o pw-record + as ligacoes do screenAudioPipeWire.ts (o Discord sai pelo nome e pelo PID).
  */
-export function startScreenAudioMain(excludePid: number): Promise<ScreenAudioStart> {
+export function startScreenAudioMain(pid: number, include = false): Promise<ScreenAudioStart> {
     stopScreenAudioMain();
 
     const problem = basicCheck();
@@ -328,8 +331,8 @@ export function startScreenAudioMain(excludePid: number): Promise<ScreenAudioSta
         const failure: ScreenAudioStart = problem === missingHelperReason() ? { ok: false, reason: problem, helperProblem: "missing" } : { ok: false, reason: problem };
         return Promise.resolve(failure);
     }
-    if (!Number.isInteger(excludePid) || excludePid <= 0 || excludePid > 0xFFFFFFFF)
-        return Promise.resolve({ ok: false, reason: `PID inválido (${excludePid})` });
+    if (!Number.isInteger(pid) || pid <= 0 || pid > 0xFFFFFFFF)
+        return Promise.resolve({ ok: false, reason: `PID inválido (${pid})` });
 
     installExitHook();
 
@@ -340,7 +343,7 @@ export function startScreenAudioMain(excludePid: number): Promise<ScreenAudioSta
     try {
         child = spawn(
             linux ? PW_RECORD : helperPath(),
-            linux ? pwRecordArgs(nodeName) : ["--exclude", String(excludePid), "--parent", String(process.pid)],
+            linux ? pwRecordArgs(nodeName) : [include ? "--include" : "--exclude", String(pid), "--parent", String(process.pid)],
             { windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] }
         );
     } catch (e) {
@@ -434,7 +437,7 @@ export function startScreenAudioMain(excludePid: number): Promise<ScreenAudioSta
                     finish(cap, reason);
                     stopChild(child);
                 }
-            }, excludePid);
+            }, pid);
         }
     });
 }

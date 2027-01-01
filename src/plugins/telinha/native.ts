@@ -24,6 +24,8 @@ import { type LiveWeightReport, type LiveWeightStart, readLiveWeightMain, startL
 import { type ScreenAudioChromiumStatus, screenAudioChromiumStatusMain } from "./core/screenAudioChromiumMain";
 import { deviceFitsSource, isValidLoopbackDevice, LOOPBACK_WITHOUT_CHROME } from "./core/screenAudioDevice";
 import { type ScreenAudioFlagStatus, screenAudioFlagStatusMain, setScreenAudioFlagMain } from "./core/screenAudioFlagMain";
+import { liveServerCallMain, readLiveMain, sendLiveMain, startLiveMain, stopLiveMain, waitLiveMain } from "./core/server/liveMain";
+import type { LiveCommand, LiveEvent, LiveStart, StartLiveOptions } from "./core/server/types";
 import { getWindowProcessInfo } from "./nativeWindowPid";
 import { RELAY_URLS } from "./protocol";
 
@@ -76,6 +78,9 @@ interface PendingRequest {
     audio: Promise<AudioDecision> | null;
     createdAt: number;
 }
+
+/** id da tela -> display_id, da ultima lista (so a live pelo servidor usa: liveSource) */
+const displayIds = new Map<string, string>();
 
 let pending: PendingRequest | null = null;
 let lastReport: CaptureReport | null = null;
@@ -192,6 +197,9 @@ export async function listSources(_: IpcMainInvokeEvent, thumbWidth: number, thu
             fetchWindowIcons: false
         });
 
+        displayIds.clear();
+        for (const src of raw) if (src.display_id) displayIds.set(src.id, src.display_id);
+
         // sem nome so passa a fonte unica do PipeWire (Linux); no Windows sao janelas invisiveis
         const portal = process.platform === "linux" && raw.length === 1;
         const sources: NativeSource[] = raw
@@ -250,8 +258,10 @@ export function finishDisplayMedia(_: IpcMainInvokeEvent): CaptureReport | null 
 export function resetDisplayMedia(_: IpcMainInvokeEvent) {
     lastReport = null;
     uninstallHandlers();
+    audioTurn++;
     stopScreenAudioMain();
     stopLiveWeightMain();
+    stopLiveMain();
 }
 
 // #region ambiente do encoder (core/stuckEncoder.ts)
@@ -358,9 +368,28 @@ export function screenAudioStatus(_: IpcMainInvokeEvent): Promise<ScreenAudioSta
     return screenAudioStatusMain();
 }
 
-/** Excludes this process tree: Discord main + renderer (discord_voice) + Chromium audio service. */
-export function startScreenAudio(_: IpcMainInvokeEvent): Promise<ScreenAudioStart> {
-    return startScreenAudioMain(process.pid);
+/** muda a cada pedido de inicio ou de parada geral: a busca da janela que ficou velha nao abre o audio */
+let audioTurn = 0;
+
+/** So o processo da janela, com as mesmas recusas do audio de janela da live direta. */
+async function startWindowAudio(sourceId: string): Promise<ScreenAudioStart> {
+    // a anterior para ja, como nos outros pedidos: recusa ou busca demorada nao a deixam aberta
+    stopScreenAudioMain();
+    const turn = audioTurn;
+    const { device, reason } = await resolveWindowAudio(sourceId);
+    if (turn !== audioTurn) return { ok: false, reason: "o áudio da janela foi parado antes de abrir" };
+    if (!device) return { ok: false, reason: reason.replace("; transmitindo sem áudio", "") };
+    return startScreenAudioMain(Number(device.split(":")[1]), true);
+}
+
+/**
+ * Excludes this process tree: Discord main + renderer (discord_voice) + Chromium audio service.
+ * `sourceId` so vem na live pelo servidor: numa janela, o contrario, so o som do processo dela.
+ */
+export function startScreenAudio(_: IpcMainInvokeEvent, sourceId?: string): Promise<ScreenAudioStart> {
+    audioTurn++;
+    if (sourceId === undefined || String(sourceId).startsWith("screen:")) return startScreenAudioMain(process.pid);
+    return startWindowAudio(String(sourceId));
 }
 
 export function readScreenAudio(_: IpcMainInvokeEvent, id: number, maxWaitMs: number): Promise<ScreenAudioRead> {
@@ -368,7 +397,60 @@ export function readScreenAudio(_: IpcMainInvokeEvent, id: number, maxWaitMs: nu
 }
 
 export function stopScreenAudio(_: IpcMainInvokeEvent, id?: number): void {
+    if (typeof id !== "number") audioTurn++;
     stopScreenAudioMain(typeof id === "number" ? id : undefined);
+}
+
+// #endregion
+
+// #region live pelo servidor (telinha-live.exe; core/server/liveMain.ts)
+
+/**
+ * A fonte como o telinha-live.exe entende; null = nao da para ter certeza de qual e. Tela: um ponto no meio do monitor, em
+ * pixels reais, porque o programa e o Chromium numeram os monitores de jeitos diferentes.
+ */
+function liveSource(sourceId: string): string | null {
+    const window = /^window:([1-9]\d{0,19}):\d{1,10}$/.exec(sourceId);
+    if (window) return `window:${window[1]}`;
+    try {
+        const displayId = displayIds.get(sourceId);
+        const display = displayId && screen.getAllDisplays().find(d => String(d.id) === displayId);
+        if (!display) return null;
+        const { x, y, width, height } = display.bounds;
+        const center = screen.dipToScreenPoint({ x: Math.round(x + width / 2), y: Math.round(y + height / 2) });
+        return `screen@${Math.round(center.x)},${Math.round(center.y)}`;
+    } catch {
+        return null;
+    }
+}
+
+/** Abre o programa e responde quando ele fica pronto (o "ready" sai tambem na primeira leitura). Nunca dois ao mesmo tempo. */
+export function startLive(_: IpcMainInvokeEvent, opts: StartLiveOptions): Promise<LiveStart> {
+    return startLiveMain(liveSource(opts.source), opts);
+}
+
+/** Espera ate chegar algum evento. Sem leitura por 15 s (o Discord foi recarregado), o programa e encerrado. */
+export function readLive(_: IpcMainInvokeEvent, id: number, maxWaitMs: number): Promise<{ events: LiveEvent[]; ended: boolean; }> {
+    return readLiveMain(id, maxWaitMs);
+}
+
+/** A espera entre as tentativas de reconectar, com nenhum programa aberto para ler. */
+export function waitLive(_: IpcMainInvokeEvent, ms: number): Promise<void> {
+    return waitLiveMain(ms);
+}
+
+export function sendLive(_: IpcMainInvokeEvent, id: number, cmd: LiveCommand): boolean {
+    return sendLiveMain(id, cmd);
+}
+
+/** Sem `id`: para qualquer um, mesmo ainda abrindo. */
+export function stopLive(_: IpcMainInvokeEvent, id?: number): void {
+    stopLiveMain(typeof id === "number" ? id : undefined);
+}
+
+/** So no build de teste: uma mensagem ao servidor da live, pelo tunel em 127.0.0.1. */
+export function liveServerCall(_: IpcMainInvokeEvent, port: number, token: string, body: string): Promise<{ status: number; body: string; }> {
+    return liveServerCallMain(port, token, body);
 }
 
 // #endregion

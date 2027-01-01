@@ -46,7 +46,8 @@ export interface ScreenAudioRead {
 /** Funcoes que o native.ts precisa exportar (mesmos nomes); o renderer confere se existem. */
 export interface ScreenAudioNativeApi {
     screenAudioStatus(): Promise<ScreenAudioStatus>;
-    startScreenAudio(): Promise<ScreenAudioStart>;
+    /** sem `sourceId`, o PC sem o Discord; com uma janela, so o app dela */
+    startScreenAudio(sourceId?: string): Promise<ScreenAudioStart>;
     readScreenAudio(id: number, maxWaitMs: number): Promise<ScreenAudioRead>;
     stopScreenAudio(id?: number): Promise<void>;
 }

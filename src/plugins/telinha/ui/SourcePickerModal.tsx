@@ -8,14 +8,17 @@ import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { FormSwitch } from "@components/FormSwitch";
 import { Paragraph } from "@components/Paragraph";
-import { getScreenAudioStatus, isPipeWireSource, listSources, noGpuSendText, recaptureLock, screenAudioSupported, startStreaming } from "@plugins/telinha/actions";
+import { clearLastError, getScreenAudioStatus, isPipeWireSource, listSources, noGpuSendText, recaptureLock, screenAudioSupported, startStreaming, stopStreaming } from "@plugins/telinha/actions";
 import { discordHwAccelSetting } from "@plugins/telinha/core/hwAccel";
 import { HINT_2K, qualityOf, splitQuality } from "@plugins/telinha/core/quality/choice";
 import { onScreenAudioHelperProblem, refreshScreenAudioChromium, type ScreenAudioChromium, screenAudioFlagState } from "@plugins/telinha/core/screenAudioChromium";
+import { askAvailability, openServerLink, type ServerAnswer, serverProblem, serverStartError, type ServerVia } from "@plugins/telinha/core/server/availability";
+import { ServerError } from "@plugins/telinha/core/server/types";
+import { settings } from "@plugins/telinha/settings";
 import { getState, useTelinhaState } from "@plugins/telinha/store";
 import type { AccessMode, CaptureSource, FrameRate, Quality, Resolution } from "@plugins/telinha/types";
 import { RenderModalProps } from "@vencord/discord-types";
-import { Modal, openModal, Select, showToast, useEffect, useState } from "@webpack/common";
+import { Modal, openModal, Select, showToast, useEffect, useRef, useState } from "@webpack/common";
 
 import { AccessPicker, accessReady } from "./AccessPicker";
 import { cl, defaultAccess, defaultQuality, errorText, FPS_OPTIONS, inVoiceChannel, logger, RESOLUTION_OPTIONS, shareAudioByDefault } from "./common";
@@ -29,6 +32,8 @@ const CHROMIUM_AUDIO_NOTE = "Vai todo o som do PC, menos o do Discord (seus amig
 const SCREEN_AUDIO_NOTE = "Vai todo o som do PC, menos o do Discord (seus amigos não ouvem a própria voz).";
 const PIPEWIRE_AUDIO_NOTE = "Vai todo o som do PC, menos o do Discord (seus amigos não ouvem a própria voz), mesmo escolhendo uma janela.";
 const SCREEN_AUDIO_CHECKING = "Verificando se este PC consegue compartilhar o som da tela inteira…";
+/** o transitionState do modal na animacao de fechar (4 = outro modal por cima: nao fechou) */
+const EXITING = 2;
 
 type ScreenAudioState = Awaited<ReturnType<typeof getScreenAudioStatus>>;
 
@@ -76,6 +81,25 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
     const [screenAudio, setScreenAudio] = useState<ScreenAudioState | null>(null);
     // o som da tela pelo proprio Chromium do Discord (core/screenAudioChromium.ts); null = ainda verificando
     const [chromium, setChromium] = useState<ScreenAudioChromium | null>(null);
+    // "Enviar por": perguntado ao abrir, sem segurar a tela, e de novo quando o servidor avisa que mudou (e no "Atualizar
+    // lista", se nao deu), sempre no mesmo cano; null = o campo nao existe (com a live no ar, ela continua pelo caminho em
+    // que comecou)
+    const [serverLink] = useState(() => switching ? null : openServerLink(settings.store.liveServer, settings.store.liveServerAddress));
+    const [serverAnswer, setServerAnswer] = useState(() => serverLink && askAvailability(serverLink));
+    const [availability, setAvailability] = useState<ServerAnswer | "checking">("checking");
+    const [via, setVia] = useState<ServerVia>(() => settings.store.liveServerInfo?.via === "server" ? "server" : "direct");
+    const closed = useRef(false);
+    /** uma live nova esta abrindo pelo servidor */
+    const serverStarting = useRef(false);
+
+    // fechar a tela desiste da live nova que ainda esta abrindo pelo servidor; a direta segue, e vai ao ar. O Discord so
+    // desmonta depois da animacao de fechar
+    const leave = () => {
+        closed.current = true;
+        if (!serverStarting.current) return;
+        serverStarting.current = false;
+        stopStreaming();
+    };
 
     const load = async (first = false) => {
         setLoading(true);
@@ -96,6 +120,33 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
     };
 
     useEffect(() => void load(true), []);
+
+    useEffect(() => {
+        let old = false;
+        void serverAnswer?.then(answer => {
+            if (!old) setAvailability(answer);
+        });
+        return () => {
+            old = true;
+        };
+    }, [serverAnswer]);
+
+    useEffect(() => {
+        // o aviso nao diz de quem e a live: pergunta, e a resposta de antes fica na tela ate a nova chegar
+        serverLink?.onNotice(n => {
+            if (n.que === "mudou") setServerAnswer(askAvailability(serverLink));
+        });
+        return () => {
+            leave();
+            serverLink?.close();
+        };
+    }, []);
+
+    // o Esc fecha sem passar pelo `close`
+    const exiting = modalProps.transitionState === EXITING;
+    useEffect(() => {
+        if (exiting) leave();
+    }, [exiting]);
 
     useEffect(() => {
         let cancelled = false;
@@ -145,6 +196,30 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
     const lockFor = (source: CaptureSource | null) => switching && live && source ? recaptureLock(live.qualityLock, source.id === live.source.id) : null;
     const lock = lockFor(selected);
 
+    const serverDown = availability instanceof ServerError;
+    const shownVia: ServerVia = serverAnswer && !serverDown ? via : "direct";
+    let viaHint: string | null = null;
+    if (availability === "checking") viaHint = "Conferindo o servidor…";
+    else if (serverDown) viaHint = serverProblem(availability);
+    else if (shownVia === "server") {
+        const owner = settings.store.liveServerInfo?.dono?.nome;
+        viaHint = `A imagem sai uma vez do seu PC e passa pelo servidor${owner ? ` de ${owner}` : ""}.`;
+    }
+
+    const refresh = () => {
+        // o que impedia pode ter passado com a tela aberta
+        if (serverLink && serverDown) {
+            setAvailability("checking");
+            setServerAnswer(askAvailability(serverLink));
+        }
+        void load();
+    };
+
+    const close = () => {
+        leave();
+        modalProps.onClose();
+    };
+
     const start = async (source = selected) => {
         if (!source || starting) return;
         const blocked = lockFor(source);
@@ -158,17 +233,35 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
         }
         setStarting(true);
         setStartError(null);
+        const byServer = shownVia === "server";
         try {
+            // so o caminho pelo servidor espera: no direto, a captura tem que sair do proprio clique
+            if (byServer) {
+                const answer = await serverAnswer!;
+                if (closed.current) return;
+                if (answer !== "free") throw new Error(serverStartError(answer));
+            }
+            serverStarting.current = byServer && !getState().local;
             await startStreaming({
                 source,
                 quality: qualityOf(resolution, fps),
                 withAudio: audio && ((source.kind !== "screen" && !isPipeWireSource(source.id)) || screenAudioReady),
-                ...(switching ? {} : { access, ...(access === "password" ? { password } : {}) })
+                ...(switching ? {} : { access, ...(access === "password" ? { password } : {}) }),
+                ...(byServer ? { via: "server" as const } : {})
             });
+            serverStarting.current = false;
+            // lembrada so quando da para escolher: com o servidor ocupado ou mudo, o "Direto" nao foi escolha
+            if (byServer || availability === "free") settings.store.liveServerInfo = { ...settings.plain.liveServerInfo, via: shownVia };
             modalProps.onClose();
-            showToast({ text: switching ? "Telinha: transmissão trocada" : "Telinha: transmissão iniciada", variant: "success" });
+            const started = byServer ? "Telinha: transmissão iniciada pelo servidor" : "Telinha: transmissão iniciada";
+            showToast({ text: switching ? "Telinha: transmissão trocada" : started, variant: "success" });
         } catch (e) {
+            serverStarting.current = false;
+            // desistiu: nao ha erro para mostrar, nem na barra
+            if (byServer && closed.current) return clearLastError();
             logger.error("startStreaming falhou", e);
+            // nunca cai para o direto sozinha: o campo volta e o proximo clique transmite direto
+            if (byServer) setVia("direct");
             setStartError(errorText(e));
             setStarting(false);
         }
@@ -233,14 +326,17 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
         <Modal
             {...modalProps}
             size="lg"
+            onClose={close}
             title={switching ? "Trocar o que você transmite" : "Transmitir com Telinha"}
             subtitle={switching
                 ? "Quem está assistindo passa a ver a nova tela ou janela."
-                : "Escolha o que seus amigos na call vão ver. A imagem vai direto do seu PC para o deles, sem servidor."}
+                : shownVia === "server"
+                    ? "Escolha o que seus amigos na call vão ver. A imagem vai uma vez para o servidor, que repassa a eles."
+                    : "Escolha o que seus amigos na call vão ver. A imagem vai direto do seu PC para o deles, sem servidor."}
             notice={startError ? { message: `Não foi possível começar a transmissão: ${startError}`, type: "critical" } : undefined}
             actions={[
                 { text: starting ? "Iniciando…" : switching ? "Trocar" : "Transmitir", variant: "primary", onClick: () => void start(), disabled: !selected || starting || !ready || !!lock, loading: starting },
-                { text: "Cancelar", variant: "secondary", onClick: modalProps.onClose }
+                { text: "Cancelar", variant: "secondary", onClick: close }
             ]}
         >
             <div className={cl("picker")}>
@@ -249,7 +345,7 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
                         {tabButton("screen", "Telas", screens.length)}
                         {tabButton("window", "Janelas", windows.length)}
                     </div>
-                    <Button size="small" variant="secondary" disabled={loading} onClick={() => void load()}>
+                    <Button size="small" variant="secondary" disabled={loading} onClick={refresh}>
                         {loading ? "Atualizando…" : "Atualizar lista"}
                     </Button>
                 </div>
@@ -257,7 +353,7 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
                 {body}
 
                 <div className={cl("options")}>
-                    <div className={cl("quality")}>
+                    <div className={cl("quality", serverAnswer && "quality-three")}>
                         <div className={cl("quality-field")}>
                             <span className={cl("option-label")}>Resolução</span>
                             <div className={cl("quality-control")}>
@@ -282,7 +378,29 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
                                 />
                             </div>
                         </div>
+                        {serverAnswer && (
+                            <div className={cl("quality-field")}>
+                                <span className={cl("option-label")}>Enviar por</span>
+                                <div className={cl("quality-control")}>
+                                    <Select
+                                        options={[
+                                            { value: "direct", label: "Direto do meu PC" },
+                                            { value: "server", label: "Pelo servidor", disabled: serverDown }
+                                        ]}
+                                        isSelected={v => v === shownVia}
+                                        select={v => {
+                                            setVia(v);
+                                            setStartError(null);
+                                        }}
+                                        serialize={v => String(v)}
+                                        closeOnSelect={true}
+                                        isDisabled={starting}
+                                    />
+                                </div>
+                            </div>
+                        )}
                     </div>
+                    {serverAnswer && viaHint && <span className={cl("quality-hint")}>{viaHint}</span>}
                     {resolution === 1440 && <span className={cl("quality-hint")}>{HINT_2K}</span>}
                     {lock && <span className={cl("quality-hint", "quality-lock")}>{lock}</span>}
                     <FormSwitch

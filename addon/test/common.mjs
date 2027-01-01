@@ -26,9 +26,10 @@ export const argValue = name => (process.argv.includes(name) ? resolve(process.a
 /** The natives the plugin's native.ts exports (sorted): what the loader registers and VencordNative.pluginHelpers.Telinha shows. */
 export const PLUGIN_NATIVES = [
     "appendDiagLog", "av1FlagStatus", "clearDiagLog", "finishDisplayMedia", "gpuCaptureStatus", "gpuEnvironment", "gpuRealtimeStatus", "listSources",
-    "prepareDisplayMedia", "readDiagLog", "readGpuBoostRecord", "readLiveWeight", "readScreenAudio", "resetDisplayMedia", "screenAudioChromiumStatus",
-    "screenAudioFlagStatus", "screenAudioStatus", "setAv1Flag", "setGpuCapture", "setGpuPriority", "setGpuRealtimeBlocked", "setScreenAudioFlag",
-    "startLiveWeight", "startScreenAudio", "stopLiveWeight", "stopScreenAudio", "writeGpuBoostRecord"
+    "liveServerCall", "prepareDisplayMedia", "readDiagLog", "readGpuBoostRecord", "readLive", "readLiveWeight", "readScreenAudio", "resetDisplayMedia",
+    "screenAudioChromiumStatus", "screenAudioFlagStatus", "screenAudioStatus", "sendLive", "setAv1Flag", "setGpuCapture", "setGpuPriority",
+    "setGpuRealtimeBlocked", "setScreenAudioFlag", "startLive", "startLiveWeight", "startScreenAudio", "stopLive", "stopLiveWeight", "stopScreenAudio",
+    "waitLive", "writeGpuBoostRecord"
 ];
 
 export function pickVencordDist() {

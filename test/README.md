@@ -23,7 +23,7 @@ file but shared by the tests inside it: stop what you start (`stopSession()`, `s
   `electron`. Type checking still uses `tsconfig.json`, so tests are checked against the real Vencord types (cast a
   fake with `as unknown as RTCRtpSender` where the plugin wants the real type).
 - `test/setup.ts` is preloaded in every test process: JSX globals (`VencordCreateElement` = React's), an empty
-  `VencordNative`, `.css` imports as empty modules, **no network** (`fetch` rejects), and the core's
+  `VencordNative`, `.css` imports as empty modules, **no network** (`fetch` rejects, `new WebSocket` throws), and the core's
   `[Telinha] ...` console lines (every call whose first argument starts with `[Telinha]`) silenced (read the core's with
   `getEventLog()` from `store.ts`; `TELINHA_TEST_ECHO=1` prints them).
 - Tests import the controls from `@test/...` (the same module instances the plugin gets).
@@ -42,6 +42,7 @@ file but shared by the tests inside it: stop what you start (`stopSession()`, `s
 | `@test/fakes/dom` | happy-dom globals; `media` (`played`, `playImpl`, `setFrame`), `canvas2d` (`pixels`), `layout.setSize`, `resizeObservers.resize`, `fullscreen`, `resetMedia()`. |
 | `@test/fakes/render` | testing-library/react (`render`, `screen`, `fireEvent`, `act`, `waitFor`, `within`...), loads the DOM, unmounts after each test; `settle()` lets the core's microtask-published state land inside `act`. Import testing-library **only from here**. |
 | `@test/fakes/fetch` | `installFetch(handler)` + `jsonResponse()`; everything else is blocked. |
+| `@test/fakes/relays` | `installRelays()`: the global `WebSocket` talks to 8 fake Nostr relays (`at(i).connect` / `receive` make one bad, `onEvent`, `sockets` with what each one got in `sent`); without it `new WebSocket` throws. `FakeLiveRelay.serve(relays)` (`@test/helpers/live-relay`) is the live server behind them. Tests run with no Telinha server (`PROJECT_SERVER` is ""); import `@test/helpers/project-server` before the plugin to have one. The cipher is real and runs outside the fake clock: `cipherDone()` (`@test/helpers/cipher`) waits for it before the next tick. |
 | `@test/fakes/childProcess` | `mockSpawn(t, onSpawn)` → `FakeChildProcess` (`writeStdout`, `exit`, `fail`) for the main-process code. |
 | `@test/fakes/electron` | `desktopCapturer` (`sources`, `getSourcesImpl`), `FakeSession.requestDisplayMedia()`, `ipcEvent()`, `app.getGPUInfo` (`gpuInfo`, `getGPUInfoImpl`), `screen.getAllDisplays` (`displays`, `getAllDisplaysImpl`). |
 | `@test/fakes/captureCopy` | `fakeCopyEnv()`: the browser side of `core/captureCopy.ts` (a scriptable Worker with `addEventListener`, `MediaStreamTrackProcessor`/`MediaStreamTrackGenerator`); the copy is off in the product (`COPY_ON_ARRIVAL`), this is for its own tests. |
@@ -101,13 +102,15 @@ the fixtures in `test/fixtures/`: a c8 summary and the `go test -cover` output o
 |---|---|
 | `js`: `lines`, `statements`, `functions`, `branches` of the whole run | `pnpm test:coverage`, total of `coverage/coverage-summary.json` |
 | `go`: statement coverage of each package that has tests | `go test -count=1 -cover ./...` in `installer/`, the `coverage: X% of statements` line of each package (not `internal/testutil`: it has no tests) |
+| `server`: the same, of the live server | `go test -count=1 -cover ./...` in `servidor/` (`coverage/server-go-test.txt`, or `--server <file>`); CI measures it on Linux, in the `server` job |
 
 - A floor is the measured coverage rounded down to 0.1, minus 0.1 (noise margin). CI runs the check as its last gate
   (step "Coverage floor") and puts the table of current against floor in the job summary.
 - **Check:** `pnpm test:coverage && pnpm coverage:check --only js` (TypeScript only: the Go numbers come from a plain
   `go test -cover`, see below). It exits 1 when anything is below its floor, or when a package that has a floor has
   no coverage line any more. It hints "raise the floor: pnpm coverage:ratchet" for whatever is more than 0.5 points
-  above its floor, and notes a Go package that has no floor yet.
+  above its floor, and notes a Go package that has no floor yet. A whole side without
+  any floor fails.
 - **Ratchet:** when coverage went up (CI's hint, or after a test push): `pnpm test:coverage`, then
   `pnpm coverage:ratchet`, and commit `coverage-floor.json` in the same PR. It raises every floor to the current
   value (never lowers one) and adds new Go packages. For Go it reads the text of `go test -count=1 -cover ./...`

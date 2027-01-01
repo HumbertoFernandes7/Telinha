@@ -369,6 +369,17 @@ describe("startScreenAudioMain: validacao e arranque", () => {
         end(proc);
     });
 
+    test("com `include` abre `--include <pid>`: so o som daquele processo", async t => {
+        helperHost(t);
+        const procs = mockSpawn(t);
+        const promise = startScreenAudioMain(4321, true);
+        const proc = procs.spawned.at(-1)!;
+        assert.deepEqual(proc.args, ["--include", "4321", "--parent", String(process.pid)]);
+        stopScreenAudioMain();
+        proc.exit(0);
+        assert.equal((await promise).ok, false);
+    });
+
     test("'ready' em pedacos, com CRLF e depois de outras linhas; um segundo 'ready' e ignorado", async t => {
         helperHost(t);
         useFakeClock(t);

@@ -67,44 +67,49 @@ builds without `TELINHA_VERSION` use `package.json`'s version and the committed 
 Only changes to the product release. The diff from the last `vX.Y.Z` tag must touch at least one of:
 
 - `src/**` (except `*.test.ts` / `*.test.tsx`), `addon/loader/**`, `addon/build/**`, `native-audio/**` (except `test/`),
-  `installer/**` (except `*_test.go`, `internal/testutil/`, `internal/testdata/`)
+  `native-capture/**` (except `test/` and `medicao/`), `installer/**` (except `*_test.go`, `internal/testutil/`,
+  `internal/testdata/`)
 - `package.json`, `pnpm-lock.yaml`, `vencord.json` (the Vencord the add-on is compiled against), `tsconfig.json` (handed
   to esbuild)
 
 Markdown files never count, wherever they are. A merge that only changes tests, `test/**`, `scripts/**`, `.github/**`,
-docs or `coverage-floor.json` publishes nothing; the job summary of the CI run says why ("Release plan"). The next merge
-that does change the product releases everything since the last tag. The exact rule is `isProductPath` in
-[`scripts/release.mjs`](../scripts/release.mjs) (unit tests in `test/release.test.ts`).
+docs, `servidor/**` (it runs on the live server, not in the package) or `coverage-floor.json` publishes nothing; the job
+summary of the CI run says why ("Release plan"). The next merge that does change the product releases everything since
+the last tag. The exact rule is `isProductPath` in [`scripts/release.mjs`](../scripts/release.mjs) (unit tests in
+`test/release.test.ts`).
 
 ## What CI does
 
-Four jobs, all in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
+Five jobs, all in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
 
 1. **`gate`** (Linux): looks for the `ci-passed-<tree>` artifact of this exact tree (`git rev-parse HEAD^{tree}`; for a
    pull request, GitHub's merge commit, which is why a `develop` → `main` merge usually finds it). Found in a run of
-   this repository: `check` is skipped, unless the run releases (see 2). Any doubt (no marker, a fork, the API down, a
-   manual run without `reuse_passed_tree`) means a full run.
+   this repository: `server` is skipped, and so is `check` unless the run releases (see 2). Any doubt (no marker, a
+   fork, the API down, a manual run without `reuse_passed_tree`) means a full run.
 2. **`check`** (Windows): `scripts/release.mjs plan` computes the version and whether this commit ships; every build
    below carries that version (`TELINHA_VERSION`), on pull requests too. Then the gates: `pnpm check:static`,
    `pnpm build:addon` + smoke, `pnpm test:coverage` (the unit and add-on tests, each run once, under coverage; this
    includes `addon/test/run-release-test.mjs`: the notes template rendered for the zip just built, run through the
    updater's own checks), `go vet` / `go test -cover`, the installer build, the update test's group G, the coverage
-   floor. `telinha-audio.exe` is cached under the hash of `native-audio/**`. **Fast path:** a run that releases (a push
-   to `main` that ships, or a manual run with `reuse_passed_tree`) on a tree that already passed skips the pure gates
-   (static checks, coverage, `go vet` / `go test`, the floor) but still builds and tests what it ships: `build:addon` +
-   smoke, `run-release-test.mjs`, the installer and its version, group G. Only after every gate that ran has passed, and
-   only for a push to `main` that ships (or a dry run), the installer, zip and `.sha256` are uploaded as the
-   `release-files` artifact, and their SHA-256 passed on as job outputs.
-3. **`passed`**: only when every gate of a full `check` passed, uploads the `ci-passed-<tree>` marker.
-4. **`release`** (Linux, the only job with `contents: write`): checks the artifact against those hashes (the files
+   floor. `telinha-audio.exe` and `telinha-live.exe` are compiled by `pnpm build:helper`, with the second's
+   processor-only unit tests, and cached together under the hash of `native-audio/**` and `native-capture/**`. **Fast
+   path:** a run that releases (a push to `main` that ships, or a manual run with `reuse_passed_tree`) on a tree that
+   already passed skips the pure gates (static checks, coverage, `go vet` / `go test`, the floor) but still builds and
+   tests what it ships: `build:addon` + smoke, `run-release-test.mjs`, the installer and its version, group G. Only
+   after every gate that ran has passed, and only for a push to `main` that ships (or a dry run), the installer, zip and
+   `.sha256` are uploaded as the `release-files` artifact, and their SHA-256 passed on as job outputs.
+3. **`server`** (Linux): `gofmt`, `go vet`, `go test -race -cover` in `servidor/` and its own coverage floor. Only a gate:
+   nothing of it is published, so `release` does not wait for it, and the fast path skips it.
+4. **`passed`**: only when every gate of a full `check` and `server` passed, uploads the `ci-passed-<tree>` marker.
+5. **`release`** (Linux, the only job with `contents: write`): checks the artifact against those hashes (the files
    built and tested in this run, never rebuilt), writes the notes (`scripts/release.mjs notes`), checks the whole
    release with the add-on's updater against a fake GitHub (`scripts/release.mjs verify`: every SHA-256 the updater and
-   the installer read agrees, the tag, the zip's `version.json` and the last release are in order, an installed copy
-   of the last release downloads and stages it, the zip was built from this commit from a clean tree), then
-   `gh release create vX.Y.Z --target <commit> --latest` with the three files. It then reads the release back from
-   GitHub (its body, its asset digests) and runs the same checks; a published release that fails them is turned into a
-   pre-release at once, so `releases/latest`, the installer and the updater fall back to the previous version, and the
-   job fails.
+   the installer read agrees, the tag, the zip's `version.json` and the last release are in order, the zip carries
+   `telinha-live.exe`, an installed copy of the last release downloads and stages it, the zip was built from this commit
+   from a clean tree), then `gh release create vX.Y.Z --target <commit> --latest` with the three files. It then
+   reads the release back from GitHub (its body, its asset digests) and runs the same checks; a published release that
+   fails them is turned into a pre-release at once, so `releases/latest`, the installer and the updater fall back to the
+   previous version, and the job fails.
 
 A release is never created over an existing release or tag of the same version (the job fails instead).
 

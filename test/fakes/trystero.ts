@@ -17,6 +17,13 @@
 // so installWebRtc() must run first. addStream also puts a sending transceiver for each track on the target peers'
 // connections (FakeRTCPeerConnection.addSendingTrack), which is where the plugin then finds the RTCRtpSender.
 
+import type * as Trystero from "trystero";
+
+import { requireBundled } from "./vendor";
+
+/** The real one (it only signs; no network): core/server/relays.ts publishes what it returns on its own sockets. */
+export const createEvent: typeof Trystero.createEvent = (topic, content) => requireBundled<typeof Trystero>("trystero", "trystero").createEvent(topic, content);
+
 export const selfId = "fakeselfid0000000000";
 export const defaultRelayUrls: string[] = [];
 

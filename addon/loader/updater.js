@@ -16,7 +16,8 @@
  *   check() /  asynchronous, asked for by the plugin (renderer) through the loader's own IPC channels: GitHub
  *   download() releases/latest -> Telinha-addon-*.zip -> SHA-256 published by GitHub (same rules as the installer)
  *              -> version.json of every file -> staged in addon.new. Never touches addon\ (telinha-audio.exe may be
- *              running from there) and never downgrades.
+ *              running from there) and never downgrades. One exception: an optional file that vanished from addon\
+ *              (repairOptional).
  *
  * Nothing here imports electron (the offline tests require this file directly); the caller passes fetch.
  */
@@ -49,6 +50,10 @@ const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 const HEARTBEAT_MS = 5 * 60_000; // run markers: a live Discord touches its marker this often
 const RUN_STALE_MS = 12 * 60 * 60_000; // ...so a marker this old belongs to a dead process whose pid was reused
 const LOCK_STALE_MS = 2 * 60_000;
+// Conserto do opcional que sumiu: se é o antivírus que apaga, insistir só gasta internet.
+const OPTIONAL_TRIES = 3; // por versão instalada
+const OPTIONAL_RETRY_MS = 24 * 60 * 60_000;
+const OPTIONAL_WARNING_MAX = 200;
 const UNARMED_LIMIT = 5; // a trial whose renderer never loaded in this many starts is dropped (kept, not rolled back)
 // The main executable of every Discord flavor (installer/internal/core discordExeNames, PAYLOAD.md 4.1): only these boot
 // our stub, so only these can own a run marker.
@@ -240,6 +245,54 @@ function validateManifest(m) {
     return m;
 }
 
+// Só minúsculas: no Windows "MAIN.JS" e "main.js" são o mesmo arquivo.
+const OPTIONAL_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
+
+/**
+ * Os arquivos de `optional` no version.json: ficam fora de `files` porque o antivírus pode apagar um deles, e a
+ * atualização segue sem ele. Nunca lança: entrada torta, ou com nome de arquivo obrigatório, só fica de fora (`refused`).
+ */
+function optionalFiles(m) {
+    const entries = new Map();
+    const refused = [];
+    const optional = m?.optional ?? null;
+    if (optional === null) return { entries, refused };
+    if (typeof optional !== "object" || Array.isArray(optional)) return { entries, refused: ["optional"] };
+    const required = Object.entries(m.files ?? {});
+    const taken = new Set([MANIFEST, ...required.map(([name]) => name.toLowerCase())]);
+    let total = required.reduce((sum, [, f]) => sum + (f?.size ?? 0), 0);
+    for (const name of Object.keys(optional).sort()) {
+        const f = optional[name];
+        const good = OPTIONAL_NAME_RE.test(name) && validName(name) && !taken.has(name) && taken.size <= MAX_FILES &&
+            Number.isSafeInteger(f?.size) && f.size > 0 && total + f.size <= MAX_EXTRACTED && typeof f.sha256 === "string" && /^[0-9a-f]{64}$/i.test(f.sha256);
+        if (!good) {
+            refused.push(name.slice(0, 80));
+            continue;
+        }
+        taken.add(name);
+        total += f.size;
+        const warning = typeof f.warning === "string" ? f.warning.replace(/[\u0000-\u001f]+/g, " ").trim().slice(0, OPTIONAL_WARNING_MAX) : "";
+        entries.set(name, { size: f.size, sha256: f.sha256.toLowerCase(), warning: warning || `O arquivo ${name} do Telinha sumiu; pode ter sido o antivírus` });
+    }
+    return { entries, refused };
+}
+
+/** Os opcionais de `m` que não estão em `dir` como o version.json diz: [{ name, reason, warning }]. Nunca lança. */
+function optionalProblems(dir, m) {
+    const problems = [];
+    for (const [name, f] of optionalFiles(m).entries) {
+        const file = path.join(dir, name);
+        let reason = null;
+        try {
+            if (fs.statSync(file).size !== f.size || sha256(fs.readFileSync(file)) !== f.sha256) reason = "invalid";
+        } catch (err) {
+            reason = err?.code === "ENOENT" ? "missing" : "blocked"; // existe, mas o Windows não deixa ler
+        }
+        if (reason) problems.push({ name, reason, warning: f.warning });
+    }
+    return problems;
+}
+
 /** Reads and fully verifies a payload folder (every listed file: size + SHA-256). Returns its version.json. */
 function verifyDir(dir) {
     let m;
@@ -360,7 +413,8 @@ function zipEntryData(buf, e) {
  * Validates a payload zip entirely in memory, before anything is written: every entry must be a flat, safe file name
  * (anything with a path, "..", a drive or a device name is a Zip Slip attempt: the whole zip is refused), version.json
  * at the root and valid, every listed file present with the listed size and SHA-256. Unlisted safe entries are ignored
- * (not extracted), like the installer does.
+ * (not extracted), like the installer does. `optional` holds the optional files that check out; one that does not is only
+ * reported in `optionalErrors`.
  */
 function readPayloadZip(buf) {
     const byName = new Map();
@@ -391,8 +445,23 @@ function readPayloadZip(buf) {
         if (sha256(data) !== f.sha256.toLowerCase()) throw new PayloadError(`${name}: SHA-256 does not match version.json`);
         files.set(name, data);
     }
-    const ignored = [...byName.keys()].filter(n => n !== MANIFEST && !hasOwn(manifest.files, n));
-    return { manifest, manifestBytes, files, ignored };
+    const { entries, refused } = optionalFiles(manifest);
+    const optional = new Map();
+    const optionalErrors = refused.map(name => `${JSON.stringify(name)}: refused`);
+    for (const [name, f] of entries) {
+        try {
+            const e = byName.get(name);
+            if (!e) throw new PayloadError("not in the zip");
+            if (e.size !== f.size) throw new PayloadError(`has ${e.size} bytes, version.json says ${f.size}`);
+            const data = zipEntryData(buf, e);
+            if (sha256(data) !== f.sha256) throw new PayloadError("SHA-256 does not match version.json");
+            optional.set(name, data);
+        } catch (err) {
+            optionalErrors.push(`${name}: ${err.message}`);
+        }
+    }
+    const ignored = [...byName.keys()].filter(n => n !== MANIFEST && !hasOwn(manifest.files, n) && !entries.has(n));
+    return { manifest, manifestBytes, files, optional, optionalErrors, ignored };
 }
 
 // ------------------------------------------------------------------------------------------- published SHA-256 (same rules as installer/internal/payload/github.go)
@@ -734,6 +803,56 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
         }
     }
 
+    // --------------------------------------------------------------------------------------- optional files
+
+    /** Um opcional trocado ou pela metade nunca vai para addon\: sai da pasta, e o conserto baixa outro. Nunca lança. */
+    function dropBadOptionals(dir, m) {
+        for (const { name, reason } of optionalProblems(dir, m)) {
+            try {
+                if (reason !== "missing") fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+            } catch { }
+            log("update: optional file is not right, going on without it", { name, reason });
+        }
+    }
+
+    /**
+     * Move uma pasta do add-on. O Windows não move pasta com arquivo aberto dentro, e o antivírus pode estar lendo justo o
+     * opcional: aí ele sai, a pasta vai e ele volta. Sem opcional na pasta, é o rename de sempre.
+     */
+    function moveFolder(from, to) {
+        try {
+            rename(from, to);
+        } catch (err) {
+            const aside = [];
+            for (const name of optionalFiles(peekManifest(from)).entries.keys()) {
+                const tmp = path.join(P.updateDir, `staging-0-${now()}-${name}`); // se sobrar, cleanLeftovers apaga
+                try {
+                    fs.renameSync(path.join(from, name), tmp);
+                    aside.push([name, tmp]);
+                } catch { }
+            }
+            if (!aside.length) throw err;
+            let dir = from;
+            try {
+                rename(from, to);
+                dir = to;
+                log("update: an optional file was in use, the folder moved around it", aside.map(([name]) => name));
+            } finally {
+                for (const [name, tmp] of aside) {
+                    try {
+                        fs.renameSync(tmp, path.join(dir, name));
+                    } catch { }
+                }
+            }
+        }
+    }
+
+    /** Quantas vezes o conserto já tentou nesta versão, e quando foi a última. */
+    function optionalTries(s) {
+        const r = s.optional;
+        return sameBuild(r, installed) && Number.isSafeInteger(r.tries) && r.tries >= 0 ? { tries: r.tries, at: Date.parse(r.at) } : { tries: 0, at: NaN };
+    }
+
     // --------------------------------------------------------------------------------------- startup (sync)
 
     /** addon.new -> addon; the version left behind -> addon.prev. Caller holds the lock. */
@@ -754,19 +873,20 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
             delete s.staged;
             return null;
         }
+        dropBadOptionals(P.staged, m);
         try {
             remove(P.old);
-            rename(P.addon, P.old);
+            moveFolder(P.addon, P.old);
         } catch (err) {
             log("update: the add-on folder is in use; the update waits for the next start", String(err?.message ?? err));
             blocked = { reason: "in-use", detail: errCode(err) };
             return null;
         }
         try {
-            rename(P.staged, P.addon);
+            moveFolder(P.staged, P.addon);
         } catch (err) {
             try {
-                rename(P.old, P.addon);
+                moveFolder(P.old, P.addon);
             } catch (err2) {
                 log("update: ERROR could not put the add-on folder back", String(err2?.message ?? err2));
             }
@@ -776,7 +896,7 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
         }
         try {
             remove(P.prev);
-            rename(P.old, P.prev);
+            moveFolder(P.old, P.prev);
         } catch (err) {
             log("update: previous version not kept as addon.prev (no rollback possible)", String(err?.message ?? err));
             tryRemove(P.old);
@@ -814,19 +934,20 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
             writeState(s);
             return null;
         }
+        dropBadOptionals(P.prev, prev);
         try {
             remove(P.old);
-            rename(P.addon, P.old);
+            moveFolder(P.addon, P.old);
         } catch (err) {
             log("update: rollback postponed, the add-on folder is in use", String(err?.message ?? err));
             blocked = { reason: "in-use", detail: errCode(err) };
             return null;
         }
         try {
-            rename(P.prev, P.addon);
+            moveFolder(P.prev, P.addon);
         } catch (err) {
             try {
-                rename(P.old, P.addon);
+                moveFolder(P.old, P.addon);
             } catch { }
             log("update: rollback postponed, could not restore addon.prev", String(err?.message ?? err));
             blocked = { reason: "activate-failed", detail: errCode(err) };
@@ -1166,9 +1287,8 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
         return m && installed && compareSemver(m.version, installed.version) === 1 && !isBad(s, m.version) ? m.version : null;
     }
 
-    /** Download -> verify -> extract into update\staging-* -> verify on disk -> rename to addon.new. */
-    async function downloadAndStage(c) {
-        rt.phase = "downloading";
+    /** The release's zip, checked in memory against every published SHA-256 and its own version.json. */
+    async function downloadPayload(c) {
         log("update: downloading", { version: c.version, asset: c.asset.name, size: c.asset.size });
         const { hashes, manifest } = await expectedHashes(c);
         if (!hashes.length) throw new UpdateError("checksum", `a versão ${c.version} não publicou SHA-256; nada foi instalado`);
@@ -1185,8 +1305,15 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
         } catch (err) {
             throw new UpdateError("invalid", "o pacote baixado está incompleto ou inválido; nada foi instalado", { detail: err.message });
         }
+        if (manifest && !sameFiles(manifest, payload.manifest)) throw new UpdateError("invalid", "o pacote não confere com o version.json publicado; nada foi instalado");
+        return { payload, sum, hashes };
+    }
+
+    /** Download -> verify -> extract into update\staging-* -> verify on disk -> rename to addon.new. */
+    async function downloadAndStage(c) {
+        rt.phase = "downloading";
+        const { payload, sum, hashes } = await downloadPayload(c);
         const m = payload.manifest;
-        if (manifest && !sameFiles(manifest, m)) throw new UpdateError("invalid", "o pacote não confere com o version.json publicado; nada foi instalado");
         if (compareSemver(m.version, c.version) !== 0)
             throw new UpdateError("invalid", `o pacote diz versão ${m.version}, mas a release é ${c.version}; nada foi instalado`);
         if (compareSemver(m.version, installed.version) !== 1) throw new UpdateError("invalid", "o pacote não é mais novo que o instalado; nada foi instalado");
@@ -1210,10 +1337,98 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
             tryRemove(tmp);
             throw new UpdateError("disk", "não foi possível guardar a atualização no disco; tento de novo mais tarde", { detail: String(err?.message ?? err) });
         }
+        // Os opcionais só depois do rename: o antivírus em cima de um deles não pode segurar a atualização.
+        if (payload.optionalErrors.length) log("update: optional files left out", payload.optionalErrors.slice(0, 10));
+        for (const [name, data] of payload.optional) {
+            try {
+                fs.writeFileSync(path.join(P.staged, name), data, { flag: "wx" });
+            } catch (err) {
+                log("update: optional file not written", { name, why: String(err?.message ?? err) });
+            }
+        }
+        dropBadOptionals(P.staged, m);
         mutateState(s => {
             s.staged = { version: m.version, commit: m.commit ?? null, tag: c.tag, asset: c.asset.name, sha256: sum, at: iso(now()) };
         });
         log("update: staged, applied at the next Discord start", { version: m.version, commit: m.commit, sha256: sum, checkedAgainst: hashes.map(h => h.source) });
+    }
+
+    /** A release da versão instalada: quase sempre é a última, que a verificação acabou de ler. */
+    async function ownRelease() {
+        const version = plainVersion(installed.version);
+        const latest = readState().lastCheck?.release;
+        if (latest && plainVersion(latest.tag_name) === version) return latest;
+        const url = `${base}/repos/${REPO}/releases/tags/v${version}`;
+        return request(url, { accept: "application/vnd.github+json" }, async res => {
+            if (!res.ok) throw httpError(res, url);
+            return slimRelease(JSON.parse((await readBody(res, MAX_SMALL, url)).toString("utf8")));
+        });
+    }
+
+    /** Põe um opcional em addon\ com o Discord aberto: espera sem travar o processo principal se o arquivo estiver preso. */
+    async function putOptional(name, data) {
+        const tmp = path.join(P.updateDir, `staging-${process.pid}-${now()}-${name}`);
+        try {
+            fs.writeFileSync(tmp, data, { flag: "wx" });
+            for (let i = 1; ; i++) {
+                if (!sameBuild(peekManifest(P.addon), installed)) throw new PayloadError("the add-on folder holds another version now");
+                try {
+                    fs.renameSync(tmp, path.join(P.addon, name));
+                    return;
+                } catch (err) {
+                    if (i >= 5 || !BUSY.has(err?.code)) throw err;
+                }
+                await new Promise(r => setTimeout(r, 500));
+            }
+        } finally {
+            try {
+                fs.rmSync(tmp, { force: true });
+            } catch { }
+        }
+    }
+
+    /**
+     * Um opcional da versão instalada sumiu (antivírus), ou nunca veio (o atualizador até a 0.4.19 não conhece o campo):
+     * baixa de novo o zip desta mesma versão e põe só ele. O limite vale só para a verificação automática: o clique da
+     * pessoa sempre tenta. A tentativa conta antes de baixar, e volta se a culpa foi da rede; a hora dela fica, para quem
+     * tem o download cortado sempre não baixar a cada verificação. Falhar aqui não muda nada na verificação: o aviso já
+     * está em status().
+     */
+    async function repairOptional(manual) {
+        let before, tries, at;
+        try {
+            const problems = optionalProblems(P.addon, installed);
+            if (!problems.length) return;
+            ({ tries, at } = optionalTries(readState()));
+            const age = now() - at;
+            if (!manual && (tries >= OPTIONAL_TRIES || (age >= 0 && age < OPTIONAL_RETRY_MS))) return;
+            mutateState(s => {
+                before = s.optional;
+                s.optional = { version: installed.version, commit: installed.commit ?? null, tries: tries + 1, at: iso(now()) };
+            });
+            log("update: optional file is not in the add-on folder; getting it from this version's own package", { files: problems.map(p => `${p.name} (${p.reason})`), attempt: tries + 1 });
+            const release = await ownRelease();
+            const asset = pickAsset(release);
+            if (!asset) throw new PayloadError("this version's release has no package");
+            const { payload } = await downloadPayload({ version: installed.version, tag: release.tag_name, asset, release });
+            const wanted = optionalFiles(installed).entries;
+            for (const { name } of problems) {
+                const data = payload.optional.get(name);
+                // quem manda é o version.json instalado: a release pode ter sido trocada por outra com o mesmo número
+                if (data && sha256(data) === wanted.get(name).sha256) await putOptional(name, data);
+            }
+            const left = optionalProblems(P.addon, installed);
+            if (left.length) log("update: optional file not put back", { files: left.map(p => `${p.name} (${p.reason})`), package: payload.optionalErrors });
+            else log("update: optional file put back", problems.map(p => p.name));
+        } catch (err) {
+            log("update: optional file not put back", String(err?.detail ?? err?.message ?? err));
+            if (!(err instanceof UpdateError && err.quiet)) return;
+            try {
+                mutateState(s => {
+                    s.optional = manual ? before : { ...s.optional, tries };
+                });
+            } catch { } // fica contada
+        }
     }
 
     async function runCheck({ autoDownload, manual }) {
@@ -1279,6 +1494,7 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
         // record in state.json may come from another Discord's start, see ownWaiting)
         const w = ownWaiting;
         const waiting = ready && w?.version === ready ? { reason: w.reason, detail: w.detail, at: w.at, starts: w.starts } : null;
+        const { tries } = optionalTries(s);
         return {
             supported: true,
             installed: installed ? { version: installed.version, commit: installed.commit ?? null } : null,
@@ -1289,7 +1505,9 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
             error: ready ? null : rt.error,
             checkedAt: rt.checkedAt,
             skipped: rt.skipped,
-            lastRollback: s.lastRollback ?? null
+            lastRollback: s.lastRollback ?? null,
+            // o aviso para o plugin: [] = tudo no lugar; gaveUp = o conserto automático não tenta mais nesta versão
+            optionalMissing: optionalProblems(P.addon, installed).map(p => ({ ...p, tries, gaveUp: tries >= OPTIONAL_TRIES }))
         };
     }
 
@@ -1348,6 +1566,8 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
         rt.inflight = (async () => {
             try {
                 await runCheck({ autoDownload: !!autoDownload, manual: !!manual });
+                // Versão nova a caminho já traz o opcional dela. Automático desligado e sem clique: não baixa nada.
+                if (rt.phase === "up-to-date" && (autoDownload || manual)) await repairOptional(manual);
             } catch (err) {
                 setError(err);
             } finally {
@@ -1370,7 +1590,7 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
 module.exports = {
     createUpdater,
     // pure helpers, exported for the offline tests
-    compareSemver, plainVersion, validName, validateManifest, verifyDir, readPayloadZip, zipEntries, crc32,
+    compareSemver, plainVersion, validName, validateManifest, optionalFiles, optionalProblems, verifyDir, readPayloadZip, zipEntries, crc32,
     hashFromSumFile, hashFromReleaseBody, hashFromVersionJson, pickAsset, parseTasklist, listProcessNames, isDiscordExe,
     PayloadError, UpdateError
 };

@@ -13,12 +13,16 @@ import {
 import { onShareDiagnosticsChanged } from "@plugins/telinha/core/diagShare";
 import { isIdentityConfigured } from "@plugins/telinha/core/identity/config";
 import { migrateQualitySetting } from "@plugins/telinha/core/quality/choice";
+import { serverSendSupported } from "@plugins/telinha/core/server/availability";
+import { parseServerAddress, PROJECT_SERVER } from "@plugins/telinha/core/server/flags";
+import { answerServerInvite, type LiveServerInfo, onServerAddressChanged } from "@plugins/telinha/core/server/owner";
 import { onAdmissionSettingChanged, onPasswordChanged } from "@plugins/telinha/core/session";
 import { onApprovalPolicyChanged, onAutoQualitySettingChanged } from "@plugins/telinha/core/streaming";
 import { onCodecSettingChanged } from "@plugins/telinha/core/stuckEncoder";
 import { onJitterCushionChanged } from "@plugins/telinha/core/viewing";
 import { captureBoostStatusElement } from "@plugins/telinha/ui/CaptureBoostStatus";
 import { codecStatusElement } from "@plugins/telinha/ui/CodecStatus";
+import { liveServerListElement } from "@plugins/telinha/ui/LiveServerSection";
 import { screenAudioChromiumElement } from "@plugins/telinha/ui/ScreenAudioChromiumOption";
 import { OptionType } from "@utils/types";
 
@@ -191,6 +195,39 @@ export const settings = definePluginSettings({
     screenAudioChromium: {
         type: OptionType.COMPONENT,
         component: () => screenAudioChromiumElement()
+    },
+    // live pelo servidor (core/server/): so no build que a tem e no Windows
+    liveServer: {
+        type: OptionType.BOOLEAN,
+        displayName: "Live pelo servidor",
+        description: "Para quem foi liberado pelo dono de um servidor: a tela de transmitir passa a mostrar \"Enviar por\", e você escolhe em cada live se ela sai direto do seu PC ou pelo servidor.",
+        default: false,
+        hidden: () => !serverSendSupported(),
+        onChange: () => answerServerInvite()
+    },
+    liveServerAddress: {
+        type: OptionType.STRING,
+        displayName: "Endereço do servidor",
+        description: PROJECT_SERVER
+            ? "Pode deixar vazio: vale o servidor do Telinha. Só preencha se outra pessoa passou o endereço do servidor dela."
+            : "Chega sozinho quando o dono do servidor libera você. Não é segredo: quem não está na lista não usa.",
+        default: "",
+        hidden: (): boolean => !serverSendSupported() || !settings.store.liveServer,
+        onChange: () => onServerAddressChanged(),
+        isValid: (value: string) => !value.trim() || parseServerAddress(value) !== null || "Este endereço não é válido. Copie de novo, inteiro."
+    },
+    // o que o servidor diz desta conta e, para o dono, quem pode transmitir por ele (ui/LiveServerSection.tsx); nada fica
+    // salvo nesta chave
+    liveServerList: {
+        type: OptionType.COMPONENT,
+        hidden: (): boolean => !serverSendSupported() || !settings.store.liveServer,
+        component: () => liveServerListElement()
+    },
+    // a ultima escolha de "Enviar por" (ui/SourcePickerModal.tsx) e o que se sabe do servidor salvo (core/server/owner.ts);
+    // nao aparece na pagina
+    liveServerInfo: {
+        type: OptionType.CUSTOM,
+        default: { via: "direct" } as LiveServerInfo
     }
 });
 

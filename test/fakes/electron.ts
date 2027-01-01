@@ -119,12 +119,22 @@ export const app = {
 };
 
 export const screen = {
-    /** what getAllDisplays() answers (default: one external monitor); replace per test */
-    displays: [{ id: 1, internal: false }] as { id: number; internal?: boolean; }[],
+    /** what getAllDisplays() answers (default: one external monitor); replace per test. bounds in DIP; nativeOrigin in real pixels */
+    displays: [{ id: 1, internal: false }] as {
+        id: number; internal?: boolean; scaleFactor?: number;
+        bounds?: { x: number; y: number; width: number; height: number; }; nativeOrigin?: { x: number; y: number; };
+    }[],
     /** replace to make getAllDisplays throw */
     getAllDisplaysImpl: null as (() => unknown[]) | null,
     getAllDisplays(): any[] {
         return screen.getAllDisplaysImpl ? screen.getAllDisplaysImpl() : screen.displays;
+    },
+    /** like Windows: the point's monitor decides the scale */
+    dipToScreenPoint({ x, y }: { x: number; y: number; }) {
+        const d = screen.displays.find(({ bounds: b }) => b && x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height);
+        if (!d?.bounds || !d.nativeOrigin) return { x, y };
+        const scale = d.scaleFactor ?? 1;
+        return { x: Math.round(d.nativeOrigin.x + (x - d.bounds.x) * scale), y: Math.round(d.nativeOrigin.y + (y - d.bounds.y) * scale) };
     }
 };
 

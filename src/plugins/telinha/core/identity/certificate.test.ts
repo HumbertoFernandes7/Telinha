@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 
+import { rt } from "@plugins/telinha/core/context";
 import { dataStoreData, dataStoreImpl } from "@test/fakes/vencord";
 import { FakeRTCCertificate, FakeRTCPeerConnection, installWebRtc, type WebRtcEnv } from "@test/fakes/webrtc";
 
@@ -67,6 +68,31 @@ describe("certificado DTLS persistente", () => {
         assert.equal(keygens.length, 2);
         // e o novo fica: a proxima chamada (hoje) devolve ele
         assert.equal((await getLocalCertificate()).certificate, b.certificate);
+    });
+
+    test("na hora da troca com uma sala aberta: o mesmo, seja quem for que peca; fechou, o proximo pedido troca", async () => {
+        const a = await getLocalCertificate();
+        const due = a.expiresAt - CERT_ROTATE_BEFORE_MS + 1;
+        rt.room = {} as typeof rt.room;
+        try {
+            assert.equal(await getLocalCertificate(due), a);
+            assert.equal(dataStoreData.get(KEY), a.certificate);
+        } finally {
+            rt.room = null;
+        }
+        assert.notEqual((await getLocalCertificate(due)).certificate, a.certificate);
+        assert.equal(keygens.length, 2);
+    });
+
+    test("vencido com a sala ainda aberta: troca assim mesmo, porque nao abre mais conexao nenhuma", async () => {
+        const a = await getLocalCertificate();
+        rt.room = {} as typeof rt.room;
+        try {
+            assert.equal(await getLocalCertificate(a.expiresAt - 1), a);
+            assert.notEqual((await getLocalCertificate(a.expiresAt)).certificate, a.certificate);
+        } finally {
+            rt.room = null;
+        }
     });
 
     test("carrega o gravado (Discord reaberto); gravado vencendo, invalido ou sem SHA-256: gera outro", async () => {

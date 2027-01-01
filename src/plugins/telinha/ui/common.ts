@@ -127,6 +127,7 @@ export function deniedTitle(reason: ViewDeniedReason, streamerName: string): str
         case "notVerified": return "Autorize o Telinha no Discord para assistir";
         case "tooManyAttempts": return "Senha errada vezes demais";
         case "nogpu": return "Sem formato pela placa de vídeo";
+        case "noh265": return "Seu PC não abre esta live";
         default: return "O transmissor recusou sua visualização";
     }
 }

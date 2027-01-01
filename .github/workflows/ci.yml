@@ -5,8 +5,9 @@
 #     version or the last vX.Y.Z tag + 1 patch, whichever is greater) and whether it ships (product files changed
 #     since that tag); in the job summary
 #   - pnpm bootstrap: the official Vencord pinned in vencord.json, fetched and built into .vencord/
-#   - pnpm build:helper: native-audio\bin\telinha-audio.exe (MSVC), which build:addon packs into the payload; cached
-#     under the hash of native-audio/** (a hit is the same exe: same sources), rebuilt on any change there
+#   - pnpm build:helper: native-audio\bin\telinha-audio.exe and native-capture\bin\telinha-live.exe (MSVC; the second
+#     with its processor-only unit tests), which build:addon packs into the payload; cached together under the hash of
+#     native-audio/** and native-capture/** (a hit is the same exes: same sources), rebuilt on any change there
 #   - pnpm check:static: typecheck, lint, stylelint
 #   - pnpm build:addon + smoke, then pnpm test:coverage: the unit tests and test:addon (fake Discord/GitHub trees, and
 #     run-release-test.mjs: the notes template + the zip just built through the updater's own checks), each run once,
@@ -16,14 +17,17 @@
 #     builds must then say that version), then the update test's group G against that build
 #   - coverage floor: scripts/check-coverage.mjs fails the job when TypeScript coverage or a Go package's coverage is
 #     below coverage-floor.json (the last gate, so a drop does not hide the build and update test failures)
+#   - servidor/, in Linux jobs of its own ("server"): gofmt, go vet, go test -cover and -race; its tests against the live program
+#     (Windows only) run in "check"
 # Nothing here touches a real Discord: every test runs on fake trees under %TEMP%.
 #
-# A tree that already passed is not checked again. The "passed" job, which runs only when every gate of "check" passed,
-# uploads the artifact ci-passed-<tree> (<tree>: git rev-parse HEAD^{tree} of the checkout that was tested; for a pull
-# request, GitHub's merge commit: what develop/main hold after the merge). The "gate" job, first, looks that name up:
-# found (in a run of this workflow from this repository, not a fork, not expired), "check" is skipped. The tree holds
-# this file too, so the marker says "this exact content passed the gates this exact content defines"; anything else
-# (a new commit, a squash that changes content, a hotfix on main, an expired marker) is a new tree and a full run.
+# A tree that already passed is not checked again. The "passed" job, which runs only when every gate of "check" and
+# "server" passed, uploads the artifact ci-passed-<tree> (<tree>: git rev-parse HEAD^{tree} of the checkout that was
+# tested; for a pull request, GitHub's merge commit: what develop/main hold after the merge). The "gate" job, first,
+# looks that name up: found (in a run of this workflow from this repository, not a fork, not expired), both are skipped.
+# The tree holds this file too, so the marker says "this exact content passed the gates this exact content defines";
+# anything else (a new commit, a squash that changes content, a hotfix on main, an expired marker) is a new tree and a
+# full run.
 # A run that releases (a push to main that ships, a manual run with reuse_passed_tree) on a tree that passed takes the
 # fast path: it skips the pure gates (static checks, test:coverage, go vet/test, coverage floor) but still builds and
 # tests what it ships, from this commit: build:addon + smoke, run-release-test.mjs, the installer and its version,
@@ -275,42 +279,59 @@ jobs:
           path: ${{ runner.temp }}/vencord-src
           key: ${{ steps.vencord-cache.outputs.cache-primary-key }}
 
-      # The MSVC helper is a pure function of native-audio/** (sources, resource, tests and build.cmd, whose cl/link
-      # flags include /Brepro: no timestamp in the PE), so the exe is cached under the hash of that whole folder: any
-      # change to it, build.cmd included, is a new key and a rebuild. Both copies build:addon looks at are saved together.
-      - name: Restore the audio helper
+      # The MSVC programs are a pure function of native-audio/** and native-capture/** (sources, resources, shaders, tests
+      # and build.cmd, whose cl/link flags include /Brepro: no timestamp in the PE), so the exes are cached under the
+      # hash of both folders: any change to them, build.cmd included, is a new key, a rebuild and a run of the unit tests.
+      # Both copies build:addon looks at are saved together.
+      - name: Restore the native programs
         id: helper-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             native-audio/bin/telinha-audio.exe
+            native-capture/bin/telinha-live.exe
+            native-capture/bin/prova.exe
             dist/telinha-audio.exe
-          key: helper-${{ runner.os }}-${{ hashFiles('native-audio/**') }}
+            dist/telinha-live.exe
+          key: helper-${{ runner.os }}-${{ hashFiles('native-audio/**', 'native-capture/**') }}
 
-      # native-audio\build.cmd finds MSVC itself (vswhere + vcvars64), which the Windows runner image ships.
-      - name: Build the audio helper (MSVC)
+      # Each build.cmd finds MSVC itself (vswhere + vcvars64), which the Windows runner image ships.
+      - name: Build the native programs + unit tests (MSVC)
         if: steps.helper-cache.outputs.cache-hit != 'true'
         run: pnpm build:helper
 
-      - name: Save the audio helper
+      - name: Save the native programs
         if: steps.helper-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             native-audio/bin/telinha-audio.exe
+            native-capture/bin/telinha-live.exe
+            native-capture/bin/prova.exe
             dist/telinha-audio.exe
+            dist/telinha-live.exe
           key: ${{ steps.helper-cache.outputs.cache-primary-key }}
 
-      # Built or restored, both copies must be there and identical: build:addon packs this exe into the payload.
-      - name: Audio helper (cache ${{ steps.helper-cache.outputs.cache-hit == 'true' && 'hit' || 'miss' }})
+      # Built or restored, both copies of each must be there and identical: build:addon packs these exes into the payload.
+      - name: Native programs (cache ${{ steps.helper-cache.outputs.cache-hit == 'true' && 'hit' || 'miss' }})
         run: |
-          sha256sum native-audio/bin/telinha-audio.exe dist/telinha-audio.exe
+          sha256sum native-audio/bin/telinha-audio.exe native-capture/bin/telinha-live.exe dist/telinha-audio.exe dist/telinha-live.exe
           cmp native-audio/bin/telinha-audio.exe dist/telinha-audio.exe
+          cmp native-capture/bin/telinha-live.exe dist/telinha-live.exe
 
       # ------------------------------------------------------------------ gates
       # build:addon makes dist/addon/Telinha-addon-<commit>.zip as TELINHA_VERSION, from the clean checkout (a changed
       # or untracked file would name it <commit>-dirty, which the release job refuses).
       # The pure gates (no shipped file comes out of them) carry `if: env.FULL == 'true'`; every other step always runs.
+      # Only here do the live program and servidor/ talk to each other (on 127.0.0.1, no GPU): the "server" job is Linux,
+      # where these tests skip. prova.exe is the program's own transport with a recorded video.
+      - name: Live program x servidor/ (go test)
+        if: env.FULL == 'true'
+        working-directory: servidor
+        run: |
+          go test -count=1 -v -run 'TestInterop|TestBuildAvisaFalha' . 2>&1 | tee "$RUNNER_TEMP/interop.txt"
+          if grep -q 'falta compilar' "$RUNNER_TEMP/interop.txt"; then echo "::error::prova.exe is missing: the tests skipped"; exit 1; fi
+
       - name: Static checks (typecheck, lint, stylelint)
         if: env.FULL == 'true'
         run: pnpm check:static
@@ -375,7 +396,7 @@ jobs:
       # drop does not hide the failures above; its table goes into the job summary below.
       - name: Coverage floor (coverage-floor.json)
         if: env.FULL == 'true'
-        run: node scripts/check-coverage.mjs check --go "$RUNNER_TEMP/go-test.txt" --summary "$RUNNER_TEMP/coverage-floor.md"
+        run: node scripts/check-coverage.mjs check --only js,go --go "$RUNNER_TEMP/go-test.txt" --summary "$RUNNER_TEMP/coverage-floor.md"
 
       # ------------------------------------------------------------------ release files
       # Only after every gate passed (above, or on this exact tree for the fast path), and only when something will be
@@ -460,13 +481,67 @@ jobs:
           path: coverage/
           if-no-files-found: ignore
 
+  # ---------------------------------------------------------------------------------------------- server
+  # servidor/ roda num Linux e não vai no pacote: é só um portão, a release não espera por ele. Os testes que abrem um
+  # programa do Windows se pulam aqui. Duas máquinas ao mesmo tempo: a cobertura, com todos os testes, e o -race, que deixa tudo
+  # umas dez vezes mais lento e por isso não refaz as simulações da banda (TestBanda*: uma goroutine só, com relógio de mentira).
+  server:
+    name: servidor/ (Linux, ${{ matrix.parte }})
+    needs: gate
+    if: needs.gate.outputs.passed != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [cobertura, race]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: servidor/go.mod
+          cache-dependency-path: servidor/go.sum
+
+      - name: gofmt
+        working-directory: servidor
+        run: |
+          files=$(gofmt -l .)
+          [ -z "$files" ] || { echo "::error::not gofmt-ed: $files"; exit 1; }
+
+      - name: go vet
+        working-directory: servidor
+        run: go vet ./...
+
+      - name: go test -race
+        if: matrix.parte == 'race'
+        working-directory: servidor
+        run: go test -count=1 -race -timeout 12m -skip '^TestBanda' ./...
+
+      - name: go test -cover
+        if: matrix.parte == 'cobertura'
+        working-directory: servidor
+        run: go test -count=1 -cover ./... 2>&1 | tee "$RUNNER_TEMP/server-go-test.txt"
+
+      - if: matrix.parte == 'cobertura'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # o lado "server" do coverage-floor.json; o job check confere os outros dois
+      - name: Coverage floor (coverage-floor.json)
+        if: matrix.parte == 'cobertura'
+        run: node scripts/check-coverage.mjs check --only server --server "$RUNNER_TEMP/server-go-test.txt" --summary "$GITHUB_STEP_SUMMARY"
+
   # ---------------------------------------------------------------------------------------------- passed
-  # The evidence the gate job looks for: only when check ran every gate (not skipped by a marker) and all passed, on the
-  # tree the gate job looked up. A cancelled or failed check uploads nothing.
+  # The evidence the gate job looks for: only when check and server ran every gate (not skipped by a marker) and all
+  # passed, on the tree the gate job looked up. A cancelled or failed job uploads nothing.
   passed:
     name: Mark the tree as passed
-    needs: [gate, check]
-    if: needs.gate.outputs.passed != 'true' && needs.check.result == 'success'
+    needs: [gate, check, server]
+    if: needs.gate.outputs.passed != 'true' && needs.check.result == 'success' && needs.server.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

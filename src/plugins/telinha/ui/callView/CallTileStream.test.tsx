@@ -209,6 +209,13 @@ describe("CallTileStream", () => {
             });
         }
 
+        test("a imagem parou (live pelo servidor): o aviso entra por cima da ultima imagem, que continua", async () => {
+            show(session({ status: "playing", stream: stream(), error: "A imagem parou. Reconectando…" }));
+            const { container } = await mount(<CallTileStream userId={FRIEND_ID} />);
+            assert.ok(screen.getByText("A imagem parou. Reconectando…"));
+            assert.ok(video(container));
+        });
+
         test("um status que esta versao nao conhece (nucleo mais novo): nenhum aviso por cima da imagem", async () => {
             show(session({ status: "novo" as ViewerSession["status"], stream: stream() }));
             const { container } = await mount(<CallTileStream userId={FRIEND_ID} />);

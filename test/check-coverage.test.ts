@@ -6,17 +6,21 @@
 
 // scripts/check-coverage.mjs, the coverage floor CI enforces: the script itself, run as a child process on the
 // fixtures in test/fixtures/ (a c8 summary and the `go test -cover` output of a green CI run) and on doctored copies of
-// them, always against a floor file of its own, never the committed coverage-floor.json (which moves with every ratchet).
+// them, always against a floor file of its own, never the numbers of the committed coverage-floor.json (which move with
+// every ratchet).
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 
-const SCRIPT = join(__dirname, "..", "scripts", "check-coverage.mjs");
+const REPO = join(__dirname, "..");
+const SCRIPT = join(REPO, "scripts", "check-coverage.mjs");
 const GO_OUTPUT = readFileSync(join(__dirname, "fixtures", "go-test-cover.txt"), "utf8");
+const SERVER_OUTPUT = "ok  \tgithub.com/HumbertoFernandes7/Telinha/servidor\t53.639s\tcoverage: 95.2% of statements\n"
+    + "\tgithub.com/HumbertoFernandes7/Telinha/servidor/carga\t\tcoverage: 0.0% of statements\n";
 const JS_SUMMARY = JSON.parse(readFileSync(join(__dirname, "fixtures", "coverage-summary.json"), "utf8"));
 
 // what the fixtures' numbers become: rounded down to 0.1, minus 0.1; internal/testutil (no tests) has none
@@ -34,7 +38,8 @@ const FLOOR = {
         "internal/ui": 95.5,
         "internal/winproc": 93.1,
         "internal/winver": 99.9
-    }
+    },
+    server: { servidor: 95.1 }
 };
 
 const jsWith = (metric: string, pct: number) => ({ total: { ...JS_SUMMARY.total, [metric]: { ...JS_SUMMARY.total[metric], pct } } });
@@ -51,18 +56,19 @@ describe("coverage floor (scripts/check-coverage.mjs)", () => {
         rmSync(root, { recursive: true, force: true });
     });
 
-    // a folder of its own per test, with the inputs that were given
-    function setup(inputs: { js?: unknown; go?: string; floor?: unknown } = {}) {
+    // a folder of its own per test, with the inputs that were given (the server's is the fixture unless it says null)
+    function setup(inputs: { js?: unknown; go?: string; server?: string | null; floor?: unknown } = {}) {
         const dir = mkdtempSync(join(root, "t-"));
-        const files = { js: join(dir, "coverage-summary.json"), go: join(dir, "go-test.txt"), floor: join(dir, "coverage-floor.json"), summary: join(dir, "summary.md") };
+        const files = { js: join(dir, "coverage-summary.json"), go: join(dir, "go-test.txt"), server: join(dir, "server-go-test.txt"), floor: join(dir, "coverage-floor.json"), summary: join(dir, "summary.md") };
         if (inputs.js !== undefined) writeFileSync(files.js, JSON.stringify(inputs.js));
         if (inputs.go !== undefined) writeFileSync(files.go, inputs.go);
+        if (inputs.server !== null) writeFileSync(files.server, inputs.server ?? SERVER_OUTPUT);
         if (inputs.floor !== undefined) writeFileSync(files.floor, JSON.stringify(inputs.floor));
         return files;
     }
 
     function run(mode: "check" | "ratchet", files: ReturnType<typeof setup>, ...extra: string[]) {
-        const r = spawnSync(process.execPath, [SCRIPT, mode, "--js", files.js, "--go", files.go, "--floor", files.floor, ...extra], { encoding: "utf8" });
+        const r = spawnSync(process.execPath, [SCRIPT, mode, "--js", files.js, "--go", files.go, "--server", files.server, "--floor", files.floor, ...extra], { encoding: "utf8" });
         return { status: r.status, out: `${r.stdout}${r.stderr}` };
     }
 
@@ -76,7 +82,8 @@ describe("coverage floor (scripts/check-coverage.mjs)", () => {
             assert.match(out, /internal\/ui\s+95\.60\s+95\.50\s+\+0\.10\s+ok/);
             assert.match(out, /at or above the floor/);
             assert.doesNotMatch(out, /raise the floor/);
-            assert.doesNotMatch(out, /testutil/);
+            assert.match(out, /servidor\s+95\.20\s+95\.10\s+\+0\.10\s+ok/);
+            assert.doesNotMatch(out, /testutil|carga/);
         });
 
         test("fails when a TypeScript metric drops below its floor", () => {
@@ -91,6 +98,27 @@ describe("coverage floor (scripts/check-coverage.mjs)", () => {
             assert.equal(status, 1);
             assert.match(out, /internal\/ui\s+95\.40\s+95\.50\s+-0\.10\s+BELOW THE FLOOR/);
             assert.match(out, /go internal\/ui: 95\.40% is below its floor of 95\.50%/);
+        });
+
+        test("fails when the server drops below its floor", () => {
+            const { status, out } = run("check", setup({ js: JS_SUMMARY, go: GO_OUTPUT, server: SERVER_OUTPUT.replace("95.2", "95.0"), floor: FLOOR }));
+            assert.equal(status, 1);
+            assert.match(out, /servidor\s+95\.00\s+95\.10\s+-0\.10\s+BELOW THE FLOOR/);
+            assert.match(out, /server servidor: 95\.00% is below its floor of 95\.10%/);
+        });
+
+        test("fails when a whole side has no floor: nothing would notice it falling", () => {
+            const { status, out } = run("check", setup({ js: JS_SUMMARY, go: GO_OUTPUT, floor: { js: FLOOR.js, go: FLOOR.go } }));
+            assert.equal(status, 1);
+            assert.match(out, /server: no floor at all/);
+        });
+
+        test("every Go module of the repository has its floor in the committed file", () => {
+            const side: Record<string, string> = { installer: "go", servidor: "server" };
+            const committed = JSON.parse(readFileSync(join(REPO, "coverage-floor.json"), "utf8"));
+            const modules = execFileSync("git", ["ls-files", "go.mod", "*/go.mod"], { cwd: REPO, encoding: "utf8" }).trim().split("\n").map(file => file.replace(/\/go\.mod$/, ""));
+            assert.ok(modules.length >= 2, modules.join());
+            for (const module of modules) assert.equal(typeof committed[side[module]]?.[module], "number", `no floor for ${module}`);
         });
 
         test("passes exactly at the floor", () => {
@@ -142,6 +170,12 @@ describe("coverage floor (scripts/check-coverage.mjs)", () => {
             const noJs = setup({ go: GO_OUTPUT, floor: FLOOR });
             assert.equal(run("check", noJs).status, 1);
             assert.equal(run("check", noJs, "--only", "go").status, 0);
+
+            const noServer = setup({ js: JS_SUMMARY, go: GO_OUTPUT, server: null, floor: FLOOR });
+            assert.match(run("check", noServer).out, /no go test output .*cd servidor/);
+            assert.equal(run("check", noServer, "--only", "js,go").status, 0);
+            assert.equal(run("check", setup({ floor: FLOOR }), "--only", "server").status, 0);
+            assert.equal(run("check", noServer, "--only", "js,rust").status, 1);
         });
 
         test("fails without a floor file", () => {
@@ -177,13 +211,14 @@ describe("coverage floor (scripts/check-coverage.mjs)", () => {
             const files = setup({
                 js: JS_SUMMARY,
                 go: GO_OUTPUT,
-                floor: { js: { ...FLOOR.js, lines: 99.0, branches: 99.9 }, go: { ...FLOOR.go, "internal/ui": 90, "internal/core": 99.9 } }
+                floor: { js: { ...FLOOR.js, lines: 99.0, branches: 99.9 }, go: { ...FLOOR.go, "internal/ui": 90, "internal/core": 99.9 }, server: { servidor: 90.5 } }
             });
             const { status, out } = run("ratchet", files);
             assert.equal(status, 0, out);
             assert.match(out, /js lines: 99\.00 -> 99\.70/);
             assert.match(out, /js branches: 96\.63 is below its floor 99\.90, not lowered/);
-            assert.deepEqual(floorOf(files), { js: { ...FLOOR.js, branches: 99.9 }, go: { ...FLOOR.go, "internal/core": 99.9 } });
+            assert.match(out, /server servidor: 90\.50 -> 95\.10/);
+            assert.deepEqual(floorOf(files), { ...FLOOR, js: { ...FLOOR.js, branches: 99.9 }, go: { ...FLOOR.go, "internal/core": 99.9 } });
         });
 
         test("adds a package that has no floor yet and keeps one whose line is gone", () => {
@@ -191,7 +226,7 @@ describe("coverage floor (scripts/check-coverage.mjs)", () => {
             const files = setup({ js: JS_SUMMARY, go, floor: FLOOR });
             const { status } = run("ratchet", files);
             assert.equal(status, 0);
-            assert.deepEqual(floorOf(files), { js: FLOOR.js, go: { ...FLOOR.go, "internal/newpkg": 79.9 } });
+            assert.deepEqual(floorOf(files), { ...FLOOR, go: { ...FLOOR.go, "internal/newpkg": 79.9 } });
         });
 
         test("leaves the file alone when there is nothing to raise", () => {
@@ -204,21 +239,22 @@ describe("coverage floor (scripts/check-coverage.mjs)", () => {
         });
 
         test("skips a side whose file is absent and fails only when it can read nothing", () => {
-            const files = setup({ js: JS_SUMMARY, floor: { js: { ...FLOOR.js, lines: 90 }, go: FLOOR.go } });
+            const files = setup({ js: JS_SUMMARY, server: null, floor: { ...FLOOR, js: { ...FLOOR.js, lines: 90 } } });
             const { status, out } = run("ratchet", files);
             assert.equal(status, 0, out);
             assert.match(out, /go: skipped/);
+            assert.match(out, /server: skipped/);
             assert.deepEqual(floorOf(files), FLOOR);
 
-            const none = setup({ floor: FLOOR });
+            const none = setup({ server: null, floor: FLOOR });
             assert.equal(run("ratchet", none).status, 1);
         });
 
         test("--only leaves the other side's floors as they are", () => {
-            const files = setup({ js: JS_SUMMARY, go: GO_OUTPUT, floor: { js: { ...FLOOR.js, lines: 90 }, go: { ...FLOOR.go, "internal/ui": 90 } } });
+            const files = setup({ js: JS_SUMMARY, go: GO_OUTPUT, floor: { js: { ...FLOOR.js, lines: 90 }, go: { ...FLOOR.go, "internal/ui": 90 }, server: { servidor: 90 } } });
             const { status, out } = run("ratchet", files, "--only", "js");
             assert.equal(status, 0, out);
-            assert.deepEqual(floorOf(files), { js: FLOOR.js, go: { ...FLOOR.go, "internal/ui": 90 } });
+            assert.deepEqual(floorOf(files), { js: FLOOR.js, go: { ...FLOOR.go, "internal/ui": 90 }, server: { servidor: 90 } });
         });
     });
 });

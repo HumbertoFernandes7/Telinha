@@ -11,8 +11,10 @@
 // Transmissao com senha (protocol.ts, passo 7): o transmissor responde { op: "password", nonce }; a UI mostra o
 // campo de senha (ViewerSession.passwordPrompt) e submitPassword manda so a prova HMAC. A senha aceita fica
 // lembrada para ESTA transmissao desse peer (assistir de novo nao pergunta outra vez) e e esquecida quando ela acaba.
+// Live pelo servidor (protocol.ts, passo 12): o video vem por outra conexao (core/server/watch.ts) e o som continua nesta;
+// os dois ficam no MESMO MediaStream, que nao muda quando a conexao do video e refeita (o <video> da UI fica como esta).
 
-import { type PresenceMessage, STREAM_KIND_SCREEN, type WatchMessage, type WatchReplyMessage } from "@plugins/telinha/protocol";
+import { type PresenceMessage, type ServerViewerMessage, type ServerWatchReply, STREAM_KIND_AUDIO, STREAM_KIND_SCREEN, type WatchMessage, type WatchReplyMessage } from "@plugins/telinha/protocol";
 import { settings } from "@plugins/telinha/settings";
 import type { PeerId, ViewDeniedReason } from "@plugins/telinha/types";
 import type { JsonValue } from "trystero";
@@ -23,6 +25,9 @@ import { discordHwAccelSetting } from "./hwAccel";
 import { errorText, log, logThrottled } from "./log";
 import { me } from "./presence";
 import { ArrivalTrace } from "./sendTrace";
+import { receiveServerAddress } from "./server/owner";
+import { ServerView } from "./server/watch";
+import { setServerHandlers } from "./server/wire";
 import { emptyReceiverCounters, guardStatsLog, readAudioInbound, readVideoInbound, ReceiverLog, type ReceiverSample } from "./statsLog";
 import { pairOverlay, pairTeredo, selectedPair } from "./teredo";
 
@@ -39,11 +44,18 @@ const DENIED_TEXT: Record<ViewDeniedReason, string> = {
     friendsOnly: "Quem transmite escolheu \"Só meus amigos do Discord\": só amigos dessa pessoa no Discord, com a identidade verificada, assistem.",
     notVerified: "Esta transmissão é só para amigos com a identidade do Discord verificada. Autorize o Telinha no Discord (uma vez só) e tente de novo.",
     tooManyAttempts: "Você errou a senha vezes demais. Só dá para tentar de novo quando esta transmissão acabar (ou se o transmissor liberar você).",
-    nogpu: "Quem transmite não conseguiu mandar a live para você pela placa de vídeo, e o Telinha não transmite pelo processador."
+    nogpu: "Quem transmite não conseguiu mandar a live para você pela placa de vídeo, e o Telinha não transmite pelo processador.",
+    noh265: "Esta live vai em H.265, e a sua placa de vídeo não abre esse formato."
 };
 
 /** Senha aceita por transmissor (conexao), so enquanto a transmissao dele durar. */
 const rememberedPasswords = new Map<PeerId, string>();
+
+/** A senha enviada deu certo: lembrada so para esta transmissao desse peer. */
+function passwordAccepted(v: ViewerEntry) {
+    if (v.proofPassword) rememberedPasswords.set(v.peerId, v.proofPassword);
+    clearPasswordState(v);
+}
 
 /** Esquece a senha lembrada desse transmissor (a transmissao acabou, ele saiu, ou a senha nao vale mais). */
 function forgetPassword(peerId: PeerId) {
@@ -63,6 +75,11 @@ export const NO_FRAME_HINT_MS = 10_000;
 
 function sendWatch(peerId: PeerId, message: WatchMessage) {
     return rt.watchAction?.send(message, { target: peerId }) ?? Promise.resolve();
+}
+
+/** Pede a quem transmite para parar de mandar para nos. */
+function stopSending(peerId: PeerId) {
+    sendWatch(peerId, { op: "stop" }).catch(() => { });
 }
 
 function runCleanup(list: (() => void)[]) {
@@ -135,6 +152,7 @@ function sendProof(v: ViewerEntry, nonce: string, password: string, fromMemory: 
 
 /** { op: "password" }: o transmissor pediu a senha (de novo, se `wrong`). Usa a lembrada; senao mostra o campo. */
 function onPasswordChallenge(v: ViewerEntry, reply: Extract<WatchReplyMessage, { op: "password"; }>) {
+    if (serverViews.has(v) && v.status !== "connecting") return proveAgain(v, reply);
     if (v.status !== "connecting") return;
     v.awaitingApproval = false;
     runCleanup(v.requestCleanup);
@@ -162,6 +180,17 @@ function onPasswordChallenge(v: ViewerEntry, reply: Extract<WatchReplyMessage, {
     v.staleRetried = false;
     v.challenge = { nonce: reply.nonce, attemptsLeft: reply.attemptsLeft ?? null, wrong: !!reply.wrong };
     publish();
+}
+
+/** Pedimos para assistir de novo com a live do servidor ja na tela: so a senha lembrada responde, sem mostrar o campo. */
+function proveAgain({ peerId }: ViewerEntry, { nonce, wrong }: Extract<WatchReplyMessage, { op: "password"; }>) {
+    if (wrong) return forgetPassword(peerId);
+    const password = rememberedPasswords.get(peerId);
+    const streamerId = rt.peers.get(peerId)?.hello?.discordUserId;
+    if (!password || !streamerId) return;
+    computePasswordProof({ password, nonce, streamerId, viewerId: me().id })
+        .then(proof => rt.viewing.has(peerId) ? sendWatch(peerId, { op: "start", proof }) : undefined)
+        .catch(e => log.warn(`Assistir ${peerLabel(peerId)}: não foi possível enviar a senha: ${errorText(e)}`));
 }
 
 /**
@@ -204,6 +233,7 @@ function onStuck(v: ViewerEntry) {
 export function onWatchReply(peerId: PeerId, reply: WatchReplyMessage) {
     const v = rt.viewing.get(peerId);
     if (!v) return;
+    if (reply.op === "server") return startServerView(v, reply);
     if (reply.op === "denied") {
         denied(v, reply.reason);
         return;
@@ -244,6 +274,8 @@ export function watch(peerId: PeerId) {
     const existing = rt.viewing.get(peerId);
     if (existing && (existing.status === "connecting" || existing.status === "waiting-first-frame" || existing.status === "playing")) return;
     if (existing) {
+        // pelo servidor, quem transmite ainda conta com a visualizacao anterior e ignoraria o pedido novo
+        if (serverViews.has(existing)) stopSending(peerId);
         runCleanup(existing.requestCleanup);
         runCleanup(existing.streamCleanup);
     }
@@ -284,10 +316,124 @@ export function unwatch(peerId: PeerId) {
     runCleanup(v.requestCleanup);
     runCleanup(v.streamCleanup);
     rt.viewing.delete(peerId);
-    if (rt.peers.has(peerId)) sendWatch(peerId, { op: "stop" }).catch(() => { });
+    if (rt.peers.has(peerId)) stopSending(peerId);
     log.info(`Parou de assistir ${peerLabel(peerId)}`);
     publish();
 }
+
+// #region live pelo servidor
+
+const STALLED_TEXT = "A imagem parou. Reconectando…";
+
+/** Conexao do video de cada sessao que assiste pelo servidor (sai no streamCleanup dela). */
+const serverViews = new WeakMap<ViewerEntry, ServerView>();
+/** Som da live do servidor; vem pela conexao direta e pode chegar antes da imagem. */
+const serverAudio = new WeakMap<ViewerEntry, MediaStreamTrack>();
+
+/** Texto de cada recusa que nao passa tentando de novo; null = tenta de novo sozinho. */
+function serverStopText({ reason, owner, mbps }: Extract<ServerViewerMessage, { op: "error"; }>): string | null {
+    switch (reason) {
+        case "full": return "O servidor da live está cheio.";
+        case "weak": return `Sua internet não acompanha esta live${mbps ? ` (${mbps} Mbps)` : ""}.`;
+        case "noProof": return "Para assistir por este servidor, autorize o Telinha no Discord.";
+        case "expired": return "Sua autorização do Telinha venceu. Autorize de novo para assistir.";
+        case "notAllowed": return `O servidor desta live é de ${owner ?? "outra pessoa"}, e você não está na lista. Peça para ele liberar você.`;
+        default: return null;
+    }
+}
+
+/** { op: "server" }: o video desta live vem pelo servidor. Repetida, e um pedido de oferta nova (a live recomecou nele). */
+function startServerView(v: ViewerEntry, { live }: ServerWatchReply) {
+    const current = serverViews.get(v);
+    if (current) return current.again(live);
+    const { peerId } = v;
+    const entry = rt.peers.get(peerId);
+    if (v.status !== "connecting" || !entry) return;
+    runCleanup(v.requestCleanup);
+    v.awaitingApproval = false;
+    passwordAccepted(v);
+    log.info(`Assistir ${peerLabel(peerId)}: o vídeo desta live vem pelo servidor`);
+    const view = new ServerView(live, entry, {
+        label: () => peerLabel(peerId),
+        send: offer => rt.serverAction?.send(offer, { target: peerId }),
+        askAgain: () => void sendWatch(peerId, { op: "start" }).catch(() => { }),
+        video: track => showServerVideo(v, track),
+        stalled(on) {
+            if (on ? v.status !== "playing" : v.error !== STALLED_TEXT) return;
+            v.error = on ? STALLED_TEXT : undefined;
+            publish();
+        },
+        gaveUp(text) {
+            stopSending(peerId);
+            fail(v, text);
+        }
+    });
+    serverViews.set(v, view);
+    v.streamCleanup.push(() => {
+        serverViews.delete(v);
+        view.close();
+    });
+    publish();
+}
+
+/** O video do servidor: o 1o abre o stream da UI; o de uma reconexao entra no lugar do anterior, no mesmo stream. */
+function showServerVideo(v: ViewerEntry, track: MediaStreamTrack) {
+    const { stream } = v;
+    if (!stream) {
+        const audio = serverAudio.get(v);
+        // o que esta la e o que fecha a conexao deste video: continua valendo com o stream no ar
+        const close = v.streamCleanup.splice(0);
+        attachStream(v, new MediaStream(audio ? [track, audio] : [track]));
+        v.streamCleanup.push(...close);
+        return;
+    }
+    const old = stream.getVideoTracks();
+    // a nova antes de tirar a antiga: o <video> nunca fica sem imagem
+    stream.addTrack(track);
+    for (const t of old) stream.removeTrack(t);
+    applyCushion(v);
+}
+
+/** Som da live do servidor (STREAM_KIND_AUDIO): entra no stream dela, antes ou depois da imagem. */
+function onServerAudio(v: ViewerEntry, incoming: MediaStream) {
+    const [track] = incoming.getAudioTracks();
+    if (!track) return;
+    serverAudio.set(v, track);
+    const { stream } = v;
+    if (!stream || !serverViews.has(v)) return;
+    const old = stream.getAudioTracks().filter(t => t !== track);
+    stream.addTrack(track);
+    for (const t of old) stream.removeTrack(t);
+    applyCushion(v);
+    publish();
+}
+
+/** Resposta do servidor a nossa ultima oferta (acao "server"); a de uma oferta anterior nao vale mais. */
+function onServerReply(peerId: PeerId, msg: ServerViewerMessage) {
+    const v = rt.viewing.get(peerId);
+    const view = v && serverViews.get(v);
+    if (!view || (msg.op !== "answer" && msg.op !== "error") || !view.isCurrent(msg)) return;
+    if (msg.op === "answer") {
+        void view.onAnswer(msg.sdp);
+        return;
+    }
+    const text = serverStopText(msg);
+    if (msg.reason !== "codec" && !text) return view.onRefused(msg.reason);
+    stopSending(peerId);
+    if (text) fail(v, text);
+    else denied(v, "noh265");
+}
+
+setServerHandlers({
+    viewer(peerId, msg) {
+        if (msg.op === "server") onWatchReply(peerId, msg);
+        // vem do dono do servidor, assistindo ou nao
+        else if (msg.op === "address") receiveServerAddress(peerId, msg.address);
+        else onServerReply(peerId, msg);
+    }
+});
+
+// #endregion
 
 /** Sai da sala / plugin parado: descarta tudo sem avisar ninguem. */
 export function clearAll() {
@@ -319,6 +465,13 @@ export function cushionMs(): number | null {
 /** Ultimo colchao logado por stream (uma linha quando aplica ou muda). */
 const cushionLogged = new WeakMap<MediaStream, number | null>();
 
+/** Receivers das faixas do stream assistido: os da conexao direta e, na live pelo servidor, tambem o do video dela. */
+function streamReceivers(v: ViewerEntry): RTCRtpReceiver[] {
+    const tracks = v.stream?.getTracks() ?? [];
+    const receivers = [serverViews.get(v)?.pc, getPc(v.peerId)].flatMap(pc => pc?.getReceivers() ?? []);
+    return receivers.filter(r => tracks.includes(r.track));
+}
+
 /**
  * Aplica o colchao nos receivers de video E de audio do stream assistido (jitterBufferTarget em ms; o mesmo nos dois para
  * a imagem e o som continuarem juntos). Chamado quando o stream chega, a cada leitura de sampleStats (depois de uma
@@ -327,13 +480,10 @@ const cushionLogged = new WeakMap<MediaStream, number | null>();
  */
 function applyCushion(v: ViewerEntry) {
     const { stream } = v;
-    const pc = getPc(v.peerId);
-    const tracks = stream?.getTracks() ?? [];
-    if (!stream || !pc || !tracks.length) return;
+    if (!stream) return;
     const target = cushionMs();
     let applied = false;
-    for (const r of pc.getReceivers()) {
-        if (!tracks.includes(r.track)) continue;
+    for (const r of streamReceivers(v)) {
         if (!("jitterBufferTarget" in r)) {
             logThrottled(`cushion-missing:${v.peerId}`, "info", `Assistir ${peerLabel(v.peerId)}: este Discord não tem o colchão contra engasgos (jitterBufferTarget)`, 10 * 60_000);
             return;
@@ -364,7 +514,7 @@ export function onJitterCushionChanged() {
 function videoReceiver(v: ViewerEntry) {
     const track = v.stream?.getVideoTracks()[0];
     if (!track) return null;
-    return getPc(v.peerId)?.getReceivers().find(r => r.track === track) ?? null;
+    return streamReceivers(v).find(r => r.track === track) ?? null;
 }
 
 /** Uma leitura do receiver (statsLog.ts → ReceiverSample, com os contadores do log) e o fps relatado. */
@@ -373,10 +523,7 @@ interface InboundSample extends ReceiverSample {
 }
 
 async function sample(v: ViewerEntry): Promise<InboundSample | null> {
-    const pc = getPc(v.peerId);
-    const tracks = v.stream?.getTracks() ?? [];
-    if (!pc || !tracks.length) return null;
-    const receivers = pc.getReceivers().filter(r => tracks.includes(r.track));
+    const receivers = streamReceivers(v);
     const video = videoReceiver(v);
     if (!video) return null;
 
@@ -442,7 +589,8 @@ function askForVp9(v: ViewerEntry, s: InboundSample, streamAt: number) {
     // 1 aos 10 s, 2 aos 20 s...: uma leitura atrasada nunca manda dois pedidos seguidos
     const slot = Math.floor(elapsed / NO_FRAME_HINT_MS);
     const last = v.codecAskSlot ?? 0;
-    if (v.streamerStuck || slot <= last || (s.codec && !/^video\/(h26[45]|av1)$/i.test(s.codec))) return;
+    // a live do servidor e so em H.265
+    if (serverViews.has(v) || v.streamerStuck || slot <= last || (s.codec && !/^video\/(h26[45]|av1)$/i.test(s.codec))) return;
     const action = rt.codecAction;
     if (!action) return;
     v.codecAskSlot = slot;
@@ -468,9 +616,7 @@ function attachStream(v: ViewerEntry, stream: MediaStream) {
     v.error = undefined;
     v.denied = undefined;
     v.awaitingApproval = false;
-    // a senha enviada deu certo: lembrada so para esta transmissao desse peer
-    if (v.proofPassword) rememberedPasswords.set(v.peerId, v.proofPassword);
-    clearPasswordState(v);
+    passwordAccepted(v);
     v.stats = undefined;
     v.firstFrameAt = null;
     v.meter = null;
@@ -495,7 +641,8 @@ function attachStream(v: ViewerEntry, stream: MediaStream) {
     v.streamCleanup.push(() => stream.removeEventListener("removetrack", onRemoveTrack));
 
     const [videoTrack] = stream.getVideoTracks();
-    if (videoTrack) {
+    // a do servidor tambem acaba quando a conexao dela e trocada; o fim daquela live vem pela presenca
+    if (videoTrack && !serverViews.has(v)) {
         const onEnded = () => {
             if (v.stream === stream) end(v, "a transmissão foi encerrada");
         };
@@ -534,7 +681,7 @@ function attachStream(v: ViewerEntry, stream: MediaStream) {
 
 export function onPeerStream(peerId: PeerId, stream: MediaStream, metadata: JsonValue | undefined) {
     const kind = metadata && typeof metadata === "object" && !Array.isArray(metadata) ? metadata.kind : undefined;
-    if (kind !== undefined && kind !== STREAM_KIND_SCREEN) {
+    if (kind !== undefined && kind !== STREAM_KIND_SCREEN && kind !== STREAM_KIND_AUDIO) {
         logThrottled(`stream-kind:${peerId}`, "warn", `Stream de ${peerLabel(peerId)} com tipo desconhecido (${String(kind)}); ignorado`);
         return;
     }
@@ -542,9 +689,10 @@ export function onPeerStream(peerId: PeerId, stream: MediaStream, metadata: Json
     if (!v) {
         // chegou sem pedido (ou depois de parar de assistir): pede para o transmissor parar
         logThrottled(`stream-unsolicited:${peerId}`, "warn", `Stream de ${peerLabel(peerId)} sem pedido; pedindo para parar`);
-        sendWatch(peerId, { op: "stop" }).catch(() => { });
+        stopSending(peerId);
         return;
     }
+    if (kind === STREAM_KIND_AUDIO) return onServerAudio(v, stream);
     if (v.stream === stream) return;
     attachStream(v, stream);
 }

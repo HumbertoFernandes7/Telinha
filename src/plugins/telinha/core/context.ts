@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import type { CodecRequestMessage, DiagMessage, HelloMessage, IdentityMessage, PresenceMessage, WatchActionMessage } from "@plugins/telinha/protocol";
+import type { CodecRequestMessage, DiagMessage, HelloMessage, IdentityMessage, PresenceMessage, ServerMessage, WatchActionMessage } from "@plugins/telinha/protocol";
 import { setState } from "@plugins/telinha/store";
 import type {
     AccessMode, AutoQualityState, BlockedViewer, BlockReason, CaptureSource, DiagShareState, IdentityAlert, PeerId, PendingViewer, Quality, RemotePeer,
@@ -20,6 +20,7 @@ import type { IdentityFailure } from "./identity/verify";
 import { shortId } from "./log";
 import { sourceSizeNote } from "./quality/choice";
 import type { ArrivalTrace } from "./sendTrace";
+import type { ServerLive } from "./server/types";
 import type { ReceiverLog } from "./statsLog";
 import type { PairOverlay, TeredoSide } from "./teredo";
 
@@ -109,6 +110,8 @@ export interface LocalCapture {
     access: AccessMode;
     /** com access "password": a senha desta transmissao, normalizada. So na memoria; some quando ela acaba */
     password: string | null;
+    /** live pelo servidor; ausente = direta */
+    server?: ServerLive;
 }
 
 export interface ViewerEntry {
@@ -194,6 +197,8 @@ export const rt = {
     identityAction: null as MessageAction<IdentityMessage> | null,
     /** acao "codec": o espectador sem quadro em H.264 pede VP9 (protocol.ts, passo 8) */
     codecAction: null as MessageAction<CodecRequestMessage> | null,
+    /** acao "server" (protocol.ts, passo 12; so em quem sabe receber) */
+    serverAction: null as MessageAction<ServerMessage> | null,
     /** fingerprint do certificado DTLS que a sala atual usa (rtcConfig.certificates); null = o do Chromium */
     certFingerprint: null as string | null,
     channelId: null as string | null,
