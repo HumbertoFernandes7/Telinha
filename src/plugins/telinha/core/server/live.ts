@@ -193,7 +193,7 @@ class ProgramLive implements ServerLive {
                 stream: this.stream,
                 source: { ...source },
                 quality,
-                info: { kind, title: source.name.slice(0, 200), hasAudio: this.hasAudio() && !this.notice, width: ready.w, height: ready.h, fps: ready.fps },
+                info: { kind, title: source.name.slice(0, 200), hasAudio: this.hasAudio(), width: ready.w, height: ready.h, fps: ready.fps },
                 startedAt: Date.now(),
                 viewers: this.viewers,
                 server: this
@@ -267,8 +267,9 @@ class ProgramLive implements ServerLive {
         }
     }
 
+    /** O som que parou (aviso) deixa a faixa no stream, muda. */
     private hasAudio() {
-        return this.stream.getAudioTracks().length > 0;
+        return !this.notice && this.stream.getAudioTracks().length > 0;
     }
 
     /** "Tempo real": so o Discord consegue pedir. O que valeu aparece no gpuClass que o programa le de volta. */
@@ -286,16 +287,19 @@ class ProgramLive implements ServerLive {
 
     /** Cada leitura chama a proxima sem temporizador, que o Chromium atrasa com a janela escondida (15 s sem ler encerram o programa). */
     private async read() {
-        while (!this.stopped) {
-            const { events, ended } = await this.native.readLive(this.id!, READ_MS).catch(e => {
-                log.warn(`Programa da live: falha ao ler (${errorText(e)})`);
-                return { events: [], ended: true };
-            });
-            if (this.stopped) return;
-            for (const event of events) this.onEvent(event);
-            this.check?.();
-            if (ended) return this.end("o programa fechou sozinho", "program");
-            this.beat();
+        try {
+            while (!this.stopped) {
+                const { events, ended } = await this.native.readLive(this.id!, READ_MS);
+                if (this.stopped) return;
+                for (const event of events) this.onEvent(event);
+                this.check?.();
+                if (ended) return this.end("o programa fechou sozinho", "program");
+                this.beat();
+            }
+        } catch (e) {
+            // tambem um evento torto: sem este laco, ninguem mais veria o fim do programa nem o do servidor
+            log.warn(`Programa da live: falha ao ler (${errorText(e)})`);
+            this.end("falha ao ler o programa", "program");
         }
     }
 
@@ -408,9 +412,16 @@ class ProgramLive implements ServerLive {
 
     private end(reason: string, why: Ended) {
         if (this.stopped) return;
+        // outro PC pode ter assumido o servidor: la, so encerra se a live ainda for a nossa
+        if (why === "server") this.hosted = this.hosted.then(hosted => hosted && this.stillHosted());
         if (this.onAir) return this.hooks.ended(reason, ENDED_TEXT[why]);
         log.warn(`A live pelo servidor não abriu: ${reason}`);
         this.fail(new StartError({ server: SERVER_START_ERRORS.noReply, program: SERVER_START_ERRORS.failed, source: this.noSourceText() }[why]));
+    }
+
+    private async stillHosted() {
+        const reply = await this.link.ask("estado");
+        return reply.op === "estado" && reply.live === this.live;
     }
 
     stop() {

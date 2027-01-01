@@ -120,6 +120,8 @@ class FakeServer {
     live = "";
     /** responde no lugar do normal: um motivo de recusa, "mudo" (nao responde) ou o aviso que vai junto */
     refuse: Record<string, string | undefined> = {};
+    /** o pedido e atendido, mas a resposta vem com este op e mais nada */
+    instead: Record<string, string | undefined> = {};
     notices: unknown[] = [];
 
     async call(port: number, token: string, body: string) {
@@ -128,7 +130,8 @@ class FakeServer {
         this.asked.push(request);
         const reason = this.refuse[request.op] ?? this.refuse.todos;
         if (reason === "mudo") return new Promise<never>(() => { });
-        const reply = (fields: object) => ({ status: 200, body: JSON.stringify({ v: 1, n: request.n, avisos: this.notices.splice(0), ...fields }) });
+        const other = this.instead[request.op];
+        const reply = (fields: object) => ({ status: 200, body: JSON.stringify({ v: 1, n: request.n, avisos: this.notices.splice(0), ...(other ? { op: other } : fields) }) });
         if (reason) return reply({ op: "erro", motivo: reason });
         switch (request.op) {
             case "iniciar":
@@ -353,6 +356,14 @@ describe("transmitir pelo servidor", () => {
         assertNothingLeft();
     });
 
+    test("o programa demora, e os 12 s acabam ja esperando o servidor: a culpa e do servidor", async () => {
+        program.opening = [ready()];
+        setTimeout(() => program.say(routes), 10_000);
+        server.refuse = { iniciar: "mudo" };
+        assert.deepEqual(await failedAfter(15), [SERVER_START_ERRORS.noReply, 12]);
+        assertNothingLeft();
+    });
+
     test("servidor ocupado ou que recusa: nada a encerrar la", async () => {
         for (const [motivo, text] of [["ocupado", SERVER_START_ERRORS.busy], ["versao", SERVER_START_ERRORS.noReply]]) {
             server.refuse = { iniciar: motivo };
@@ -360,6 +371,13 @@ describe("transmitir pelo servidor", () => {
             await turns();
         }
         assert.deepEqual(server.ops(), ["iniciar", "iniciar"]);
+        assertNothingLeft();
+    });
+
+    test("o servidor responde outra coisa ao \"iniciar\": conta como sem resposta", async () => {
+        server.instead = { iniciar: "ok" };
+        assert.equal(await failedStart(), SERVER_START_ERRORS.noReply);
+        await turns();
         assertNothingLeft();
     });
 
@@ -407,6 +425,9 @@ describe("transmitir pelo servidor", () => {
             }],
             ["ligando os dois", () => {
                 program.connecting = [];
+            }],
+            ["esperando o som", () => {
+                rig.native.telinha.startScreenAudio = () => new Promise(() => { });
             }]
         ];
         for (const [label, arrange] of steps) {
@@ -415,7 +436,7 @@ describe("transmitir pelo servidor", () => {
             Object.assign(rig.native.telinha, program.natives());
             arrange();
             let error: Error | undefined;
-            void startStreaming(viaServer()).catch(e => void (error = e));
+            void startStreaming(viaServer({ withAudio: label === "esperando o som" })).catch(e => void (error = e));
             await turns();
             await leaveCall(rig);
             await eventually(() => error);
@@ -491,6 +512,14 @@ describe("transmitir pelo servidor", () => {
         assertNothingLeft();
     });
 
+    test("um evento torto do programa encerra a live: ela nunca fica no ar sem ninguem lendo", async () => {
+        await startStreaming(viaServer());
+        program.say({ ev: "end" } as LiveEvent);
+        await turns();
+        assert.equal(getState().lastError, PROGRAM_ENDED);
+        assertNothingLeft();
+    });
+
     test("um comando recusado no ar nao derruba a live", async () => {
         await startStreaming(viaServer());
         program.say({ ev: "error", stage: "command", hr: "0x0", text: "bitrate inválido" });
@@ -534,6 +563,18 @@ describe("transmitir pelo servidor", () => {
         assert.ok(waited > 15 && waited <= 20, `${waited} s`);
         assert.equal(getState().lastError, SERVER_ENDED);
         assert.deepEqual(program.stops, [5]);
+        await seconds(rig, 4);
+        assert.deepEqual(server.ops(), ["iniciar"], "sem saber de quem e a live de la, nao manda encerrar");
+    });
+
+    test("o \"estado\" recusado e uma resposta: a live segue, sem aviso", async () => {
+        await startStreaming(viaServer());
+        server.refuse = { estado: "muitosPedidos" };
+        for (let s = 0; s < 20; s++) {
+            await seconds(rig);
+            assert.equal(local()?.captureWarning, null, `${s} s`);
+        }
+        assert.deepEqual(program.stops, []);
     });
 
     test("com o Discord escondido atras do jogo (temporizadores atrasados), o silencio do servidor encerra no mesmo prazo", async t => {
@@ -564,6 +605,22 @@ describe("transmitir pelo servidor", () => {
             assert.deepEqual(program.stops, [5]);
         }
         assert.ok(since().includes("Servidor da live: live encerrada (assumida)"));
+    });
+
+    test("outro PC assumiu o servidor, e o programa soube antes do \"estado\": nao encerra a do outro", async () => {
+        for (const reason of ["server-bye", "server-gone"] as const) {
+            program = new FakeProgram();
+            server = new FakeServer();
+            Object.assign(rig.native.telinha, program.natives());
+            await startStreaming(viaServer());
+            server.live = "fedcba9876543210";
+            program.say(ended(reason));
+            await turns();
+            assert.equal(rt.local, null);
+            assert.equal(getState().lastError, SERVER_ENDED);
+            assert.deepEqual(server.ops(), ["iniciar"], reason);
+            assert.deepEqual(program.stops, [5]);
+        }
     });
 
     test("quadros abaixo de 75% do pedido por 10 s: avisa com a placa cheia, e some quando melhora", async () => {
@@ -632,6 +689,8 @@ describe("transmitir pelo servidor", () => {
         rig.room.receive("watch", { op: "stop" }, "peerA");
         await turns();
         assert.equal(server.asked.filter(r => r.op === "tirar" && r.amigo === "peerA").length, 1);
+        askToWatch("peerA");
+        stopStreaming();
         assert.deepEqual(removalsFrom(rig.room, "peerA"), [], "sem som, nao ha nada a tirar da conexao direta");
     });
 
@@ -672,9 +731,10 @@ describe("transmitir pelo servidor", () => {
         askToWatch("peerA");
         server.refuse = { tirar: "mudo" };
         kickViewer("peerA");
-        await seconds(rig, 7);
+        // bem mais que o prazo de um pedido (3 s): os dois primeiros sairiam mesmo sem a repeticao
+        await seconds(rig, 13);
         const removals = () => server.asked.filter(r => r.op === "tirar").length;
-        assert.ok(removals() >= 2, `${removals()} pedidos`);
+        assert.ok(removals() >= 5, `${removals()} pedidos`);
         server.refuse = {};
         await seconds(rig, 4);
         const total = removals();
@@ -689,6 +749,19 @@ describe("transmitir pelo servidor", () => {
         await turns();
         await seconds(rig, 6);
         assert.equal(removals(), total + 1);
+    });
+
+    test("o amigo volta antes de o servidor confirmar a saida: o pedido para tirar nao se repete", async () => {
+        await startStreaming(viaServer());
+        await friend("peerA");
+        askToWatch("peerA");
+        server.refuse = { tirar: "mudo" };
+        rig.room.receive("watch", { op: "stop" }, "peerA");
+        await seconds(rig);
+        askToWatch("peerA");
+        await seconds(rig, 9);
+        assert.equal(server.asked.filter(r => r.op === "tirar").length, 1);
+        assert.equal(rt.local!.viewers.has("peerA"), true);
     });
 
     test("Telinha antigo e placa sem H.265 ficam de fora, com o nome e o motivo na barra", async () => {
@@ -732,6 +805,15 @@ describe("transmitir pelo servidor", () => {
             assert.equal(rt.local!.viewers.has(peerId), !text, `${motivo}: na lista so quem ainda pode entrar`);
             rig.room.disconnectPeer(peerId);
         }
+
+        server.refuse = {};
+        server.instead = { entrar: "ok" };
+        await friend("estranho");
+        askToWatch("estranho");
+        offer("estranho");
+        await turns();
+        assert.deepEqual(serverReplies("estranho"), [{ op: "error", live: rt.local!.server!.live, n: 1, reason: "wait" }]);
+        rig.room.disconnectPeer("estranho");
 
         server.refuse = { entrar: "mudo" };
         await friend("lento");
@@ -871,6 +953,9 @@ describe("transmitir pelo servidor", () => {
             await turns();
             assert.equal(rt.lastError, text);
             assert.notEqual(rt.local, null);
+            await friend("peerA");
+            askToWatch("peerA");
+            assert.equal(repliesTo(rig.room, "peerA")[0].audio, false, "quem chega depois nao recebe o som morto");
             stopStreaming();
             await turns();
 
@@ -886,6 +971,10 @@ describe("transmitir pelo servidor", () => {
             await turns();
             assert.equal(rt.lastError, text);
             assert.equal(local()!.hasAudio, false);
+            await friend("peerB", undefined, OTHER_ID);
+            askToWatch("peerB");
+            assert.equal(repliesTo(rig.room, "peerB")[0].audio, false);
+            assert.deepEqual(rig.room.streamsAdded, []);
         });
 
         test("a live falha com o som ja aberto, ou abrindo: o som fecha junto", async () => {
