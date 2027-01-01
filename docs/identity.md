@@ -3,7 +3,7 @@
 Status: **no produto** (vai em toda versão), com o Client ID do app "Telinha" em
 `src/plugins/telinha/core/identity/config.ts`. O checklist de teste manual no fim ainda não foi feito inteiro entre
 dois PCs (o `exp` do token já foi medido com o app real).
-Sem servidor nosso: só o Discord (OIDC) e os próprios peers.
+Entre os peers, só o Discord (OIDC) e eles mesmos. A prova também vai ao [servidor do Telinha](#a-prova-no-servidor-do-telinha), que anota quem usa e confere quem pode transmitir por ele.
 
 ## O problema
 
@@ -168,6 +168,20 @@ Não impede:
   token no hello, sem ação "identity", sem aviso, sem opção, mesma admissão e mesma regra de duplicados.
 - O amigo virtual (`tools/telinha-peer`) não tem token: nos testes com ele, desligue `requireVerifiedIdentity`
   (senão cada pedido dele para assistir precisa de Permitir).
+
+## A prova no servidor do Telinha
+
+A mesma prova vai ao servidor em dois casos. Sem autorização do Telinha no Discord, em nenhum.
+
+- **Uso (`uso`):** uma vez por dia, quando o Discord abre, com a opção "Live pelo servidor" ligada ou desligada (`core/server/usage.ts`). O servidor anota o ID da conta, o nome de usuário e o dia.
+- **Live pelo servidor (`ligar`):** só com a opção ligada: ao abrir a tela de transmitir, ao abrir essa parte das configurações e ao transmitir pelo servidor.
+
+Detalhes:
+
+- **Como vai:** dentro do pedido, que passa pelos relays cifrado para a chave do servidor (`core/server/envelope.ts`). Os relays não conseguem ler. No `ligar`, o canal direto que abre depois (`core/server/channel.ts`) usa o mesmo certificado que a prova cita.
+- **O que o servidor confere:** a assinatura do Discord (com as chaves públicas do Discord), o emissor, o aplicativo (Telinha), a conta, o `nonce` contra o certificado daquela conexão, a validade com a mesma carência de 7 dias e, no `ligar`, se a conta está na lista de quem pode transmitir. O nome de usuário do `uso` é o que o Telinha da pessoa diz: serve para ler, não para decidir.
+- **O que não guarda:** o token não é gravado em disco. Na memória fica só o resumo (SHA-256) das últimas provas conferidas, para não refazer a conta. Em disco ficam a lista de quem pode transmitir (ID, nome e data) e a de quem usa o Telinha (ID, nome de usuário e dia do último uso, sem prazo).
+- **O que o dono pode ver:** o programa do servidor roda no aparelho dele, então o token passa por lá. Ele traz só o ID da conta (escopo `openid`) e, preso ao certificado, não serve em outra conexão sem a chave privada.
 
 ## O que o usuário faz no Discord Developer Portal
 
