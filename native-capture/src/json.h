@@ -13,7 +13,6 @@ public:
     JsonLine& Str(const char* key, const std::string& value);
     JsonLine& Int(const char* key, long long value);
     JsonLine& Num(const char* key, double value, int decimals = 2);
-    JsonLine& Bool(const char* key, bool value);
     /** false = ninguem mais le o stdout. */
     bool Send();
 
@@ -25,7 +24,7 @@ private:
 std::string Utf8(const wchar_t* text);
 /** Texto do Windows para o codigo, em uma linha so. */
 std::string HrText(HRESULT hr);
-bool SendError(const char* stage, HRESULT hr);
+bool SendError(const char* stage, HRESULT hr, const std::string& text);
 
 /** Le um campo de uma linha JSON simples (um nivel so). false = nao tem. */
 bool JsonText(const std::string& line, const char* key, std::string& out);

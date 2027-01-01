@@ -47,7 +47,8 @@ private:
 
 }  // namespace
 
-Converter::Converter(const Gpu& gpu, HANDLE released) : device_(gpu.device), context_(gpu.context), lock_(gpu.device.as<ID3D11Multithread>()), released_(released) {
+Converter::Converter(const Gpu& gpu, Size canvas, HANDLE released)
+    : device_(gpu.device), context_(gpu.context), lock_(gpu.device.as<ID3D11Multithread>()), canvas_(canvas) {
     Check(device_->CreateVertexShader(g_VsFull, sizeof(g_VsFull), nullptr, vertex_.put()), "convert");
     Check(device_->CreatePixelShader(g_PsLumaCopy, sizeof(g_PsLumaCopy), nullptr, lumaCopy_.put()), "convert");
     Check(device_->CreatePixelShader(g_PsLumaScale, sizeof(g_PsLumaScale), nullptr, lumaScale_.put()), "convert");
@@ -60,22 +61,16 @@ Converter::Converter(const Gpu& gpu, HANDLE released) : device_(gpu.device), con
 
     const CD3D11_BUFFER_DESC buffer(sizeof(Map), D3D11_BIND_CONSTANT_BUFFER);
     Check(device_->CreateBuffer(&buffer, nullptr, map_.put()), "convert");
-}
 
-void Converter::Resize(Size canvas) {
-    canvas_ = canvas;
-    last_ = -1;
-    busy_ = std::make_shared<Busy>();
     const CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_NV12, canvas.w, canvas.h, 1, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
     for (int i = 0; i < kSlots; i++) {
         Slot& s = slots_[static_cast<size_t>(i)];
-        s = Slot();
         Check(device_->CreateTexture2D(&desc, nullptr, s.texture.put()), "convert-texture");
         const CD3D11_RENDER_TARGET_VIEW_DESC luma(s.texture.get(), D3D11_RTV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8_UNORM);
         const CD3D11_RENDER_TARGET_VIEW_DESC chroma(s.texture.get(), D3D11_RTV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8_UNORM);
         Check(device_->CreateRenderTargetView(s.texture.get(), &luma, s.luma.put()), "convert-texture");
         Check(device_->CreateRenderTargetView(s.texture.get(), &chroma, s.chroma.put()), "convert-texture");
-        s.onRelease = winrt::make<SlotRelease<Busy>>(busy_, i, released_);
+        s.onRelease = winrt::make<SlotRelease<Busy>>(busy_, i, released);
     }
 }
 
@@ -112,7 +107,7 @@ bool Converter::Draw(const CapturedFrame& frame) {
     ID3D11DeviceContext* c = context_.get();
     const ContextLock locked(lock_.get());
     c->UpdateSubresource(map_.get(), 0, nullptr, &map, 0, 0);
-    if (p.w != canvas_.w || p.h != canvas_.h) {
+    if (p.w != canvas_.w || p.h != canvas_.h) {   // tem barra: limpa sempre, porque o encaixe anterior pode ter sido outro
         constexpr float kBlackY[4] = { 16.0f / 255.0f, 0, 0, 0 };
         constexpr float kBlackUv[4] = { 128.0f / 255.0f, 128.0f / 255.0f, 0, 0 };
         c->ClearRenderTargetView(slot.luma.get(), kBlackY);

@@ -2,6 +2,9 @@
 #include "gpu.h"
 
 #include <dxgi1_6.h>
+#include <winternl.h>   // NTSTATUS, que o d3dkmthk.h usa
+
+#include <d3dkmthk.h>
 
 #include <algorithm>
 #include <vector>
@@ -21,7 +24,26 @@ bool Shows(IDXGIAdapter1* adapter, HMONITOR monitor) {
     return false;
 }
 
+/** -1 = o Windows nao respondeu. */
+int GpuClass() {
+    D3DKMT_SCHEDULINGPRIORITYCLASS current = {};
+    return D3DKMTGetProcessSchedulingPriorityClass(GetCurrentProcess(), &current) >= 0 ? current : -1;
+}
+
 }  // namespace
+
+static_assert(kGpuClassHigh == D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH);
+
+void RaiseGpuPriority() {
+    // recusado, a live segue na classe que tem: o gpuClass do --stats mostra qual e
+    if (RaisesToHigh(GpuClass())) (void)D3DKMTSetProcessSchedulingPriorityClass(GetCurrentProcess(), D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH);
+}
+
+const char* GpuPriority() {
+    static constexpr const char* kNames[] = { "idle", "below_normal", "normal", "above_normal", "high", "realtime" };
+    const int current = GpuClass();
+    return current >= 0 && current < static_cast<int>(std::size(kNames)) ? kNames[current] : "unknown";
+}
 
 void Gpu::Open(HMONITOR monitor) {
     winrt::com_ptr<IDXGIFactory1> factory;
@@ -50,6 +72,7 @@ void Gpu::Open(HMONITOR monitor) {
         device.as<ID3D11Multithread>()->SetMultithreadProtected(TRUE);
         luid = desc.AdapterLuid;
         name = Utf8(desc.Description);
+        RaiseGpuPriority();
         return;
     }
     throw StageError{ "no-hevc", MF_E_TOPO_CODEC_NOT_FOUND };

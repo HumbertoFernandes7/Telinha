@@ -8,7 +8,7 @@
 namespace {
 
 constexpr size_t kMaxInFlight = 2;                     // mais que isso so soma atraso
-constexpr Hns kSettle = kHnsPerSecond / 2;             // a janela parou de mudar de tamanho: hora de trocar o quadro de saida
+constexpr Hns kSettle = kHnsPerSecond / 2;             // a janela parou de mudar de tamanho: hora de avisar
 constexpr DWORD kFlushMs = 500;
 constexpr Hns kMinStep = kHnsPerMs;                    // entre dois quadros: menos que isso da a mesma hora no RTP (90 kHz)
 constexpr int kMaxSilentTicks = 4;                     // segundos com quadro esperando e nada saindo
@@ -38,7 +38,7 @@ void Live::Open() {
     const Hns step = kHnsPerSecond / options_.fps;
     pacer_.emplace(options_.fps, refresh);
     gpu_.Open(monitor);
-    converter_.emplace(gpu_, encoderSignal_.get());
+    converter_.emplace(gpu_, OutputSize(options_.maxHeight), encoderSignal_.get());
 
     if (!options_.out.empty()) {
         file_.attach(CreateFileW(options_.out.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -48,21 +48,14 @@ void Live::Open() {
     // meio intervalo do monitor a menos: o Windows entrega no primeiro quadro DEPOIS desse tempo, e tem de cair no certo
     capture_.Open(gpu_, options_.monitor, options_.window, options_.throttle ? std::max<Hns>(step - refresh / 2, 0) : 0);
     lastSource_ = capture_.SourceSize();
-    OpenEncoder(OutputSize(lastSource_, options_.maxHeight));
+    encoder_.Open(gpu_, { converter_->Canvas(), options_.fps, options_.kbps, options_.speed });
 
     JsonLine("ready").Str("gpu", gpu_.name).Str("encoder", encoder_.Name()).Str("encoderRefused", encoder_.Refused())
         .Int("srcW", lastSource_.w).Int("srcH", lastSource_.h)
         .Int("w", converter_->Canvas().w).Int("h", converter_->Canvas().h)
         .Int("fps", options_.fps).Int("kbps", options_.kbps).Num("monitorHz", static_cast<double>(kHnsPerSecond) / static_cast<double>(refresh), 0)
-        .Bool("borderOff", capture_.BorderOff()).Bool("throttled", capture_.Throttled())
+        .Int("borderOff", capture_.BorderOff()).Int("throttled", capture_.Throttled()).Str("gpuClass", GpuPriority())
         .Send();
-}
-
-void Live::OpenEncoder(Size canvas) {
-    encoder_.Open(gpu_, { canvas, options_.fps, options_.kbps, options_.speed });
-    converter_->Resize(canvas);
-    parameters_ = {};   // os cabecalhos guardados sao do tamanho antigo
-    key_ = true;
 }
 
 void Live::Run() {
@@ -92,6 +85,8 @@ const char* Live::Loop() {
     }
     const Hns deadline = options_.seconds > 0 ? Now() + static_cast<Hns>(options_.seconds * kHnsPerSecond) : 0;
     tick_.Every(1000);
+    // sem ninguem no teclado o Windows apagaria a tela ou suspenderia o PC no meio da live; vale enquanto esta thread viver
+    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
 
     enum : DWORD { kStop, kEncoder, kFrame, kPace, kCommand, kTick, kParent };
     const HANDLE waits[] = { control_.stop.get(), encoderSignal_.get(), capture_.arrived.get(), pace_.get(), control_.changed.get(), tick_.get(), parent.get() };
@@ -107,7 +102,8 @@ const char* Live::Loop() {
         case kPace: break;
         case kTick:
             CheckEncoder();
-            if (options_.stats && !stats_.SendSecond(converter_->Canvas())) return "stdout-closed";
+            ReportSize();
+            if (options_.stats && !stats_.SendSecond(converter_->Canvas(), GpuPriority())) return "stdout-closed";
             if (deadline && Now() >= deadline) return "seconds";
             break;
         default: throw StageError{ "wait", LastError() };
@@ -133,6 +129,7 @@ void Live::CheckEncoder() {
 }
 
 void Live::ApplyCommands() {
+    for (const char* why : control_.TakeRefused()) SendError("command", E_INVALIDARG, why);
     if (control_.keyframe.exchange(false)) key_ = true;
     if (const UINT kbps = control_.kbps.exchange(0)) {
         options_.kbps = kbps;
@@ -150,13 +147,24 @@ void Live::TakeFrames() {
     const Size source = capture_.SourceSize();
     if (source == lastSource_) return;
     lastSource_ = source;
-    sourceChanged_ = pending_.composed;
+    sourceChanged_ = Now();
+}
+
+/** Uma vez por segundo: a fonte mudou de tamanho e parou. So avisa: o encaixe ja mudou na primeira imagem do tamanho novo. */
+void Live::ReportSize() {
+    if (!sourceChanged_ || Now() - sourceChanged_ < kSettle) return;
+    sourceChanged_ = 0;
+    const Size canvas = converter_->Canvas();
+    JsonLine("size").Int("srcW", lastSource_.w).Int("srcH", lastSource_.h).Int("w", canvas.w).Int("h", canvas.h).Send();
 }
 
 void Live::Pump() {
     if (!pending_) {
-        // tela parada e alguem pediu imagem completa: refaz o ultimo quadro
-        if (key_ && converter_->HasImage() && encoder_.Wants() && inFlight_.empty()) Encode(true);
+        if (!converter_->HasImage() || (!key_ && !repeater_.Due(Now()))) return;
+        // tela parada: refaz a ultima imagem. Nunca com ela ainda no codificador; mas se ele a soltou sem entregar nada (pulou,
+        // para caber na taxa), so a repeticao tira essa vaga da fila
+        const bool free = inFlight_.empty() || (inFlight_.size() < kMaxInFlight && converter_->Released());
+        if (free && encoder_.Wants()) Encode(true);
         return;
     }
     if (const Hns hold = pacer_->Hold(pending_.composed)) {
@@ -165,12 +173,6 @@ void Live::Pump() {
             pace_.In(wait);
             return;
         }
-    }
-    const Size canvas = OutputSize(lastSource_, options_.maxHeight);
-    if (canvas != converter_->Canvas() && pending_.composed - sourceChanged_ >= kSettle) {
-        if (!inFlight_.empty()) return;   // espera os que estao na placa; o aviso do codificador volta aqui
-        OpenEncoder(canvas);
-        JsonLine("size").Int("srcW", lastSource_.w).Int("srcH", lastSource_.h).Int("w", canvas.w).Int("h", canvas.h).Send();
     }
     if (!encoder_.Wants() || inFlight_.size() >= kMaxInFlight || !converter_->Draw(pending_)) return;
     Encode(false);
@@ -185,6 +187,7 @@ void Live::Encode(bool repeat) {
     encoder_.Submit(sample.get(), key_);
     key_ = false;
     inFlight_.push_back({ {}, time, composed, repeat ? now : pending_.arrived, now, repeat });
+    pace_.In(repeater_.Sent(now, repeat));
     if (repeat) return;
     pacer_->Took(composed);
     std::swap(inFlight_.back().source, pending_);

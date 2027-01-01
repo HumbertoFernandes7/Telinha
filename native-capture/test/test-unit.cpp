@@ -5,6 +5,8 @@
 //     test-unit.exe           roda tudo; codigo 0 = passou
 //     test-unit.exe --stuck   a thread principal trava de proposito: fechado o stdin, o processo tem de morrer sozinho em 3 s
 
+#include <mfapi.h>
+
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -13,6 +15,7 @@
 
 #include "control.h"
 #include "converter.h"
+#include "gpu.h"
 #include "hevc.h"
 #include "json.h"
 #include "layout.h"
@@ -32,22 +35,47 @@ void Expect(bool ok, const char* what, const std::string& detail = {}) {
 
 std::string Text(Size s) { return std::to_string(s.w) + "x" + std::to_string(s.h); }
 
+std::string Text(const Placement& p) {
+    return Text(Size{ p.w, p.h }) + " em " + std::to_string(p.x) + "," + std::to_string(p.y) + (p.scaled ? "" : ", ponto por ponto");
+}
+
 void TestLayout() {
-    Expect(OutputSize({ 2560, 1440 }, 1080) == Size{ 1920, 1080 }, "tela 1440p em 1080p");
-    Expect(OutputSize({ 1920, 1080 }, 1440) == Size{ 1920, 1080 }, "nunca amplia");
-    Expect(OutputSize({ 1080, 1920 }, 1080) == Size{ 608, 1080 }, "monitor em pe");
-    Expect(OutputSize({ 3440, 1440 }, 1440) == Size{ 2560, 1072 }, "ultrawide");
-    for (const UINT maxHeight : { 720u, 1080u, 1440u })
+    Expect(OutputSize(720) == Size{ 1280, 720 } && OutputSize(1080) == Size{ 1920, 1080 } && OutputSize(1440) == Size{ 2560, 1440 }, "quadro de cada qualidade");
+
+    struct Case { const char* what; UINT maxHeight; Size source; Placement at; };
+    for (const Case& c : { Case{ "tela do tamanho do quadro", 1080, { 1920, 1080 }, { 0, 0, 1920, 1080, false } },
+             { "tela maior", 1080, { 2560, 1440 }, { 0, 0, 1920, 1080, true } },
+             { "ultrawide", 1440, { 3440, 1440 }, { 0, 184, 2560, 1072, true } },
+             { "monitor em pe", 1080, { 1080, 1920 }, { 656, 0, 608, 1080, true } },
+             { "janela pequena encosta nas bordas", 1080, { 640, 360 }, { 0, 0, 1920, 1080, true } },
+             { "janela quase quadrada e pequena", 720, { 300, 200 }, { 100, 0, 1080, 720, true } },
+             { "janela em pe e pequena", 1080, { 405, 720 }, { 656, 0, 608, 1080, true } },
+             { "janela impar", 1080, { 1365, 767 }, { 0, 0, 1920, 1079, true } },
+             { "janela larga e baixa", 1080, { 1200, 100 }, { 0, 460, 1920, 160, true } },
+             { "maximizada, sem a barra de tarefas", 1080, { 1920, 1032 }, { 0, 24, 1920, 1032, false } },
+             { "faltam 10%: amplia", 1080, { 1728, 972 }, { 0, 0, 1920, 1080, true } },
+             { "falta menos de 10% na largura: nao borra", 1080, { 1729, 900 }, { 94, 90, 1729, 900, false } },
+             { "falta menos de 10% na altura: nao borra", 1080, { 1000, 973 }, { 460, 52, 1000, 973, false } },
+             { "um ponto", 720, { 1, 1 }, { 280, 0, 720, 720, true } } }) {
+        const Placement p = Place(c.source, OutputSize(c.maxHeight));
+        Expect(p.x == c.at.x && p.y == c.at.y && p.w == c.at.w && p.h == c.at.h && p.scaled == c.at.scaled, c.what, Text(p));
+    }
+
+    for (const UINT maxHeight : { 720u, 1080u, 1440u }) {
+        const Size canvas = OutputSize(maxHeight);
         for (UINT w = 1; w < 4200; w += w < 300 ? 1 : 13)
             for (UINT h = 1; h < 2400; h += h < 200 ? 1 : 11) {
-                const Size source = { w, h }, canvas = OutputSize(source, maxHeight);
-                const Placement p = Place(source, canvas);
-                const bool fits = w <= maxHeight * 16 / 9 && h <= maxHeight;
-                const bool ok = canvas.w % 8 == 0 && canvas.h % 8 == 0 && canvas.w >= kMinOutW && canvas.h >= kMinOutH &&
-                    canvas.w <= maxHeight * 16 / 9 && canvas.h <= maxHeight && p.x % 2 == 0 && p.y % 2 == 0 && p.w && p.h &&
-                    p.x + RoundUp(p.w, 2) <= canvas.w && p.y + RoundUp(p.h, 2) <= canvas.h && p.scaled == !fits;
-                if (!ok) return Expect(false, "tamanho", Text(source) + " -> " + Text(canvas));
+                const Placement p = Place({ w, h }, canvas);
+                const bool inside = p.w && p.h && p.x % 2 == 0 && p.y % 2 == 0 && p.x + RoundUp(p.w, 2) <= canvas.w && p.y + RoundUp(p.h, 2) <= canvas.h;
+                const bool centered = canvas.w - p.w - 2 * p.x <= 3 && canvas.h - p.h - 2 * p.y <= 3;
+                const bool almost = w <= canvas.w && h <= canvas.h && std::max(w / double(canvas.w), h / double(canvas.h)) > 0.9;
+                const double scale = p.w == canvas.w ? p.w / double(w) : p.h / double(h);
+                const bool same = p.w == w && p.h == h && !p.scaled;
+                const bool touches = (p.w == canvas.w || p.h == canvas.h) && std::abs(p.w - std::max(w * scale, 1.0)) <= 1 &&
+                    std::abs(p.h - std::max(h * scale, 1.0)) <= 1;
+                if (!inside || !centered || !(almost ? same : touches)) return Expect(false, "encaixe", Text(Size{ w, h }) + " em " + Text(canvas) + ": " + Text(p));
             }
+    }
 }
 
 /** Passa `seconds` de imagens do monitor pelo ritmo. Devolve os intervalos entre as que saem, em ms. */
@@ -86,6 +114,20 @@ void TestPacer() {
     }
 }
 
+void TestRepeater() {
+    // a tela para em 1 s; o laco confere a cada 1 ms, como se algum aviso o acordasse
+    Repeater repeater;
+    std::string got;
+    repeater.Sent(kHnsPerSecond - 16 * kHnsPerMs, false);
+    Expect(repeater.Sent(kHnsPerSecond, false) == 100 * kHnsPerMs, "primeira repeticao");
+    for (Hns t = kHnsPerSecond; t < 4 * kHnsPerSecond; t += kHnsPerMs) {
+        if (!repeater.Due(t)) continue;
+        got += std::to_string(t / kHnsPerMs) + " ";
+        Expect(repeater.Sent(t + kHnsPerMs, true) == kHnsPerSecond, "repeticoes seguintes");
+    }
+    Expect(got == "1099 2099 3099 ", "horas das repeticoes", got);
+}
+
 using Bytes = std::vector<BYTE>;
 
 Bytes Nal(int type, size_t size, bool longStart = true) {
@@ -115,8 +157,6 @@ void TestHevc() {
         Expect(p.Inspect(full.data(), full.size(), key).empty() && key, "chave completo nao ganha nada");
         Expect(p.Inspect(alone.data(), alone.size(), key) == sets && key, "chave sem cabecalho ganha o guardado");
     }
-    p = {};
-    Expect(p.Inspect(alone.data(), alone.size(), key).empty(), "tamanho novo esquece o cabecalho antigo");
     for (const Bytes& broken : { Bytes{}, Bytes{ 0 }, Bytes{ 0, 0, 1 }, Bytes{ 0, 0, 0, 1 }, Bytes(64, 0), Nal(32, 0) }) {
         p.Inspect(broken.data(), broken.size(), key);
         Expect(!key, "quadro torto");
@@ -124,17 +164,30 @@ void TestHevc() {
 }
 
 void TestOptions() {
+    static Options options;
     const auto parse = [](std::vector<std::wstring> args) {
         args.insert(args.begin(), L"exe");
         std::vector<wchar_t*> raw;
         for (auto& a : args) raw.push_back(a.data());
-        Options o;
         std::string why;
-        return ParseOptions(static_cast<int>(raw.size()), raw.data(), o, why);
+        options = {};
+        return ParseOptions(static_cast<int>(raw.size()), raw.data(), options, why);
     };
     Expect(parse({ L"--source", L"screen:0" }), "tela 0");
-    for (const auto& bad : std::vector<std::vector<std::wstring>>{ {}, { L"--source" }, { L"--source", L"screen:63" }, { L"--source", L"screen:-1" },
-             { L"--source", L"screen:0x10000000000000000" }, { L"--source", L"window:1" }, { L"--source", L"screen:0", L"--max-height", L"1081" },
+    Expect(!options.server && parse({ L"--server", L"--source", L"screen:0", L"--stats" }) && options.server && options.stats, "--server");
+
+    // cada monitor pelo centro dele, inclusive os de coordenada negativa
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT r, LPARAM arg) -> BOOL {
+        const std::wstring point = L"screen@" + std::to_wstring((r->left + r->right) / 2) + L"," + std::to_wstring((r->top + r->bottom) / 2);
+        const auto& check = *reinterpret_cast<decltype(parse)*>(arg);
+        Expect(check({ L"--source", point }) && options.monitor == monitor, "tela pelo ponto", Utf8(point.c_str()));
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&parse));
+    Expect(parse({ L"--source", L"screen@-1080,200" }) == (MonitorFromPoint({ -1080, 200 }, MONITOR_DEFAULTTONULL) != nullptr), "ponto negativo");
+    for (const wchar_t* bad : { L"", L"screen:63", L"screen:-1", L"screen:0x10000000000000000", L"window:1", L"screen@", L"screen@1", L"screen@a,b", L"screen@0,0,0",
+             L"screen@0,", L"screen@,0", L"screen@--1,0", L"screen@0 ,0", L"screen@1000000,0", L"screen@4294967296,0" })
+        Expect(!parse({ L"--source", bad }), "fonte errada aceita", Utf8(bad));
+    for (const auto& bad : std::vector<std::vector<std::wstring>>{ {}, { L"--source" }, { L"--source", L"screen:0", L"--max-height", L"1081" },
              { L"--source", L"screen:0", L"--fps", L"60x" }, { L"--source", L"screen:0", L"--nada", L"1" } })
         Expect(!parse(bad), "argumento errado aceito", bad.empty() ? "" : Utf8(bad.back().c_str()));
 }
@@ -144,14 +197,15 @@ struct Picture {
 };
 
 /** Converte uma imagem BGRA (`texture` pode ser maior que `content`) e traz o NV12 de volta. */
-Picture Convert(Converter& converter, const Gpu& gpu, const std::vector<UINT>& bgra, Size texture, Size content, Size canvas) {
+Picture Convert(Converter& converter, const Gpu& gpu, const Event& released, const std::vector<UINT>& bgra, Size texture, Size content) {
+    const Size canvas = converter.Canvas();
     CapturedFrame frame;
     const CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_B8G8R8A8_UNORM, texture.w, texture.h, 1, 1, D3D11_BIND_SHADER_RESOURCE);
     const D3D11_SUBRESOURCE_DATA data = { bgra.data(), texture.w * 4, 0 };
     Check(gpu.device->CreateTexture2D(&desc, &data, frame.texture.put()), "teste-textura");
     frame.content = content;
-    converter.Resize(canvas);
-    if (!converter.Draw(frame)) throw StageError{ "teste-desenho", E_FAIL };
+    while (!converter.Draw(frame))   // as texturas voltam por um aviso do Media Foundation, que vem de outra thread
+        if (WaitForSingleObject(released.get(), 1000) != WAIT_OBJECT_0) throw StageError{ "teste-desenho", E_FAIL };
 
     winrt::com_ptr<IMFMediaBuffer> buffer;
     Check(converter.Sample(0, 0)->GetBufferByIndex(0, buffer.put()), "teste-amostra");
@@ -176,6 +230,7 @@ double LumaOf(UINT bgra) {
 }
 
 void TestConverter() {
+    Check(MFStartup(MF_VERSION, MFSTARTUP_LITE), "teste-media-foundation");
     Gpu gpu;
     Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
               gpu.device.put(), nullptr, gpu.context.put()), "teste-warp");
@@ -185,13 +240,13 @@ void TestConverter() {
         return;
     }
     const Event released;
-    Converter converter(gpu, released.get());
+    Converter chapado(gpu, { 256, 144 }, released.get());
 
     // cores chapadas: os valores do BT.709 em faixa limitada
     struct Solid { UINT bgra; int y, u, v; };
     for (const Solid& s : { Solid{ 0xFF000000, 16, 128, 128 }, { 0xFFFFFFFF, 235, 128, 128 }, { 0xFFFF0000, 63, 102, 240 },
              { 0xFF00FF00, 173, 42, 26 }, { 0xFF0000FF, 32, 240, 118 }, { 0xFF808080, 126, 128, 128 } }) {
-        const Picture p = Convert(converter, gpu, std::vector<UINT>(256 * 144, s.bgra), { 256, 144 }, { 256, 144 }, { 256, 144 });
+        const Picture p = Convert(chapado, gpu, released, std::vector<UINT>(256 * 144, s.bgra), { 256, 144 }, { 256, 144 });
         int worst = 0;
         for (const BYTE y : p.y) worst = std::max(worst, std::abs(y - s.y));
         for (size_t i = 0; i < p.uv.size(); i++) worst = std::max(worst, std::abs(p.uv[i] - (i % 2 ? s.v : s.u)));
@@ -200,16 +255,19 @@ void TestConverter() {
         Expect(worst <= 1, "cor chapada", line);
     }
 
-    // janela impar dentro de uma textura maior (o resto e lixo verde): sai ponto por ponto, centralizada, com barra preta, sem lixo
+    // janela impar dentro de uma textura maior (o resto e lixo verde), a menos de 10% do quadro: sai ponto por ponto, centralizada,
+    // com barra preta, sem lixo. O quadro anterior era todo branco: nada dele pode sobrar na barra
     std::mt19937 random(7);
-    const Size content = { 1365, 767 }, texture = { 1408, 896 }, canvas = OutputSize(content, 1080);
+    const Size content = { 1751, 767 }, texture = { 1792, 896 }, canvas = OutputSize(1080);
+    Converter converter(gpu, canvas, released.get());
+    for (int i = 0; i < 3; i++) Convert(converter, gpu, released, std::vector<UINT>(64 * 36, 0xFFFFFFFF), { 64, 36 }, { 64, 36 });
     std::vector<UINT> noise(static_cast<size_t>(texture.w) * texture.h, 0xFF00FF00);
     for (UINT y = 0; y < content.h; y++)
         for (UINT x = 0; x < content.w; x++) {
             const UINT gray = random() & 127;
             noise[static_cast<size_t>(y) * texture.w + x] = 0xFF000000 | gray * 0x010101;
         }
-    const Picture odd = Convert(converter, gpu, noise, texture, content, canvas);
+    const Picture odd = Convert(converter, gpu, released, noise, texture, content);
     const Placement at = Place(content, canvas);
     double worst = 0, bar = 0, tint = 0;
     for (UINT y = 0; y < canvas.h; y++)
@@ -231,7 +289,7 @@ void TestConverter() {
     std::vector<UINT> ramp(static_cast<size_t>(from.w) * from.h);
     for (UINT y = 0; y < from.h; y++)
         for (UINT x = 0; x < from.w; x++) ramp[static_cast<size_t>(y) * from.w + x] = 0xFF000000 | (x * 255 / (from.w - 1)) << 16 | (y * 255 / (from.h - 1)) << 8;
-    const Picture scaled = Convert(converter, gpu, ramp, from, from, to);
+    const Picture scaled = Convert(converter, gpu, released, ramp, from, from);
     worst = 0;
     for (UINT y = 0; y < to.h; y++)
         for (UINT x = 0; x < to.w; x++) {
@@ -240,6 +298,81 @@ void TestConverter() {
         }
     printf("  cor: pior diferenca, 1440p em 1080p: %.1f\n", worst);
     Expect(worst <= 2, "reducao");
+
+    // ampliando 3 vezes uma borda seca, preto e branco: a passagem tem de ser uma rampa, sem degrau (o degrau inteiro e 219)
+    const Size tiny = { 640, 360 };
+    std::vector<UINT> edge(static_cast<size_t>(tiny.w) * tiny.h, 0xFF000000);
+    for (UINT y = 0; y < tiny.h; y++)
+        for (UINT x = 0; x < tiny.w; x++)
+            if (x >= tiny.w / 2 && y >= tiny.h / 2) edge[static_cast<size_t>(y) * tiny.w + x] = 0xFFFFFFFF;
+    const Picture grown = Convert(converter, gpu, released, edge, tiny, tiny);
+    int step = 0;
+    bool back = false;
+    const auto luma = [&](UINT x, UINT y) { return static_cast<int>(grown.y[static_cast<size_t>(y) * canvas.w + x]); };
+    for (UINT y = 1; y < canvas.h; y++)
+        for (UINT x = 1; x < canvas.w; x++)
+            for (const int d : { luma(x, y) - luma(x - 1, y), luma(x, y) - luma(x, y - 1) }) {
+                step = std::max(step, d);
+                back |= d < 0;
+            }
+    printf("  cor: maior degrau, borda seca ampliada 3 vezes: %d de 219\n", step);
+    Expect(step <= 219 / 3 + 1 && !back && luma(0, 0) == 16 && luma(canvas.w - 1, canvas.h - 1) == 235, "ampliacao suave");
+
+    const auto returned = [&] {   // o aviso pode ser de um quadro anterior: confere de novo a cada um
+        while (!converter.Released())
+            if (WaitForSingleObject(released.get(), 1000) != WAIT_OBJECT_0) return false;
+        return true;
+    };
+    Expect(returned(), "quadro solto");
+    auto held = converter.Sample(0, 0);
+    Expect(!converter.Released(), "quadro na mao do codificador");
+    held = nullptr;
+    Expect(returned(), "quadro solto pelo codificador");
+}
+
+/** O que `send` escreveu no stdout do programa. */
+template <typename Send>
+std::string Written(const Send& send) {
+    HANDLE read = nullptr, write = nullptr;
+    CreatePipe(&read, &write, nullptr, 0);
+    const HANDLE before = GetStdHandle(STD_OUTPUT_HANDLE);
+    SetStdHandle(STD_OUTPUT_HANDLE, write);
+    send();
+    SetStdHandle(STD_OUTPUT_HANDLE, before);
+    char buf[4096];
+    DWORD n = 0;
+    ReadFile(read, buf, sizeof(buf), &n, nullptr);
+    CloseHandle(read);
+    CloseHandle(write);
+    return std::string(buf, n);
+}
+
+void TestEvents() {
+    const std::string error = Written([] { SendError("command", E_INVALIDARG, "por que"); });
+    Expect(error == "{\"ev\":\"error\",\"stage\":\"command\",\"hr\":\"0x80070057\",\"text\":\"por que\"}\n", "aviso de erro", error);
+
+    Stats stats;
+    const auto second = [&] { return Written([&] { stats.SendSecond({ 1920, 1080 }, "high"); }); };
+    unsigned long long idle = 0, previous = 0;
+    std::string text, line;
+    Sleep(60);
+    Expect(JsonUInt(second(), "idleMs", previous) && previous >= 50, "parado desde o comeco", std::to_string(previous));
+    stats.Captured(1);
+    line = second();
+    Expect(JsonUInt(line, "idleMs", idle) && idle < previous && JsonText(line, "gpuClass", text) && text == "high", "imagem nova zera o tempo parado", line);
+    Sleep(60);
+    Expect(JsonUInt(second(), "idleMs", idle) && idle >= 50, "parado de novo", std::to_string(idle));
+}
+
+/** A classe deste processo no agendador da placa: pedir e ler nao usa a placa. */
+void TestGpuPriority() {
+    Expect(RaisesToHigh(0) && RaisesToHigh(2) && RaisesToHigh(3), "sobe quem esta abaixo");
+    Expect(!RaisesToHigh(4) && !RaisesToHigh(5) && !RaisesToHigh(-1), "nunca baixa quem ja esta em HIGH ou REALTIME");
+    const std::string before = GpuPriority();
+    RaiseGpuPriority();
+    const std::string after = GpuPriority();
+    printf("  prioridade na placa: %s, pedida %s\n", before.c_str(), after.c_str());
+    Expect(after == "high", "prioridade pedida e relida", after);
 }
 
 /** So no fim: fechado o stdin, a leitura derruba este processo em 3 s. */
@@ -253,7 +386,22 @@ void TestControl() {
         DWORD n = 0;
         WriteFile(write, text.data(), static_cast<DWORD>(text.size()), &n, nullptr);
     };
-    send("lixo\n{\"cmd\":\"bitrate\",\"kbps\":1}\n{\"cmd\":\"bitrate\", \"kbps\" : 8000}\n{\"cmd\":\"key");
+    // recusado com motivo, uma vez por linha, e o programa segue; "stop" dentro da linha grande demais nao vale
+    std::string huge = R"({"cmd":"stop","x":")";
+    huge.resize(64 * 1024 + 1, 'x');
+    for (const std::string& bad : std::vector<std::string>{ "lixo", R"({"cmd":"dance"})", R"({"kbps":8000})", R"({"cmd":"bitrate"})",
+             R"({"cmd":"bitrate","kbps":1})", R"({"cmd":"bitrate","kbps":"8000"})", huge }) {
+        send(bad + "\n");
+        const bool told = WaitForSingleObject(control.changed.get(), 300) == WAIT_OBJECT_0;
+        Expect(told && control.TakeRefused().size() == 1 && !control.kbps, "linha recusada", bad.substr(0, 40));
+    }
+    Expect(WaitForSingleObject(control.stop.get(), 50) == WAIT_TIMEOUT, "linha recusada parou o programa");
+    std::string full = R"({"cmd":"keyframe")";
+    full.resize(64 * 1024 - 1, ' ');
+    send(full + "}\n");
+    Expect(WaitForSingleObject(control.changed.get(), 300) == WAIT_OBJECT_0 && control.keyframe.exchange(false), "linha de 64 KB vale");
+
+    send("{\"cmd\":\"bitrate\", \"kbps\" : 8000}\n{\"cmd\":\"key");
     Expect(WaitForSingleObject(control.changed.get(), 1000) == WAIT_OBJECT_0 && control.kbps == 8000 && !control.keyframe, "comando de taxa");
     send("frame\"}\n");
     Expect(WaitForSingleObject(control.changed.get(), 1000) == WAIT_OBJECT_0 && control.keyframe, "comando cortado no meio");
@@ -265,6 +413,7 @@ void TestControl() {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);   // como o programa: pontos reais da tela
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc == 2 && !wcscmp(argv[1], L"--stuck")) {
         static Control control;
@@ -274,9 +423,12 @@ int wmain(int argc, wchar_t** argv) {
     try {
         TestLayout();
         TestPacer();
+        TestRepeater();
         TestHevc();
         TestOptions();
         TestConverter();
+        TestEvents();
+        TestGpuPriority();
         TestControl();
     } catch (const StageError& e) {
         printf("FALHOU: erro em %s (0x%08lX)\n", e.stage, static_cast<unsigned long>(e.hr));

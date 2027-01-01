@@ -17,3 +17,16 @@ struct Gpu {
     /** `monitor` = onde a fonte esta. Lanca StageError se nenhuma placa servir. */
     void Open(HMONITOR monitor);
 };
+
+constexpr int kGpuClassHigh = 4;   // D3DKMT_SCHEDULINGPRIORITYCLASS: 0 idle a 5 realtime
+
+/**
+ * So sobe. Quem ja esta em HIGH ou acima (o Discord pode por REALTIME) fica como esta: baixar de REALTIME para HIGH levou o
+ * codificador do Discord de ~7 para ~400 ms por quadro com um jogo pesado (02/11/2026).
+ */
+constexpr bool RaisesToHigh(int current) { return current >= 0 && current < kGpuClassHigh; }
+
+/** Pede HIGH no agendador da placa, para nao esperar atras de um jogo que usa a placa toda. Vale ate o programa acabar. */
+void RaiseGpuPriority();
+/** A classe em que o Windows deixou o programa, lida agora: "normal", "high", "realtime"... ou "unknown". */
+const char* GpuPriority();

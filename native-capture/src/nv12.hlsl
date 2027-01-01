@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// BGRA da captura -> NV12 (BT.709, faixa limitada), reduzindo no mesmo desenho. Um desenho para o brilho (Y), outro para a
-// cor (UV, metade do tamanho). A tarja preta e o fundo ja limpo: o desenho so cobre a parte da imagem.
+// BGRA da captura -> NV12 (BT.709, faixa limitada), encolhendo ou ampliando no mesmo desenho. Um desenho para o brilho (Y),
+// outro para a cor (UV, metade do tamanho). A tarja preta e o fundo ja limpo: o desenho so cobre a parte da imagem.
 
 Texture2D<float4> Source : register(t0);
 SamplerState Linear : register(s0);
@@ -9,7 +9,7 @@ cbuffer Map : register(b0) {
     float2 UvScale;   // a parte da textura que vale
     float2 UvMax;     // ultimo ponto valido (o que passa dele e lixo de um tamanho antigo)
     float2 OutPixel;  // um ponto da imagem de saida, em coordenada da textura
-    float2 Spread;    // distancia das amostras do brilho, em pontos da saida: 0 quando nao reduz
+    float2 Spread;    // distancia das amostras do brilho, em pontos da saida: 0 quando sai ponto por ponto
 };
 
 struct Varying {
@@ -32,7 +32,7 @@ float Luma(float3 rgb) { return dot(rgb, float3(0.2126, 0.7152, 0.0722)) * (219.
 // A fonte ja no tamanho: ponto por ponto.
 float PsLumaCopy(Varying v) : SV_Target { return Luma(Take(v.uv)); }
 
-// Reduzindo: media de 4 amostras, para letra fina nao sumir.
+// Mudando de tamanho: media de 4 amostras, para letra fina nao sumir ao encolher e a ampliacao sair suave.
 float PsLumaScale(Varying v) : SV_Target {
     const float2 d = OutPixel * Spread;
     return Luma((Take(v.uv + float2(-d.x, -d.y)) + Take(v.uv + float2(d.x, -d.y)) +

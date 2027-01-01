@@ -35,11 +35,11 @@ private:
     void TakeFrames();
     void Pump();
     void Encode(bool repeat);
-    void OpenEncoder(Size canvas);
     void CollectOutput();
     void DropOldest();
     void CheckEncoder();
     void ApplyCommands();
+    void ReportSize();
     bool SourceAlive() const;
     void Write(const BYTE* data, size_t size);
 
@@ -52,15 +52,16 @@ private:
     std::optional<Converter> converter_;
     Encoder encoder_{ encoderSignal_.get() };
     std::optional<Pacer> pacer_;
+    Repeater repeater_;
     ParameterSets parameters_;
     Stats stats_;
     winrt::file_handle file_;
 
     CapturedFrame pending_;
     std::deque<InFlight> inFlight_;
-    bool key_ = false;
+    bool key_ = true;
     Size lastSource_;
-    Hns sourceChanged_ = 0;
+    Hns sourceChanged_ = 0;   // 0 = o tamanho dela ja foi avisado
     Hns lastTime_ = 0;
     bool outputBroken_ = false;
     bool delivered_ = false;   // saiu algum quadro desde a ultima conferencia

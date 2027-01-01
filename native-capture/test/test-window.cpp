@@ -4,9 +4,13 @@
 // quadros perdidos e comparar qualidade. Nao rouba o foco. Nunca vai no pacote do Telinha.
 //
 //     test-window.exe --size 1920x1080 [--pos X,Y] [--fps 60] [--seconds 20] [--pause-at S] [--resize] [--flip-at S]
+//                     [--carga N]
 //
 // --pause-at: para de desenhar depois de S segundos (tela parada). --resize: estica e encolhe de 2 s em diante, por 6 s.
 // --flip-at: no segundo S troca a imagem toda uma vez, e ela fica parada (com --pause-at 0: um corte seguido de silencio).
+// --carga: antes de cada quadro, N desenhos pesados numa textura que ninguem ve, como um jogo que usa a placa toda. Com --fps 240 a
+// janela desenha o quanto a placa deixar: aumente o N ate ela ficar cheia, mas com o ultimo numero / segundos acima de 60 (menos
+// que isso, quem falta com quadro e a janela, nao o telinha-live).
 //
 // Topo da janela, blocos de 16x16: 1 branco, 1 preto, 32 bits da hora (QPC em 0,1 ms), 16 bits do numero do quadro.
 // Saida: {"hwnd":N} quando abre e {"last":N} no fim (numero do ultimo quadro desenhado: o video tem de terminar nele).
@@ -53,10 +57,15 @@ float4 Ps(float4 pos : SV_Position) : SV_Target {
   if (p.y > Size.y - 120 && p.x < 420) rgb = (Hash(floor(p / 2)) > 0.6) ? 0.95 : 0.1;
   return float4(rgb, 1);
 }
+float4 Heavy(float4 pos : SV_Position) : SV_Target {
+  float n = 0;
+  [loop] for (uint i = 0; i < 64; i++) n += Noise(pos.xy / 7 + i * 3.1 + n);   // um passo depende do outro: nada a pular
+  return n / 64;
+}
 )";
 
 struct Args {
-    int w = 1280, h = 720, x = 40, y = 40, fps = 60;
+    int w = 1280, h = 720, x = 40, y = 40, fps = 60, load = 0;
     double seconds = 20, pauseAt = -1, flipAt = -1;
     bool resize = false;
 };
@@ -108,6 +117,17 @@ int Run(const Args& a) {
     const auto vsCode = Compile("Vs", "vs_5_0"), psCode = Compile("Ps", "ps_5_0");
     winrt::check_hresult(device->CreateVertexShader(vsCode->GetBufferPointer(), vsCode->GetBufferSize(), nullptr, vs.put()));
     winrt::check_hresult(device->CreatePixelShader(psCode->GetBufferPointer(), psCode->GetBufferSize(), nullptr, ps.put()));
+    constexpr UINT kLoadW = 1920, kLoadH = 1080;
+    winrt::com_ptr<ID3D11PixelShader> heavy;
+    winrt::com_ptr<ID3D11RenderTargetView> unseen;
+    if (a.load > 0) {
+        const auto code = Compile("Heavy", "ps_5_0");
+        winrt::check_hresult(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, heavy.put()));
+        const CD3D11_TEXTURE2D_DESC loadDesc(DXGI_FORMAT_R8G8B8A8_UNORM, kLoadW, kLoadH, 1, 1, D3D11_BIND_RENDER_TARGET);
+        winrt::com_ptr<ID3D11Texture2D> texture;
+        winrt::check_hresult(device->CreateTexture2D(&loadDesc, nullptr, texture.put()));
+        winrt::check_hresult(device->CreateRenderTargetView(texture.get(), nullptr, unseen.put()));
+    }
     const CD3D11_BUFFER_DESC bufferDesc(16, D3D11_BIND_CONSTANT_BUFFER);
     winrt::check_hresult(device->CreateBuffer(&bufferDesc, nullptr, constants.put()));
 
@@ -160,10 +180,18 @@ int Run(const Args& a) {
         ID3D11RenderTargetView* rtv = target.get();
         ID3D11Buffer* cb = constants.get();
         const CD3D11_VIEWPORT viewport(0.0f, 0.0f, data.w, data.h);
-        context->OMSetRenderTargets(1, &rtv, nullptr);
-        context->RSSetViewports(1, &viewport);
         context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         context->VSSetShader(vs.get(), nullptr, 0);
+        if (heavy) {
+            ID3D11RenderTargetView* load = unseen.get();
+            const CD3D11_VIEWPORT whole(0.0f, 0.0f, static_cast<float>(kLoadW), static_cast<float>(kLoadH));
+            context->OMSetRenderTargets(1, &load, nullptr);
+            context->RSSetViewports(1, &whole);
+            context->PSSetShader(heavy.get(), nullptr, 0);
+            for (int i = 0; i < a.load; i++) context->Draw(3, 0);
+        }
+        context->OMSetRenderTargets(1, &rtv, nullptr);
+        context->RSSetViewports(1, &viewport);
         context->PSSetShader(ps.get(), nullptr, 0);
         context->PSSetConstantBuffers(0, 1, &cb);
         context->Draw(3, 0);
@@ -188,6 +216,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (!wcscmp(argv[i], L"--seconds")) a.seconds = _wtof(v);
         else if (!wcscmp(argv[i], L"--pause-at")) a.pauseAt = _wtof(v);
         else if (!wcscmp(argv[i], L"--flip-at")) a.flipAt = _wtof(v);
+        else if (!wcscmp(argv[i], L"--carga")) a.load = _wtoi(v);
         else return 2;
         i++;
     }

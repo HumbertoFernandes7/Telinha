@@ -36,12 +36,6 @@ JsonLine& JsonLine::Num(const char* key, double value, int decimals) {
     return *this;
 }
 
-JsonLine& JsonLine::Bool(const char* key, bool value) {
-    Key(key);
-    text_.append(value ? "true" : "false");
-    return *this;
-}
-
 bool JsonLine::Send() {
     text_.append("}\n");
     const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -69,10 +63,10 @@ std::string HrText(HRESULT hr) {
     return text.empty() ? std::string("(sem descricao)") : text;
 }
 
-bool SendError(const char* stage, HRESULT hr) {
+bool SendError(const char* stage, HRESULT hr, const std::string& text) {
     char code[16];
     snprintf(code, sizeof(code), "0x%08lX", static_cast<unsigned long>(hr));
-    return JsonLine("error").Str("stage", stage).Str("hr", code).Str("text", HrText(hr)).Send();
+    return JsonLine("error").Str("stage", stage).Str("hr", code).Str("text", text).Send();
 }
 
 namespace {

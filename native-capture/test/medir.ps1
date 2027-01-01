@@ -4,10 +4,12 @@
 #   medir.ps1 -Nome base                                                    janela de teste 1080p quase toda fora da tela
 #   medir.ps1 -Nome mexe -Janela '--size 1920x1080 --resize' -Saida r.h265   janela mudando de tamanho
 #   medir.ps1 -Nome parada -Janela '--size 1920x1080 --fps 240 --pause-at 3' -Saida p.h265
+#   medir.ps1 -Nome cheia -Kbps 12000 -Segundos 60 -Janela '--size 1920x1080 --pos 200,100 --fps 240 --carga 8'   placa cheia
 #   medir.ps1 -Nome ffmpeg -Alvo ffmpeg -Preset p1                          o mesmo, pelo FFmpeg (BGRA direto no NVENC)
 #   medir.ps1 -Nome tela -Fonte screen:0 -Altura 1440 -Janela '--size 1280x720 --pos 100,100'
 #   medir.ps1 -Nome jogo -Fonte jogo -Segundos 120                          a janela do LoL (so no Modo Treino)
 #
+# O analisa.py so le o topo da janela se ela tiver o tamanho do quadro (1920x1080 com -Altura 1080): menor, ela sai ampliada.
 # Imprime processador, memoria, uso da placa por motor e as linhas ready, size, error e end do programa.
 param(
     [string]$Nome = 'medida', [ValidateSet('live','ffmpeg')][string]$Alvo = 'live', [string]$Fonte = 'janela',
@@ -54,7 +56,7 @@ try {
     $saiu = $p.StandardOutput.ReadToEndAsync(); $erros = $p.StandardError.ReadToEndAsync()
     Start-Sleep -Milliseconds 2500      # o comeco (abrir a placa e o codificador) nao entra na media
 
-    $quem = @{ $p.Id = 'alvo' }; foreach ($d in (Get-Process dwm)) { $quem[$d.Id] = 'dwm' }
+    $quem = @{ $p.Id = 'alvo' }; if ($jan) { $quem[$jan.Id] = 'janela' }; foreach ($d in (Get-Process dwm)) { $quem[$d.Id] = 'dwm' }
     $contadores = foreach ($id in $quem.Keys) { "\GPU Engine(pid_${id}_*)\Utilization Percentage"; "\GPU Process Memory(pid_${id}_*)\Dedicated Usage" }
     $p.Refresh(); $cpu0 = $p.TotalProcessorTime; $t0 = Get-Date
     $amostras = Get-Counter $contadores -SampleInterval 1 -MaxSamples ([math]::Max(3, $Segundos - 5)) -ErrorAction SilentlyContinue

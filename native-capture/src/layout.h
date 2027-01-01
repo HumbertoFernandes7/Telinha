@@ -13,28 +13,13 @@ struct Size {
     bool operator==(const Size&) const = default;
 };
 
-/** Menor quadro que sai: abaixo disso ha codificador de placa que recusa. */
-constexpr UINT kMinOutW = 256;
-constexpr UINT kMinOutH = 144;
-
 inline UINT RoundUp(UINT n, UINT multiple) { return (n + multiple - 1) / multiple * multiple; }
 
-/** Quanto a fonte encolhe para caber em `box` (nunca amplia: ampliar e trabalho de quem assiste). */
-inline double FitScale(Size source, Size box) {
-    return std::min({ 1.0, static_cast<double>(box.w) / source.w, static_cast<double>(box.h) / source.h });
-}
-
-inline UINT Scaled(UINT side, double scale) { return std::max(1u, static_cast<UINT>(std::lround(side * scale))); }
-
 /**
- * Tamanho do quadro codificado: a fonte proporcional dentro de 16:9 com `maxHeight` de altura, arredondada PARA CIMA em
- * multiplo de 8 (o menor bloco do H.265). A sobra vira barra preta: assim a janela que ja cabe sai ponto por ponto, sem borrar.
+ * O quadro que sai: um tamanho so por qualidade, do comeco ao fim, seja qual for a janela ou o monitor. Foi a troca de tamanho
+ * no ar que derrubou o H.265 no Discord (31/12/2026).
  */
-inline Size OutputSize(Size source, UINT maxHeight) {
-    const Size box = { maxHeight * 16 / 9, maxHeight };
-    const double scale = FitScale(source, box);
-    return { std::max(RoundUp(Scaled(source.w, scale), 8), kMinOutW), std::max(RoundUp(Scaled(source.h, scale), 8), kMinOutH) };
-}
+inline Size OutputSize(UINT maxHeight) { return { maxHeight * 16 / 9, maxHeight }; }
 
 struct Placement {
     UINT x = 0, y = 0;   // onde a imagem comeca no quadro (sempre par: a cor tem metade dos pontos)
@@ -42,12 +27,18 @@ struct Placement {
     bool scaled = false;
 };
 
-/** A imagem centralizada no quadro. */
+/**
+ * A imagem no quadro: proporcional, centralizada, encostando em dois lados (encolhe ou amplia). Se ela cabe e falta menos de
+ * 10% do quadro para encostar, fica ponto por ponto: ampliar tao pouco so borraria.
+ */
 inline Placement Place(Size source, Size canvas) {
-    const double scale = FitScale(source, canvas);
+    const bool fits = source.w <= canvas.w && source.h <= canvas.h;
+    const bool almost = source.w * 10ull > canvas.w * 9ull || source.h * 10ull > canvas.h * 9ull;
+    const double scale = fits && almost ? 1.0 : std::min(static_cast<double>(canvas.w) / source.w, static_cast<double>(canvas.h) / source.h);
+    const auto scaled = [&](UINT side, UINT limit) { return std::clamp(static_cast<UINT>(std::lround(side * scale)), 1u, limit); };
     Placement p;
-    p.w = std::min(Scaled(source.w, scale), canvas.w);
-    p.h = std::min(Scaled(source.h, scale), canvas.h);
+    p.w = scaled(source.w, canvas.w);
+    p.h = scaled(source.h, canvas.h);
     p.x = (canvas.w - p.w) / 2 & ~1u;
     p.y = (canvas.h - p.h) / 2 & ~1u;
     p.scaled = p.w != source.w || p.h != source.h;

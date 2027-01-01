@@ -45,7 +45,7 @@ void Stats::Roll() {
     now_ = Counters();
 }
 
-bool Stats::SendSecond(Size out) {
+bool Stats::SendSecond(Size out, const char* gpuClass) {
     const Hns t = Now();
     const double seconds = static_cast<double>(t - second_) / kHnsPerSecond;
     second_ = t;
@@ -53,10 +53,12 @@ bool Stats::SendSecond(Size out) {
         .Num("t", static_cast<double>(t - start_) / kHnsPerSecond, 1)
         .Int("captured", now_.captured).Int("encoded", now_.encoded).Int("skipped", now_.skipped)
         .Num("msAvg", now_.total.MeanMs()).Num("msP95", now_.total.PercentileMs(0.95))
+        .Num("arriveMsAvg", now_.total.MeanMs())   // igual ao msAvg, que tambem ja conta do aviso da captura
         .Num("encodeMsAvg", now_.encode.MeanMs())
         .Num("gapMsMax", now_.gap.MaxMs(), 1)
         .Num("kbps", static_cast<double>(now_.bytes) * 8 / 1000 / seconds, 0)
         .Int("keys", now_.keys).Int("w", out.w).Int("h", out.h)
+        .Int("idleMs", (t - newest_) / kHnsPerMs).Str("gpuClass", gpuClass)
         .Send();
     Roll();
     return ok;

@@ -33,9 +33,26 @@ std::vector<HMONITOR> Monitors() {
     return list;
 }
 
+/** Coordenada da tela: o que fica a esquerda ou acima do monitor principal e negativo. */
+bool Coordinate(const std::wstring& text, LONG& out) {
+    const bool negative = text.starts_with(L'-');
+    unsigned long long n = 0;
+    if (!Number(text.c_str() + negative, 0, LONG_MAX, n)) return false;
+    out = negative ? -static_cast<LONG>(n) : static_cast<LONG>(n);
+    return true;
+}
+
 bool ParseSource(const wchar_t* text, Options& o) {
     unsigned long long id = 0;
     if (!text) return false;
+    if (!wcsncmp(text, L"screen@", 7)) {
+        const std::wstring point = text + 7;
+        const size_t comma = point.find(L',');
+        POINT at = {};
+        if (comma == std::wstring::npos || !Coordinate(point.substr(0, comma), at.x) || !Coordinate(point.substr(comma + 1), at.y)) return false;
+        o.monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONULL);
+        return o.monitor != nullptr;
+    }
     if (!wcsncmp(text, L"screen:", 7) && Number(text + 7, 0, UINTPTR_MAX, id)) {
         const auto monitors = Monitors();
         if (id <= kMaxScreenIndex) {
@@ -61,6 +78,10 @@ bool ParseOptions(int argc, wchar_t** argv, Options& o, std::string& why) {
         why = Utf8(name.c_str());
         if (name == L"--stats") {
             o.stats = true;
+            continue;
+        }
+        if (name == L"--server") {
+            o.server = true;
             continue;
         }
         const wchar_t* v = i + 1 < argc ? argv[++i] : nullptr;

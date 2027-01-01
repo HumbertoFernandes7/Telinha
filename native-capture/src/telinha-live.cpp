@@ -8,16 +8,21 @@
 // console. Nesta fatia o video vai para um arquivo ou e descartado; o envio ao servidor vem depois.
 //
 // Uso:
-//     telinha-live.exe --source screen:<indice ou HMONITOR> | window:<HWND>
+//     telinha-live.exe --source window:<HWND> | screen@<x>,<y> | screen:<indice ou HMONITOR>
 //                      [--max-height 720|1080|1440] [--fps 60] [--kbps 12000] [--seconds <n>]
-//                      [--out arquivo.h265] [--stats] [--parent <pid>] [--speed 0..100]
+//                      [--out arquivo.h265] [--stats] [--parent <pid>] [--server] [--speed 0..100]
 //     telinha-live.exe --version
 //
-// screen:0 e o monitor principal. Eventos no stdout e comandos no stdin, uma linha JSON cada (ver control.h):
+// screen@x,y e o monitor que tem esse ponto, em pixels reais (aceita negativo): e o unico jeito de dizer a tela certa, porque
+// cada programa numera os monitores do seu jeito. screen:0, o monitor principal, fica para as medidas. --server ainda nao faz nada.
+// O quadro que sai tem um tamanho so, do comeco ao fim: 1280x720, 1920x1080 ou 2560x1440, pelo --max-height.
+//
+// Eventos no stdout e comandos no stdin, uma linha JSON cada (ver control.h):
 //     {"ev":"ready",...}  {"ev":"stats",...}  {"ev":"size",...}  {"ev":"bitrate",...}
 //     {"ev":"end","reason":"seconds|stop|source-closed|parent-gone|stdout-closed|out-closed",...}
 //     {"ev":"error","stage":"...","hr":"0x...","text":"..."}     e o programa acaba (codigo 1). Abrir de novo resolve quando a
-//                                                                   etapa e gpu-lost (a placa reiniciou) ou encoder-stuck
+//                                                                   etapa e gpu-lost (a placa reiniciou) ou encoder-stuck.
+//                                                                   Com a etapa command, so a linha do stdin foi recusada: segue
 //
 // Encerra quando o stdin fecha, o processo --parent termina, a fonte fecha ou --seconds passa. O stdin fechado derruba o
 // programa em ate 3 s mesmo com o driver da placa travado.
@@ -56,11 +61,11 @@ int Run(const Options& options) {
         MFShutdown();
         return 0;
     } catch (const StageError& e) {
-        SendError(e.stage, e.hr);
+        SendError(e.stage, e.hr, HrText(e.hr));
     } catch (const winrt::hresult_error& e) {
-        SendError("windows", e.code());
+        SendError("windows", e.code(), HrText(e.code()));
     } catch (const std::exception&) {
-        SendError("memory", E_OUTOFMEMORY);
+        SendError("memory", E_OUTOFMEMORY, HrText(E_OUTOFMEMORY));
     }
     return 1;
 }
@@ -76,7 +81,7 @@ int wmain(int argc, wchar_t** argv) {
     Options options;
     std::string why;
     if (!ParseOptions(argc, argv, options, why)) {
-        JsonLine("error").Str("stage", "usage").Str("text", "argumento invalido: " + why).Send();
+        SendError("usage", E_INVALIDARG, "argumento invalido: " + why);
         return 2;
     }
     const int code = Run(options);

@@ -27,14 +27,15 @@ private:
 class Stats {
 public:
     void Captured(UINT frames) {
-        if (!first_) first_ = Now();
+        newest_ = Now();
+        if (!first_) first_ = newest_;
         now_.captured += frames;
     }
     void Skipped(UINT frames) { now_.skipped += frames; }
     /** `composed` = hora da imagem (o Windows da a hora em que ela APARECE na tela, uns 6 ms depois do aviso); `arrived` = aviso da captura. */
     void Encoded(Hns composed, Hns arrived, Hns submitted, Hns done, size_t bytes, bool key, bool repeated);
     /** Linha do segundo que passou; zera a contagem dele. */
-    bool SendSecond(Size out);
+    bool SendSecond(Size out, const char* gpuClass);
     bool SendTotal(const char* reason);
 
 private:
@@ -51,5 +52,6 @@ private:
     Hns start_ = Now();
     Hns second_ = start_;
     Hns first_ = 0;   // primeiro quadro: a media de fps nao conta o tempo de abrir
+    Hns newest_ = start_;   // ultima imagem nova da captura
     Hns last_ = 0;
 };

@@ -31,3 +31,21 @@ private:
     Hns last_ = 0;
     Hns budget_ = 0;
 };
+
+/**
+ * Tela parada: a ultima imagem sai de novo 100 ms depois e, dai, 1 vez por segundo. Se ela se perdesse no caminho, quem assiste
+ * ficaria com uma velha ate a tela mexer.
+ */
+class Repeater {
+public:
+    /** Saiu uma imagem; `repeated` = era a mesma de novo. Devolve quanto falta para repetir. */
+    Hns Sent(Hns now, bool repeated) {
+        const Hns wait = repeated ? kHnsPerSecond : kHnsPerSecond / 10;
+        due_ = now + wait;
+        return wait;
+    }
+    bool Due(Hns now) const { return now >= due_ - kHnsPerMs; }   // o temporizador pode acordar um tico antes da hora
+
+private:
+    Hns due_ = 0;
+};

@@ -16,6 +16,7 @@ struct Options {
     std::wstring out;             // vazio = descarta o video
     bool stats = false;
     DWORD parent = 0;
+    bool server = false;          // o video vai para o servidor: so lido, o envio ainda nao existe
     UINT throttle = 1;            // diagnostico: 0 = recebe todo quadro que o Windows montar
     UINT speed = 0;               // AVEncCommonQualityVsSpeed do codificador: 0 = mais leve, 100 = melhor imagem
 };
