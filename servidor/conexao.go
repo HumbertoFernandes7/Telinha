@@ -57,8 +57,8 @@ func enderecoAceito(ip net.IP, testes bool) bool {
 }
 
 // novaConexao monta uma conexão que só conhece os codecs dados. `entrada`: é a de quem transmite (o servidor recebe);
-// senão, é a de quem assiste (o servidor envia). Cada lado leva só o que usa.
-func (s *servidor) novaConexao(entrada bool, video formato, audio *formato) (*webrtc.PeerConnection, error) {
+// senão, é a de quem assiste (o servidor envia), e `limite` é o do reenvio dele. Cada lado leva só o que usa.
+func (s *servidor) novaConexao(entrada bool, video formato, audio *formato, limite *reenvio) (*webrtc.PeerConnection, error) {
 	motor, reg := &webrtc.MediaEngine{}, &interceptor.Registry{}
 
 	fb := []webrtc.RTCPFeedback{{Type: "nack"}, {Type: "nack", Parameter: "pli"}, {Type: "ccm", Parameter: "fir"}}
@@ -105,7 +105,12 @@ func (s *servidor) novaConexao(entrada bool, video formato, audio *formato) (*we
 		if err := errors.Join(err1, err2); err != nil {
 			return nil, err
 		}
-		reg.Add(reenvia)
+		// Sem RTX o repetido sai igual ao original, e não haveria como limitar: esse amigo fica sem reenvio. O limite vem
+		// antes: o Pion põe por fora o que entra depois.
+		if video.rtx != 0 {
+			reg.Add(limite)
+			reg.Add(reenvia)
+		}
 		reg.Add(relata)
 	}
 

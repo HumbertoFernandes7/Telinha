@@ -187,20 +187,28 @@ func TestMedida(t *testing.T) {
 	m := medida{}
 	relatorio := &rtcp.ReceiverReport{Reports: []rtcp.ReceptionReport{
 		{SSRC: 1, FractionLost: 255},
-		{SSRC: 7, FractionLost: 64, TotalLost: 12, Jitter: 180, LastSenderReport: ntp32(agora.Add(-150 * time.Millisecond)), Delay: 65536 / 10},
+		{SSRC: 7, LastSequenceNumber: 9000, TotalLost: 12, Jitter: 180, LastSenderReport: ntp32(agora.Add(-150 * time.Millisecond)), Delay: 65536 / 10},
 	}}
 	if m.anota([]rtcp.Packet{relatorio}, 7, agora) {
 		t.Error("um relatório não pede quadro completo")
 	}
-	if m.perdaPct != 25 || m.perdidos != 12 || m.jitterMs != 2 || m.rttMs < 49 || m.rttMs > 51 {
-		t.Errorf("perda 25%%, 12 perdidos, jitter 2 ms e RTT 50 ms: %v %v %v %v", m.perdaPct, m.perdidos, m.jitterMs, m.rttMs)
+	if m.perdidos != 12 || m.jitterMs != 2 || m.rttMs < 49 || m.rttMs > 51 {
+		t.Errorf("12 perdidos, jitter 2 ms e RTT 50 ms: %v %v %v", m.perdidos, m.jitterMs, m.rttMs)
 	}
-	relatorio.Reports[1].TotalLost = 1<<24 - 3
+	relatorio.Reports[1].LastSequenceNumber, relatorio.Reports[1].TotalLost = 9400, 112
+	m.anota([]rtcp.Packet{relatorio}, 7, agora)
+	if perda, _, _ := m.resume(agora); perda != 25 || m.perdaPct != 25 {
+		t.Errorf("100 perdidos em 400 são 25%%: %v %v", perda, m.perdaPct)
+	}
+	relatorio.Reports[1].LastSequenceNumber, relatorio.Reports[1].TotalLost = 9800, 1<<24-3
 	if !m.anota([]rtcp.Packet{relatorio, &rtcp.FullIntraRequest{}, &rtcp.TransportLayerNack{Nacks: []rtcp.NackPair{{PacketID: 5, LostPackets: 3}}}}, 7, agora) {
 		t.Error("o FIR pede quadro completo")
 	}
 	if m.perdidos != 0 || m.pedeReenvio != 3 || m.pedeQuadro != 1 {
 		t.Errorf("perdidos negativos viram 0, 3 reenvios, 1 quadro: %v %v %v", m.perdidos, m.pedeReenvio, m.pedeQuadro)
+	}
+	if perda, _, _ := m.resume(agora); perda != 0 {
+		t.Errorf("duplicados não são perda: %v", perda)
 	}
 }
 

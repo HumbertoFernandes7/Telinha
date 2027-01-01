@@ -50,10 +50,31 @@ node teste/ponte.mjs servidor.log ssh -T usuario@192.168.0.110 "./telinha-servid
 | `-prazo-conectar` | 15s | quanto uma oferta pode demorar a conectar, só com `-modo-teste` (resposta copiada à mão: `180s`) |
 
 O teto de quem transmite é o total, menos uns 10% de cabeçalhos, dividido por quem assiste (3 = 13,6 Mbps, 4 = 10,2). Se
-ficaria abaixo de 8 Mbps, o próximo é recusado. O token também pode vir em `TELINHA_TOKEN`; ele nunca aparece no log.
+ficaria abaixo de 8 Mbps, o próximo é recusado. Ele também desce com a perda (ver Internet ruim). O token também pode vir em `TELINHA_TOKEN`; ele nunca aparece no log.
 
 Com `-stun`, a resposta leva também o endereço público, pela mesma porta UDP: nada se abre no roteador. Não resolve
 roteador com NAT simétrico. Quem está de fora precisa de um STUN do lado dele, e a combinação ainda não chega lá fora.
+
+## Internet ruim
+
+Tudo em `banda.go`, conferido uma vez por segundo:
+
+- **Perda de um amigo, ou de até metade deles:** os outros não sentem. O que volta para ele fica em 25% do vídeo dele, e os
+  pedidos de quadro completo, em 3 e depois um a cada 5 s. Com mais de 15% de perda por 10 s, e os outros bem, ele sai
+  (`internetFraca`).
+- **Perda de mais da metade, do único amigo, ou de quem transmite até aqui:** acima de 10%, o teto desce 20% a cada 2 s, até
+  3 Mbps. Ninguém sai. Com menos de 2% por 3 s, volta 5% por segundo; entre 2% e 10%, 5% a cada 10 s.
+- **Internet no limite:** se o corte vem até 6 s depois de uma subida, e de novo perto do mesmo teto (8%), a subida para lá
+  espera o dobro: 20 s, 40, até 160, e depois um degrau a cada 10 s. Longe dele, o ritmo normal: um soluço de Wi-Fi corta em
+  qualquer teto, e não pode segurar a live embaixo. A espera volta ao começo com 6 s no teto cheio, 5 min sem corte, um corte
+  em outro teto, ou quando alguém sai da live.
+- **Tela parada, menu, saguão:** a perda só é medida a cada 200 pacotes; até lá o teto não mexe e ninguém sai pelo que já
+  passou. E o teto só sobe no segundo em que a entrada usou pelo menos metade dele.
+- **Quem transmite ignora o teto:** acima de 1,5 vez ele, na média de 3 s, a live acaba (`semBanda`).
+
+O log diz cada descida do teto, com o motivo, e quem saiu. No `/estado`: `teto_mbps` abaixo de `teto_sem_perda_mbps` é corte
+por perda; `perda_entrada_pct` é a de quem transmite; em cada amigo, `perda_pct`, `reenvio_mbps`, `reenvio_negado` e
+`quadro_negado`. O `saida_mbps` da live soma os reenvios.
 
 ## Ligado junto com o aparelho
 
@@ -118,7 +139,7 @@ Ao reiniciar o codificador, continue a sequência ou refaça a conexão.
   assiste. Libere o microfone: ele não é transmitido. Sem ele faltam os dados da placa, e o Chrome esconde o endereço do
   PC: a conexão só fecha se o firewall do aparelho deixar entrar a porta 8788, e o do G5S não deixa.
   Para não digitar: `http://localhost:8787/#token=...&modo=assistir&n=3`.
-- **Automáticos:** `go test ./...` (~30 s; `-short` pula os dois mais lentos). Não pegam incompatibilidade com o navegador.
+- **Automáticos:** `go test ./...` (~1 min; `-short` pula os mais lentos). Não pegam incompatibilidade com o navegador.
 - **Carga sem navegador (Linux):** compile `./carga` do mesmo jeito e, com o servidor no ar:
   `TELINHA_TOKEN="$(cat token)" ./carga -ip 192.168.0.110 -pid "$(pidof telinha-servidor)" -espectadores 3 -mbps 15`.
   No mesmo aparelho, isso mede o processador, não o Wi-Fi.

@@ -41,6 +41,7 @@ const (
 	saiuCaiu    = "caiu"
 	saiuTrocado = "trocado"
 	saiuTirado  = "tirado"
+	saiuFraca   = "internetFraca"
 )
 
 var (
@@ -130,6 +131,7 @@ type live struct {
 	entrada  taxa
 	seq      sequencia // do vídeo
 	numera   numeracao // do vídeo do programa
+	banda    banda
 	fim      chan struct{}
 	encerrar sync.Once
 
@@ -159,6 +161,7 @@ type espectador struct {
 	inicio       time.Time
 	conectado    atomic.Bool
 	saida        taxa
+	reenvio      reenvio
 	medida       medida
 }
 
@@ -175,8 +178,16 @@ func (l *live) conectados() (n int) {
 	return n
 }
 
-// tetoMbps é quanto quem transmite pode mandar: o total do servidor dividido por quem assiste, sem passar do teto da live.
+// tetoMbps é quanto quem transmite pode mandar agora: o tetoCheio, ou menos enquanto a perda pedir (banda.go).
 func (l *live) tetoMbps() float64 {
+	if corte := l.banda.corte.Load(); corte > 0 {
+		return min(l.tetoCheio(), float64(corte)/1e6)
+	}
+	return l.tetoCheio()
+}
+
+// tetoCheio é o total do servidor dividido por quem assiste, sem passar do teto da live.
+func (l *live) tetoCheio() float64 {
 	return min(l.s.cfg.liveMbps, l.s.cfg.totalMbps/cabecalhos/float64(max(1, l.conectados())))
 }
 
@@ -195,7 +206,7 @@ func (s *servidor) transmite(oferta string) (id, resposta string, err error) {
 		s.mu.Unlock()
 		return "", "", errOcupado
 	}
-	pc, err := s.novaConexao(true, video, audio)
+	pc, err := s.novaConexao(true, video, audio, nil)
 	if err != nil {
 		s.mu.Unlock()
 		return "", "", err
@@ -327,7 +338,7 @@ func (s *servidor) entra(oferta string, quem identidade) (id, resposta string, e
 	}
 
 	e := &espectador{identidade: quem, id: novoID(), inicio: time.Now()}
-	if e.pc, err = s.novaConexao(false, video, audio); err != nil {
+	if e.pc, err = s.novaConexao(false, video, audio, &e.reenvio); err != nil {
 		return "", "", err
 	}
 	defer func() {
@@ -478,10 +489,10 @@ func (l *live) tira(e *espectador, motivo string) {
 	}
 }
 
-// despede registra a saida. O que nao for "tirado" nem "trocado" e, para quem transmite, uma conexao que caiu.
+// despede registra a saida. O que nao tiver um motivo proprio e, para quem transmite, uma conexao que caiu.
 func (l *live) despede(e *espectador, motivo string) {
 	log.Printf("espectador %.6s saiu: %s", e.id, motivo)
-	if motivo != saiuTirado && motivo != saiuTrocado {
+	if motivo != saiuTirado && motivo != saiuTrocado && motivo != saiuFraca {
 		motivo = saiuCaiu
 	}
 	if e.amigo != "" {
@@ -593,7 +604,7 @@ func (l *live) mandaPLI() {
 // um, sem renegociar nada.
 func (l *live) avisaTeto() { l.ent.teto(l.tetoMbps() * 1e6) }
 
-// mede fecha a conta de Mbps a cada segundo e repete o teto, que pode ter se perdido no caminho.
+// mede chama segundo (banda.go) enquanto a live durar.
 func (l *live) mede() {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
@@ -603,13 +614,8 @@ func (l *live) mede() {
 		case <-l.fim:
 			return
 		case agora := <-t.C:
-			passou := agora.Sub(antes)
+			l.segundo(agora, agora.Sub(antes))
 			antes = agora
-			l.entrada.fecha(passou)
-			for _, e := range l.espectadores() {
-				e.saida.fecha(passou)
-			}
-			l.avisaTeto()
 		}
 	}
 }

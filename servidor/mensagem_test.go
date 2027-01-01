@@ -143,10 +143,10 @@ func comPrograma(t *testing.T, url string) (*fio, respostaMsg) {
 }
 
 // oferta prepara um amigo Pion que so recebe video.
-func ofertaDeAmigo(t *testing.T, codec string) (*amigo, string) {
+func ofertaDeAmigo(t *testing.T, codec string, muda ...ajuste) (*amigo, string) {
 	t.Helper()
 	a := &amigo{pacotes: map[int64]*rtp.Packet{}, resumos: map[uint32][32]byte{}}
-	a.pc = par(t, nil, codec)
+	a.pc = par(t, muda, codec)
 	if _, err := a.pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
 		t.Fatal(err)
 	}

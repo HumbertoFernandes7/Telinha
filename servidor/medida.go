@@ -73,13 +73,24 @@ func (c *sequencia) novo(seq uint16, reenviado bool) bool {
 // medida é o que um espectador conta de si pelo RTCP.
 type medida struct {
 	mu                      sync.Mutex
-	perdaPct                float64 // desde o relatório anterior, antes dos reenvios
+	perdaPct                float64 // na última janela (ver resume), antes dos reenvios
 	perdidos                uint32  // total que não chegou
 	rttMs, jitterMs         float64
 	pedeReenvio, pedeQuadro uint64
+
+	// para os limites de banda.go
+	relatoEm, fracaDesde time.Time // o último relatório, e desde quando a perda passa de perdaFraca
+	janelaEm             time.Time // quando a conta da perda fechou pela última vez
+	altos                int       // janelas seguidas acima de perdaAlta
+	deviam, faltam       uint32    // do último relatório: o maior número de sequência e o total perdido
+	deviamAntes          uint32    // os mesmos, no começo da janela
+	faltamAntes          uint32
+	quadros              int       // pedidos de quadro completo aceitos
+	quadroEm             time.Time // o último deles
+	quadroNegado         uint64
 }
 
-// anota lê os retornos de um espectador sobre o vídeo (ssrc) e diz se ele pediu um quadro completo.
+// anota lê os retornos de um espectador sobre o vídeo (ssrc) e diz se vale pedir um quadro completo para ele.
 func (m *medida) anota(pacotes []rtcp.Packet, ssrc uint32, agora time.Time) (pediu bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -97,11 +108,11 @@ func (m *medida) anota(pacotes []rtcp.Packet, ssrc uint32, agora time.Time) (ped
 				if r.SSRC != ssrc {
 					continue
 				}
-				m.perdaPct = float64(r.FractionLost) / 256 * 100
 				m.perdidos = r.TotalLost
 				if m.perdidos >= 1<<23 { // o campo tem sinal (24 bits): negativo quando chegam duplicados
 					m.perdidos = 0
 				}
+				m.relata(r, agora)
 				m.jitterMs = float64(r.Jitter) / 90
 				if r.LastSenderReport != 0 {
 					// RFC 3550, 6.4.1: agora - hora do último relatório - tempo que ele ficou parado do outro lado
@@ -112,7 +123,7 @@ func (m *medida) anota(pacotes []rtcp.Packet, ssrc uint32, agora time.Time) (ped
 			}
 		}
 	}
-	return pediu
+	return pediu && m.podeQuadro(agora)
 }
 
 // ntp32 é a hora no formato dos relatórios RTCP: os 32 bits do meio do NTP (segundos desde 1900, em 1/65536).
@@ -141,8 +152,10 @@ type estadoLive struct {
 	Segundos     int                `json:"segundos"`
 	EntradaMbps  float64            `json:"entrada_mbps"`
 	SaidaMbps    float64            `json:"saida_mbps"`
+	PerdaEntrada float64            `json:"perda_entrada_pct"` // de quem transmite até aqui, antes dos reenvios
 	TetoMbps     float64            `json:"teto_mbps"`
-	AcimaDoTotal bool               `json:"acima_do_total"` // quem transmite não está respeitando o teto
+	TetoCheio    float64            `json:"teto_sem_perda_mbps"` // maior que o teto_mbps: ele desceu por causa da perda
+	AcimaDoTotal bool               `json:"acima_do_total"`      // quem transmite não respeita o teto, ou muito reenvio
 	Pacotes      uint64             `json:"pacotes"`
 	Perdidos     int64              `json:"perdidos"`
 	Recuperados  int64              `json:"recuperados"`
@@ -164,6 +177,10 @@ type estadoEspectador struct {
 	JitterMs    float64 `json:"jitter_ms"`
 	PedeReenvio uint64  `json:"pede_reenvio"`
 	PedeQuadro  uint64  `json:"pede_quadro"`
+
+	ReenvioMbps   float64 `json:"reenvio_mbps"` // fora do mbps
+	ReenvioNegado uint64  `json:"reenvio_negado"`
+	QuadroNegado  uint64  `json:"quadro_negado"`
 }
 
 func arredonda(v float64) float64 { return math.Round(v*100) / 100 }
@@ -180,6 +197,7 @@ func (s *servidor) estado() estado {
 		Codec: l.video.nome, Parametros: l.video.fmtp, Som: l.audio != nil, Segundos: int(time.Since(l.inicio).Seconds()),
 		EntradaMbps: arredonda(l.entrada.valor()), TetoMbps: arredonda(l.tetoMbps()), Pacotes: l.entrada.pacotes.Load(),
 		Perdidos: max(0, l.seq.perdidos.Load()), Recuperados: l.seq.recuperados.Load(), PedidosPLI: l.plis.Load(),
+		PerdaEntrada: arredonda(l.banda.perda()), TetoCheio: arredonda(l.tetoCheio()),
 		Espectadores: []estadoEspectador{},
 	}
 	for _, e := range l.espectadores() {
@@ -189,9 +207,10 @@ func (s *servidor) estado() estado {
 			Mbps: arredonda(e.saida.valor()), Pacotes: e.saida.pacotes.Load(), ErrosEnvio: e.saida.erros.Load(),
 			PerdaPct: arredonda(e.medida.perdaPct), Perdidos: e.medida.perdidos, RttMs: arredonda(e.medida.rttMs),
 			JitterMs: arredonda(e.medida.jitterMs), PedeReenvio: e.medida.pedeReenvio, PedeQuadro: e.medida.pedeQuadro,
+			ReenvioMbps: arredonda(e.reenvio.taxa.valor()), ReenvioNegado: e.reenvio.negados.Load(), QuadroNegado: e.medida.quadroNegado,
 		})
 		e.medida.mu.Unlock()
-		el.SaidaMbps += e.saida.valor()
+		el.SaidaMbps += e.saida.valor() + e.reenvio.taxa.valor()
 	}
 	el.AcimaDoTotal = el.SaidaMbps > s.cfg.totalMbps*1.05
 	el.SaidaMbps = arredonda(el.SaidaMbps)
