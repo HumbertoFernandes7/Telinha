@@ -35,7 +35,6 @@ Hns FastestRefresh() {
 void Live::Open() {
     const HMONITOR monitor = options_.monitor ? options_.monitor : MonitorFromWindow(options_.window, MONITOR_DEFAULTTONEAREST);
     const Hns refresh = FastestRefresh();
-    const Hns step = kHnsPerSecond / options_.fps;
     pacer_.emplace(options_.fps, refresh);
     gpu_.Open(monitor);
     converter_.emplace(gpu_, OutputSize(options_.maxHeight), encoderSignal_.get());
@@ -45,8 +44,7 @@ void Live::Open() {
         if (!file_) throw StageError{ "out", LastError() };
     }
 
-    // meio intervalo do monitor a menos: o Windows entrega no primeiro quadro DEPOIS desse tempo, e tem de cair no certo
-    capture_.Open(gpu_, options_.monitor, options_.window, options_.throttle ? std::max<Hns>(step - refresh / 2, 0) : 0);
+    capture_.Open(gpu_, options_.monitor, options_.window, options_.throttle ? CaptureInterval(options_.fps, refresh) : kHnsPerMs);
     lastSource_ = capture_.SourceSize();
     encoder_.Open(gpu_, { converter_->Canvas(), options_.fps, options_.kbps, options_.speed });
 

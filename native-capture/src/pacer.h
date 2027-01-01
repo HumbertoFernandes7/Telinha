@@ -6,6 +6,14 @@
 
 #include "common.h"
 
+/**
+ * Menor intervalo entre as imagens que pedimos ao Windows. Ele entrega a primeira DEPOIS desse tempo, e o jogo nao anda no passo da
+ * live: pedir um passo inteiro com o jogo a 90 por segundo (11 ms) pula uma sim, uma nao, e a live cai para 45. Com meio passo nao
+ * falta imagem a nenhum jogo de `fps` para cima. Meio intervalo do monitor a menos, para cair no quadro certo dele; e nunca zero, que
+ * deixaria valer o limite do Windows, de 60 por segundo, com o mesmo defeito.
+ */
+constexpr Hns CaptureInterval(UINT fps, Hns refresh) { return std::max((kHnsPerSecond / fps - refresh) / 2, kHnsPerMs); }
+
 class Pacer {
 public:
     /** `refresh` = intervalo do monitor. */
@@ -16,20 +24,16 @@ public:
      * ultima imagem antes de a tela parar nao fica para tras).
      */
     Hns Hold(Hns t) const {
-        // perto demais do anterior, ou a media passou do limite (monitor de 75 Hz: larga 1 em cada 5)
-        const Hns from = std::max(last_ + step_ - slack_, budget_ - step_ - slack_);
-        return t >= from ? 0 : std::max(from - t, refresh_) + kHnsPerMs;
+        const Hns from = next_ - slack_;
+        return t >= from ? 0 : from - t + refresh_ + kHnsPerMs;   // o primeiro que serve vem ate um intervalo do monitor depois
     }
 
-    void Took(Hns t) {
-        last_ = t;
-        budget_ = std::max(budget_, t) + step_;
-    }
+    /** A hora do proximo anda de passo em passo, e nao a partir deste: o que saiu atrasado (ate um passo) e recuperado. */
+    void Took(Hns t) { next_ = std::max(next_ + step_, t); }
 
 private:
     Hns step_, refresh_, slack_;
-    Hns last_ = 0;
-    Hns budget_ = 0;
+    Hns next_ = 0;
 };
 
 /**

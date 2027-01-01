@@ -81,19 +81,32 @@ void TestLayout() {
     }
 }
 
-/** Passa `seconds` de imagens do monitor pelo ritmo. Devolve os intervalos entre as que saem, em ms. */
+/** Passa `seconds` de imagens do jogo pelo pedido ao Windows e pelo ritmo, como o Live. Devolve os intervalos entre as que saem, em ms. */
 std::vector<double> Pace(double sourceHz, double monitorHz, UINT fps, double seconds, double jitterMs) {
-    Pacer pacer(fps, static_cast<Hns>(kHnsPerSecond / monitorHz));
+    const Hns refresh = static_cast<Hns>(kHnsPerSecond / monitorHz);
+    Pacer pacer(fps, refresh);
     std::mt19937 random(1);
     std::uniform_real_distribution<double> jitter(-jitterMs, jitterMs);
     std::vector<double> gaps;
-    Hns last = 0;
-    for (int i = 0; i < sourceHz * seconds; i++) {
-        const Hns t = kHnsPerSecond + static_cast<Hns>((i / sourceHz + jitter(random) / 1000) * kHnsPerSecond);
-        if (pacer.Hold(t)) continue;
+    Hns last = 0, delivered = 0, held = 0, due = 0;
+    const auto take = [&](Hns t) {
         pacer.Took(t);
         if (last) gaps.push_back(Ms(t - last));
         last = t;
+        held = 0;
+    };
+    for (int i = 0; i < sourceHz * seconds; i++) {
+        const Hns t = kHnsPerSecond + static_cast<Hns>((i / sourceHz + jitter(random) / 1000) * kHnsPerSecond);
+        if (t - delivered < CaptureInterval(fps, refresh)) continue;   // o Windows nem entrega
+        delivered = t;
+        if (held && due <= t) take(held);   // nenhuma mais nova chegou a tempo
+        const Hns hold = pacer.Hold(t);
+        if (!hold) {
+            take(t);
+        } else {
+            held = t;
+            due = t + hold;
+        }
     }
     return gaps;
 }
@@ -102,7 +115,11 @@ void TestPacer() {
     struct Case { double source, monitor; UINT fps; double jitter, minFps, maxFps, maxGapMs; };
     for (const Case& c : { Case{ 240, 240, 60, 0, 59.9, 60.1, 16.8 }, { 60, 240, 60, 0.3, 59.5, 60.1, 18 }, { 60, 60, 60, 1, 59.5, 60.1, 19 },
              { 144, 144, 60, 0, 59, 60.5, 21 }, { 75, 75, 60, 0, 59, 60.5, 27 }, { 59.94, 60, 60, 0.5, 59.5, 60.1, 19 },
-             { 30, 60, 60, 0, 29.9, 30.1, 34 }, { 165, 165, 30, 0, 29.5, 30.3, 37 } }) {
+             { 30, 60, 60, 0, 29.9, 30.1, 34 }, { 165, 165, 30, 0, 29.5, 30.3, 37 }, { 240, 240, 30, 0, 29.9, 30.1, 33.5 },
+             // jogo fora do passo do monitor e da live: a 90 por segundo, a live ja caiu para 45
+             { 62, 240, 60, 0.5, 59, 60.5, 33 }, { 75, 240, 60, 0.5, 59.5, 60.5, 28 }, { 90, 240, 60, 0.5, 59.5, 60.5, 24 },
+             { 110, 240, 60, 0.5, 59.5, 60.5, 20 }, { 119, 240, 60, 0.5, 59.5, 60.5, 26 }, { 130, 240, 60, 0.5, 59.5, 60.5, 24 },
+             { 170, 240, 60, 0.5, 59.5, 60.5, 25 }, { 90, 144, 60, 0.5, 59.5, 60.5, 24 }, { 50, 240, 60, 0.5, 49.9, 50.1, 22 } }) {
         const auto gaps = Pace(c.source, c.monitor, c.fps, 20, c.jitter);
         double sum = 0, worst = 0;
         for (const double g : gaps) {
