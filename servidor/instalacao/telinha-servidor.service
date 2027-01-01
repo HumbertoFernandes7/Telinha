@@ -9,19 +9,21 @@ StartLimitIntervalSec=0
 
 [Service]
 User=telinha-servidor
-ExecStart=/telinha-servidor -interface wlan0 -token-arquivo ${CREDENTIALS_DIRECTORY}/token -stun stun.l.google.com:19302 -modo-teste
-LoadCredential=token:/etc/telinha-servidor/token
+ExecStart=/telinha-servidor -interface wlan0 -stun stun.l.google.com:19302
+# a chave do servidor e a lista de quem pode transmitir: a única pasta em que ele grava
+StateDirectory=telinha-servidor
+StateDirectoryMode=0700
 Restart=always
 # caiu: volta em 1 s, com a live ainda na tela de quem assiste. Sem Wi-Fi, vai espaçando até 20 s
 RestartSec=1
 RestartSteps=6
 RestartMaxDelaySec=20
 
-# O disco: para ele, a raiz é a própria pasta, só de leitura, com o programa e o endereço do DNS. Nem /home, nem /etc, nem
-# /var. (TemporaryFileSystem=/ parece fazer o mesmo, mas aqui deixava o disco do aparelho à vista.) Sem PrivateTmp, que
+# O disco: para ele, a raiz é a própria pasta, só de leitura, com o programa, o endereço do DNS e os certificados da internet.
+# Nem /home, nem /etc, nem o resto de /var. (TemporaryFileSystem=/ parece fazer o mesmo, mas aqui deixava o disco do aparelho à vista.) Sem PrivateTmp, que
 # traria um /var/tmp gravável capaz de encher o aparelho.
 RootDirectory=/usr/local/lib/telinha-servidor
-BindReadOnlyPaths=/etc/resolv.conf
+BindReadOnlyPaths=/etc/resolv.conf /etc/ssl/certs/ca-certificates.crt
 # o + vale a partir da raiz dele; sem isso, o systemd fecharia os do aparelho e não os dele
 InaccessiblePaths=-+/sys -+/dev/shm
 ProtectSystem=strict
@@ -60,6 +62,8 @@ MemoryMax=160M
 MemorySwapMax=0
 TasksMax=64
 LimitCORE=0
+# os arquivos dele têm poucos KB
+LimitFSIZE=1M
 
 [Install]
 WantedBy=multi-user.target

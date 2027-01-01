@@ -22,7 +22,6 @@ table inet telinha_servidor {
 	}
 
 	chain servidor {
-		ip saddr 127.0.0.1 tcp sport 8787 ct state established accept comment "respostas a quem combina a live"
 		udp sport 8788 ct state { established, related } accept comment "o vídeo de quem já conectou"
 		ip daddr 127.0.0.53 udp dport 53 accept comment "DNS"
 		ip daddr 127.0.0.53 tcp dport 53 accept comment "DNS"
@@ -31,6 +30,7 @@ table inet telinha_servidor {
 		ip daddr @redes_internas udp sport 8788 udp dport 32768-65535 ip daddr != 224.0.0.0/3 accept
 		ip daddr @redes_internas counter reject comment "a rede de casa"
 		meta nfproto ipv4 udp sport 8788 accept comment "o vídeo dos amigos, pela internet"
+		meta nfproto ipv4 tcp dport 443 accept comment "os relays do primeiro contato e as chaves do Discord"
 		counter reject
 	}
 }
