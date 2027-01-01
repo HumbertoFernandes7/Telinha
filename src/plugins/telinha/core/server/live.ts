@@ -13,9 +13,7 @@
 // nossa ou sem programa.
 
 import { ScreenAudioHelperError, startScreenAudioCapture } from "@plugins/telinha/core/audio/screenAudio";
-import { gpuPriorityModeSetting } from "@plugins/telinha/core/captureBoost";
 import { type LocalCapture, peerLabel, publish, rt, setLastError } from "@plugins/telinha/core/context";
-import { setDiscordGpuBoost } from "@plugins/telinha/core/discordGpuBoost";
 import { errorText, log } from "@plugins/telinha/core/log";
 import { getNative } from "@plugins/telinha/core/nativeApi";
 import { splitQuality } from "@plugins/telinha/core/quality/choice";
@@ -103,7 +101,6 @@ const mean = (list: EventOf<"stats">[], key: "encoded" | "kbps" | "encodeMsAvg" 
 
 class ProgramLive implements ServerLive {
     readonly live = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
-    pid = 0;
 
     private readonly native = getNative();
     private readonly viewers = new Set<PeerId>();
@@ -167,13 +164,11 @@ class ProgramLive implements ServerLive {
                 throw new StartError(started.problem === "source" ? this.noSourceText() : SERVER_START_ERRORS[started.problem]);
             }
             this.id = started.id;
-            this.pid = started.pid;
             void this.read();
             const ready = await this.orFail(this.until(() => this.ready));
             const routes = await this.orFail(this.until(() => this.routes));
             lastProgram = `${ready.encoder} em ${ready.gpu}, prioridade ${ready.gpuClass}, ${ready.srcW}x${ready.srcH} → ${ready.w}x${ready.h} @ ${ready.fps} fps`;
             log.info(`Programa da live: ${lastProgram}`);
-            this.askRealtime();
 
             const session = await this.orFail(this.register(ready, routes));
             const sent = await this.orFail(this.native.sendLive(this.id, {
@@ -270,15 +265,6 @@ class ProgramLive implements ServerLive {
     /** O som que parou (aviso) deixa a faixa no stream, muda. */
     private hasAudio() {
         return !this.notice && this.stream.getAudioTracks().length > 0;
-    }
-
-    /** "Tempo real": so o Discord consegue pedir. O que valeu aparece no gpuClass que o programa le de volta. */
-    private askRealtime() {
-        if (gpuPriorityModeSetting() !== "realtime") return;
-        void setDiscordGpuBoost(this.pid, true).then(r => {
-            if (r.ok) log.info("Programa da live: tempo real na placa de vídeo pedido ao Discord");
-            else log.warn(`Programa da live: o Discord não deu tempo real na placa de vídeo (${r.error})`);
-        });
     }
 
     // #endregion

@@ -91,7 +91,6 @@ export type ServerOffer = ServerOfferMessage;
 /** LocalCapture.server (core/context.ts): presente = live pelo servidor. */
 export interface ServerLive {
     readonly live: string;
-    readonly pid: number;
     addViewer(peerId: PeerId): void;
     dropViewer(peerId: PeerId): void;
     onOffer(peerId: PeerId, msg: ServerOffer): void;

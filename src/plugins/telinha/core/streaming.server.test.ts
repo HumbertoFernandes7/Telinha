@@ -285,26 +285,20 @@ describe("transmitir pelo servidor", () => {
         assert.equal(getState().lastError, null);
     });
 
-    test("tempo real na placa: pedido ao Discord para o programa, e a classe relida vai para o log", async () => {
+    // em tempo real o programa passa na frente do jogo: os piores quadros dele caem de 79 para 67 FPS, e a live nao ganha nada
+    test("tempo real na placa nunca e pedido para o programa, nem com a opcao ligada", async () => {
         const g = globalThis as { DiscordNative?: unknown; };
         const boosts: unknown[] = [];
         g.DiscordNative = { nativeModules: { requireModule: async () => ({ setGPUBoostEnabledByPid: (pid: number, on: boolean) => void boosts.push([pid, on]) }) } };
         try {
             pluginSettings.set("gpuPriorityMode", "realtime");
             await startStreaming(viaServer());
+            await seconds(rig, 2);
+            assert.deepEqual(boosts, []);
+            // se outro programa mudar a classe, o log conta
+            program.say(stats({ gpuClass: "normal" }));
             await turns();
-            program.say(stats({ gpuClass: "realtime" }));
-            await turns();
-            const lines = since().filter(l => l.startsWith("Programa da live:"));
-            assert.ok(lines.includes("Programa da live: prioridade na placa de vídeo high → realtime"), lines.join("\n"));
-            assert.ok(lines.includes("Programa da live: tempo real na placa de vídeo pedido ao Discord"), lines.join("\n"));
-            assert.deepEqual(boosts, [[4321, true]]);
-            stopStreaming();
-
-            delete g.DiscordNative;
-            await startStreaming(viaServer());
-            await turns();
-            assert.ok(since().includes("Programa da live: o Discord não deu tempo real na placa de vídeo (o Discord não expõe o DiscordNative)"));
+            assert.ok(since().includes("Programa da live: prioridade na placa de vídeo high → normal"), since().join("\n"));
         } finally {
             delete g.DiscordNative;
         }
