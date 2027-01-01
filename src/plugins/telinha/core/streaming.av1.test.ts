@@ -451,6 +451,24 @@ test("AV1 por software abaixo de 270p parado (checkStall): o libaom e de proposi
     assert.equal(rt.lastError, null);
 });
 
+test("o AV1 decidido: o libaom abaixo de 270p, soltando quadros, continua no ar, sem culpa; acima disso vai para a reserva e fica na live enquanto o libaom ainda aparece", async () => {
+    const small = await watcher("miudo", BOTH);
+    const full = await watcher("inteiro", BOTH);
+    const libaom = { powerEfficientEncoder: false, encoderImplementation: "libaom" };
+    let frames = 600;
+    small.sender.stats = () => av1Stats({ ...libaom, frameWidth: 426, frameHeight: 240, framesEncoded: (frames += 60) });
+    full.sender.stats = () => av1Stats({ ...libaom, framesEncoded: (frames += 60) });
+    await seconds(rig, 6);
+    await turns();
+    assert.deepEqual([small, full].map(v => [rt.local!.viewers.has(v.peerId), plan(v.peerId).codec]), [[true, "av1"], [true, "h264"]]);
+    assert.equal(small.sender.encoding.codec, undefined, "nenhuma troca de codec");
+    assert.equal(getLocalCaps().av1ProbeOk, true, "1 falha so, a do inteiro");
+    assert.equal(rt.lastError, null);
+    // os testes seguintes sao de um envio sem outro saudavel ao lado (otherSendHealthy)
+    for (const v of [small, full]) rig.room.receive("watch", { op: "stop" }, v.peerId);
+    await turns();
+});
+
 test("um envio em AV1 que trava (nada sai, o encoder da placa): contido; marca o AV1, nunca o H.264; o aviso diz que da proxima vez vai sem o AV1", async () => {
     pluginSettings.set("hwAv1Probe", { at: AT, env: {}, verdict: "ok", detail: OK, codec: "av01.0.05M.08" });
     const v = await watcher("travaav1", BOTH);

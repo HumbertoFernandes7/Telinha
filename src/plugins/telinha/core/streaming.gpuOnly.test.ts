@@ -28,7 +28,7 @@ import { isContained } from "./peerConnection";
 import { scaledSize } from "./quality/levels";
 import { setGpuOnlyListForTests } from "./sdp";
 import { H264_STALL_MS, MUTED_MS, onCodecRequest, RENEGOTIATE_MS, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
-import { h265ProbeRecord, resetHwOnlySendFailuresForTests, stuckRecord } from "./stuckEncoder";
+import { h265ProbeRecord, highProbeRecord, resetHwOnlySendFailuresForTests, stuckRecord } from "./stuckEncoder";
 
 const NVENC_HEVC = "MediaFoundationVideoEncodeAccelerator (NVIDIA HEVC Encoder MFT)";
 const NVENC = "MediaFoundationVideoEncodeAccelerator (NVIDIA H.264 Encoder MFT)";
@@ -442,6 +442,60 @@ describe("outro codec no ar com a lista curta", () => {
             pluginSettings.set("hwH265Probe", H265_OK);
             setH264HighProbeOk(true);
         }
+    });
+
+    // a regra do dono: o processador so com o VP9 escolhido na mao. O AV1 daqui nao foi decidido para este envio
+    for (const [what, hwDecode, decided, why] of [
+        ["H.265", BOTH, H265_CODEC, "o H.265 para ele saiu da placa de vídeo e o WebRTC passou o envio para AV1, pelo processador"],
+        ["H.264", null, H264_HIGH, "o vídeo para ele ficou em AV1, pelo processador, em vez do H.264 da placa de vídeo"]
+    ] as [string, unknown, RTCRtpCodec, string][]) {
+        test(`o ${what} decidido e o AV1 por software no ar (o codec dele), em qualquer tamanho: ele sai da live no 1º tick, sem culpa do AV1; com o VP9 na mão, fica`, async () => {
+            pluginSettings.set("hwH264HighProbe", { at: AT, env: {}, verdict: "ok", detail: OK, profile: "640032" });
+            pluginSettings.set("hwAv1Probe", undefined);
+            const jump = async (name: string, rates: Partial<EncoderSim["rates"]> = {}) => {
+                const v = await watcher(name, hwDecode);
+                await seconds(rig, 3);
+                assert.equal(`video/${sendPlanFor(v.peerId)?.codec}`, decided.mimeType.toLowerCase());
+                v.sender.params.codecs = negotiatedCodecs([decided, { mimeType: "video/AV1", clockRate: 90000, sdpFmtpLine: "level-idx=5;profile=0;tier=0" }]);
+                v.sim.set({ mimeType: "video/AV1", implementation: "libaom", powerEfficient: false, ...rates });
+                return v;
+            };
+            for (const [name, rates] of [["cheio", {}], ["pequeno", { width: 426, height: 240 }]] as [string, Partial<EncoderSim["rates"]>][]) {
+                const v = await jump(name, rates);
+                const since = logMark();
+                await seconds(rig, 1);
+                await turns();
+                assert.ok(!rt.local!.viewers.has(v.peerId), `${name}: saiu no 1º tick`);
+                assert.deepEqual(repliesTo(rig.room, v.peerId).at(-1), { op: "denied", reason: "nogpu" });
+                assert.ok(getState().lastError?.startsWith(`${v.name} saiu da live: ${why}.`), getState().lastError ?? "sem aviso");
+                assert.ok(!since().some(l => /AV1 para .*não está sendo codificado|falha do AV1/.test(l)), since().join("\n"));
+                assert.equal(!!suspect(), what === "H.265", `${name}: 1 falha do H.265, nenhuma do H.264`);
+                assert.deepEqual([getLocalCaps().h265ProbeOk, getLocalCaps().h264HwEncode, highProbeRecord()?.verdict, stuckRecord()], [true, true, "ok", null]);
+                assert.equal(pluginSettings.get("hwAv1Probe"), undefined, "o AV1 nao leva a culpa");
+                resetHwOnlySendFailuresForTests();
+                pluginSettings.set("hwH265Probe", H265_OK);
+            }
+            const hand = await jump("mao");
+            pluginSettings.set("codec", "vp9");
+            await seconds(rig, 3);
+            assert.ok(rt.local!.viewers.has(hand.peerId), "com o VP9 na mao o processador vale");
+        });
+    }
+
+    test("o AV1 da placa que ficou no lugar do H.265 cai para o software e volta para o H.265: o libaom visto até a troca assentar não tira ele da live", async () => {
+        const v = await watcher("volta");
+        await seconds(rig, 3);
+        v.sender.params.codecs = negotiatedCodecs([H265_CODEC, { mimeType: "video/AV1", clockRate: 90000, sdpFmtpLine: "level-idx=5;profile=0;tier=0" }]);
+        v.sim.set({ mimeType: "video/AV1", implementation: "MediaFoundationVideoEncodeAccelerator (NVIDIA AV1 Encoder MFT)" });
+        await seconds(rig, 3);
+        v.sim.set({ implementation: "libaom", powerEfficient: false });
+        const since = logMark();
+        await seconds(rig, 2);
+        assert.ok(since().some(l => l.endsWith(`trocando para H265 só para ${v.label}.`)), since().join("\n"));
+        v.sim.set({ mimeType: "video/H265", implementation: NVENC_HEVC, powerEfficient: true });
+        await seconds(rig, 3);
+        assert.ok(rt.local!.viewers.has(v.peerId), since().join("\n"));
+        assert.equal(getState().lastError, null);
     });
 
     test("com o H.265 ainda na lista de agora, ou com a lista curta desligada: conta 1 falha, como sempre", async () => {

@@ -1343,6 +1343,12 @@ function vp9ByHand(): boolean {
 /** Os mimeTypes do VP8/VP9 (o libvpx, por software). */
 const SOFTWARE_MIME = /^video\/vp[89]$/i;
 
+/**
+ * O AV1 por software (libaom) soltando quadros, de qualquer tamanho. So para um envio cuja decisao NAO e o AV1 (o WebRTC pulou
+ * para o codec do outro lado): ai ele e o processador, como o VP8/VP9. No AV1 decidido vale o isOffHardwareAv1 (270p).
+ */
+const isSoftwareAv1 = (enc: EncoderReport) => isOffHardwareHwOnly("av1", { ...enc, height: undefined });
+
 /** O nome de cada codec nos textos da barra ("H.264", nao "H264"). */
 const CODEC_LABEL: Record<VideoCodecName, string> = { h264: "H.264", ...HW_ONLY_LABEL, vp9: "VP9", vp8: "VP8" };
 
@@ -2292,7 +2298,7 @@ function hwOnlyOfMime(mime: string): HwOnlyCodec | null {
  *   (nada contado nem salvo).
  * - Outro codec no ar sem ele negociado (o outro lado nao aceitou): nada fica marcado; so o envio passa a ser tratado como
  *   o codec que esta no ar.
- * Nos dois, com o VP8/VP9 no ar (o libvpx, por software) e sem o VP9 escolhido na mao, o espectador sai da live
+ * Nos dois, com o VP8/VP9 (o libvpx) ou o AV1 por software (isSoftwareAv1) no ar e sem o VP9 escolhido na mao, ele sai da live
  * (dropNoGpu): o encoder no ar ja e o de software e solta quadros, entao tirar o envio e seguro. So com o libvpx de fato
  * (powerEfficientEncoder nao true, com quadros): o VP9 pela placa (Intel) nao e o processador; ai nada muda e a proxima
  * rodada confere de novo (o tick continua lendo: gpuDecisionOnVpx).
@@ -2331,8 +2337,9 @@ function checkHwOnly(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc:
     const reserve = /^video\/h264$/i.test(enc.mimeType)
         ? h264ReserveOf(send.decision, `a reserva do ${name} (${send.decision.reason})`) ?? { codec: "h264" as const, h264Profile: getLocalCaps().h264HwProfile, reason: `a reserva do ${name}` }
         : null;
-    // VP8/VP9 no ar: o processador, que so vale com o VP9 escolhido na mao
-    const leave = SOFTWARE_MIME.test(enc.mimeType) && !vp9ByHand();
+    // VP8/VP9 ou AV1 por software no ar: o processador, que so vale com o VP9 escolhido na mao. Num envio que ja trocou de
+    // codec (fellBack) o libaom pode ser so o AV1 de antes, ate a troca assentar: nao tira ninguem
+    const leave = (SOFTWARE_MIME.test(enc.mimeType) || (!send.fellBack && isSoftwareAv1(enc))) && !vp9ByHand();
     const cause = negotiated ? sizeCause(local, enc) : null;
     if (negotiated) {
         const context = offHardwareContext(peerId, local, send, enc);
@@ -2830,10 +2837,12 @@ export function tick() {
                     send.encoderKind = isHardwareEncoder(enc.powerEfficient, enc.implementation) ? "hardware" : "software";
             }
             // decisao H.264 (pela placa) com o VP8/VP9 no ar sem ninguem pedir (a negociacao caiu nele, ex.: o outro lado sem
-            // H.264): o processador, que so vale com o VP9 escolhido na mao. Ele sai da live sem culpar a placa (nao e queda). O
-            // libvpx no ar e de software: tirar o envio e seguro. So com o libvpx de fato soltando quadros: o VP9 pela placa (Intel,
-            // powerEfficientEncoder true) fica, e sem quadros ainda a proxima rodada confere de novo
-            if (send.decision.codec === "h264" && SOFTWARE_MIME.test(codec) && !vp9ByHand() && enc.powerEfficient !== true && (enc.framesEncoded ?? 0) > 0) {
+            // H.264), ou o AV1 por software (isSoftwareAv1): o processador, que so vale com o VP9 escolhido na mao. Ele sai
+            // da live sem culpar a placa (nao e queda). O libvpx e o libaom no ar sao de software: tirar o envio e seguro. So
+            // com eles de fato soltando quadros: o VP9 pela placa (Intel, powerEfficientEncoder true) fica, e sem quadros ainda
+            // a proxima rodada confere de novo
+            const libvpx = SOFTWARE_MIME.test(codec) && enc.powerEfficient !== true && (enc.framesEncoded ?? 0) > 0;
+            if (send.decision.codec === "h264" && (libvpx || isSoftwareAv1(enc)) && !vp9ByHand()) {
                 dropNoGpu(peerId, `o vídeo para ele ficou em ${codec.replace(/^video\//i, "").toUpperCase()}, pelo processador, em vez do H.264 da placa de vídeo`);
                 return;
             }
