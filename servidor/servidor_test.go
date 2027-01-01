@@ -20,8 +20,10 @@ import (
 
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
+	"github.com/pion/stun/v4"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -65,8 +67,10 @@ func sobe(t *testing.T, muda func(*config)) (*servidor, string) {
 	return s, web.URL
 }
 
+type ajuste func(*webrtc.SettingEngine, *interceptor.Registry)
+
 // par é um navegador de mentira: os mesmos codecs, RTX e retornos, sem nenhum interceptador (o teste decide o que mandar).
-func par(t *testing.T, muda []func(*webrtc.SettingEngine), codecs ...string) *webrtc.PeerConnection {
+func par(t *testing.T, muda []ajuste, codecs ...string) *webrtc.PeerConnection {
 	t.Helper()
 	m := &webrtc.MediaEngine{}
 	for i, nome := range codecs {
@@ -92,10 +96,11 @@ func par(t *testing.T, muda []func(*webrtc.SettingEngine), codecs ...string) *we
 	aj.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	aj.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
 	aj.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	reg := &interceptor.Registry{}
 	for _, f := range muda {
-		f(&aj)
+		f(&aj, reg)
 	}
-	pc, err := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(&interceptor.Registry{}), webrtc.WithSettingEngine(aj)).
+	pc, err := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(reg), webrtc.WithSettingEngine(aj)).
 		NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		t.Fatal(err)
@@ -152,25 +157,15 @@ type transmissor struct {
 	local    string
 	plis     atomic.Int64
 	remb     atomic.Uint64 // último teto recebido, em bps
-	falha    atomic.Bool   // de cada 20 pacotes, um não sai (até o servidor cobrar) e outro sai duas vezes
-	cobrados atomic.Int64
 	mu       sync.Mutex
 	horaPLI  []time.Time
-}
-
-func pacoteTeste(n uint32, extra []byte) *rtp.Packet {
-	p := &rtp.Packet{
-		Header:  rtp.Header{Version: 2, Marker: true, SequenceNumber: uint16(n + 65000), Timestamp: n * 1500},
-		Payload: append(binary.BigEndian.AppendUint32(nil, n), extra...),
-	}
-	_ = p.SetExtension(3, []byte{1}) // uma extensão de quem transmite, que não pode chegar em quem assiste
-	return p
+	cobrados map[uint16]int // quantas vezes o servidor cobrou cada pacote
 }
 
 // transmite manda um pacote de vídeo a cada `passo`. A cada PLI, o pacote seguinte é um "quadro completo".
-func transmite(t *testing.T, url, codec string, passo time.Duration, muda ...func(*webrtc.SettingEngine)) *transmissor {
+func transmite(t *testing.T, url, codec string, passo time.Duration, muda ...ajuste) *transmissor {
 	t.Helper()
-	x := &transmissor{pc: par(t, muda, codec, "opus")}
+	x := &transmissor{pc: par(t, muda, codec, "opus"), cobrados: map[uint16]int{}}
 	video, _ := webrtc.NewTrackLocalStaticRTP(codecsTeste[codec], "video", "tela")
 	audio, _ := webrtc.NewTrackLocalStaticRTP(codecsTeste["opus"], "audio", "tela")
 	envio, err := x.pc.AddTrack(video)
@@ -201,12 +196,13 @@ func transmite(t *testing.T, url, codec string, passo time.Duration, muda ...fun
 					x.plis.Add(1)
 					completo.Store(true)
 				case *rtcp.TransportLayerNack:
+					x.mu.Lock()
 					for i := range p.Nacks {
 						for _, seq := range p.Nacks[i].PacketList() {
-							x.cobrados.Add(1)
-							_ = video.WriteRTP(pacoteTeste(uint32(seq-65000), nil))
+							x.cobrados[seq]++
 						}
 					}
+					x.mu.Unlock()
 				case *rtcp.ReceiverEstimatedMaximumBitrate:
 					x.remb.Store(uint64(p.Bitrate))
 				}
@@ -228,22 +224,52 @@ func transmite(t *testing.T, url, codec string, passo time.Duration, muda ...fun
 				n--
 				continue
 			}
-			var extra []byte
+			carga := binary.BigEndian.AppendUint32(nil, n)
 			if completo.Swap(false) {
-				extra = quadroCompleto
+				carga = append(carga, quadroCompleto...)
 			}
-			if !x.falha.Load() || n%20 != 7 {
-				_ = video.WriteRTP(pacoteTeste(n, extra))
-			}
-			if x.falha.Load() && n%20 == 13 {
-				_ = video.WriteRTP(pacoteTeste(n, extra))
-			}
+			p := &rtp.Packet{Header: rtp.Header{Version: 2, Marker: true, SequenceNumber: uint16(n + 65000), Timestamp: n * 1500}, Payload: carga}
+			_ = p.SetExtension(3, []byte{1}) // uma extensão de quem transmite, que não pode chegar em quem assiste
+			_ = video.WriteRTP(p)
 			if n%4 == 0 {
 				_ = audio.WriteRTP(&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: uint16(n / 4), Timestamp: n * 240}, Payload: []byte("som")})
 			}
 		}
 	}()
 	return x
+}
+
+// cabo é a rede de um par, que o teste pode estragar.
+type cabo struct {
+	net.PacketConn
+	cortado  atomic.Bool // nada mais sai, e ninguém é avisado
+	perdendo atomic.Bool // um em cada 20 pacotes de vídeo não sai; o reenvio dele (RTX, outro PT) sai
+	perdidos atomic.Int64
+}
+
+func (c *cabo) WriteTo(b []byte, para net.Addr) (int, error) {
+	const ptVideo = 100 // o primeiro codec de par(); o cabeçalho RTP vai aberto mesmo no SRTP
+	video := len(b) > 12 && b[0]>>6 == 2 && b[1]&0x7f == ptVideo
+	if perde := video && c.perdendo.Load() && binary.BigEndian.Uint16(b[2:])%20 == 7; perde {
+		c.perdidos.Add(1)
+		return len(b), nil
+	}
+	if c.cortado.Load() {
+		return len(b), nil
+	}
+	return c.PacketConn.WriteTo(b, para)
+}
+
+func novoCabo(t *testing.T) (*cabo, ajuste) {
+	t.Helper()
+	c, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fio := &cabo{PacketConn: c}
+	mux := webrtc.NewICEUDPMux(nil, fio)
+	t.Cleanup(func() { _ = mux.Close() })
+	return fio, func(aj *webrtc.SettingEngine, _ *interceptor.Registry) { aj.SetICEUDPMux(mux) }
 }
 
 type assistente struct {
@@ -416,20 +442,36 @@ func TestReenvia(t *testing.T) {
 	})
 }
 
-// O que se perde entre quem transmite e o servidor é cobrado e chega; o que vem repetido não vai para ninguém.
+// O que se perde entre quem transmite e o servidor volta pelo RTX e chega uma vez só a quem assiste, mesmo cobrado (e
+// reenviado) mais de uma vez.
 func TestPerdaNaEntrada(t *testing.T) {
 	s, url := sobe(t, nil)
-	x := transmite(t, url, "H265", 5*time.Millisecond)
+	fio, noCabo := novoCabo(t)
+	reenvia, err := nack.NewResponderInterceptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := transmite(t, url, "H265", 5*time.Millisecond, noCabo, func(_ *webrtc.SettingEngine, r *interceptor.Registry) { r.Add(reenvia) })
 	a, _, _ := assiste(t, url, "H265r", "opus")
 	espera(t, "vídeo", 10*time.Second, func() bool { return a.video.Load() > 50 })
 	antes := a.video.Load()
-	x.falha.Store(true)
+	fio.perdendo.Store(true)
 	espera(t, "400 pacotes com perda", 10*time.Second, func() bool { return a.video.Load() > antes+400 })
-	x.falha.Store(false)
-	time.Sleep(300 * time.Millisecond) // a última cobrança
-	if x.cobrados.Load() < 15 {
-		t.Errorf("o servidor só cobrou %d pacotes", x.cobrados.Load())
+	fio.perdendo.Store(false)
+	time.Sleep((cobrancasMax + 7) * cobraNack) // as últimas cobranças, com folga para aparecerem as que não deviam existir
+
+	perdidos := fio.perdidos.Load()
+	x.mu.Lock()
+	if perdidos < 15 || int64(len(x.cobrados)) != perdidos {
+		t.Errorf("%d pacotes perdidos, %d cobrados", perdidos, len(x.cobrados))
 	}
+	for seq, vezes := range x.cobrados {
+		if vezes > cobrancasMax {
+			t.Errorf("o pacote %d foi cobrado %d vezes, o limite é %d", seq, vezes, cobrancasMax)
+		}
+	}
+	x.mu.Unlock()
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var menor, maior uint16
@@ -449,9 +491,103 @@ func TestPerdaNaEntrada(t *testing.T) {
 	if faltam := int(maior-menor) + 1 - len(a.vistos); faltam != 0 {
 		t.Errorf("faltaram %d pacotes em quem assiste", faltam)
 	}
-	if p := s.estado().Live.Perdidos; p != 0 {
-		t.Errorf("/estado conta %d perdidos, e todos foram recuperados", p)
+	if l := s.estado().Live; l.Perdidos != 0 || l.Recuperados != perdidos {
+		t.Errorf("/estado: %d perdidos e %d recuperados, esperado 0 e %d", l.Perdidos, l.Recuperados, perdidos)
 	}
+}
+
+// trocaPT faz um pacote de vídeo sair com um PT que ninguém combinou.
+type trocaPT struct {
+	interceptor.NoOp
+	proximo atomic.Bool
+}
+
+func (i *trocaPT) NewInterceptor(string) (interceptor.Interceptor, error) { return i, nil }
+
+func (i *trocaPT) BindLocalStream(info *interceptor.StreamInfo, w interceptor.RTPWriter) interceptor.RTPWriter {
+	return interceptor.RTPWriterFunc(func(h *rtp.Header, b []byte, a interceptor.Attributes) (int, error) {
+		if strings.HasPrefix(info.MimeType, "video/") && i.proximo.CompareAndSwap(true, false) {
+			h.PayloadType = 99
+		}
+		return w.Write(h, b, a)
+	})
+}
+
+// Um pacote de um codec que não foi combinado se perde sozinho, sem levar a live junto.
+func TestPacoteDeOutroCodec(t *testing.T) {
+	_, url := sobe(t, nil)
+	troca := &trocaPT{}
+	transmite(t, url, "H265", 5*time.Millisecond, func(_ *webrtc.SettingEngine, r *interceptor.Registry) { r.Add(troca) })
+	a, _, _ := assiste(t, url, "H265r", "opus")
+	espera(t, "vídeo", 10*time.Second, func() bool { return a.video.Load() > 20 })
+	troca.proximo.Store(true)
+	espera(t, "o pacote estranho sair", time.Second, func() bool { return !troca.proximo.Load() })
+	antes := a.video.Load()
+	espera(t, "o vídeo continuar", 3*time.Second, func() bool { return a.video.Load() > antes+100 })
+}
+
+// stunFalso responde sempre o mesmo endereço público e guarda de onde veio a pergunta.
+func stunFalso(t *testing.T, publico *net.UDPAddr) (string, *atomic.Pointer[string]) {
+	t.Helper()
+	c, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	var origem atomic.Pointer[string]
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, de, err := c.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			pergunta := &stun.Message{Raw: buf[:n]}
+			if pergunta.Decode() != nil {
+				continue
+			}
+			quem := de.String()
+			origem.Store(&quem)
+			if r, err := stun.Build(pergunta, stun.BindingSuccess, &stun.XORMappedAddress{IP: publico.IP, Port: publico.Port}, stun.Fingerprint); err == nil {
+				_, _ = c.WriteTo(r.Raw, de)
+			}
+		}
+	}()
+	return c.LocalAddr().String(), &origem
+}
+
+func TestSTUN(t *testing.T) {
+	t.Run("ligado", func(t *testing.T) {
+		endereco, origem := stunFalso(t, &net.UDPAddr{IP: net.IPv4(203, 0, 113, 7), Port: 40123})
+		s, url := sobe(t, func(c *config) { c.stun = endereco })
+		x := transmite(t, url, "H265", 5*time.Millisecond)
+		a, _, _ := assiste(t, url, "H265r", "opus")
+		local := s.mux.LocalAddr().(*net.UDPAddr)
+		quer := fmt.Sprintf(" 203.0.113.7 40123 typ srflx raddr 127.0.0.1 rport %d\r\n", local.Port)
+		for _, r := range []string{x.resposta, a.resposta} {
+			if strings.Count(r, quer) != 1 || !strings.Contains(r, fmt.Sprintf(" 127.0.0.1 %d typ host", local.Port)) {
+				t.Errorf("faltou o endereço público ou o da casa:\n%s", r)
+			}
+		}
+		if q := origem.Load(); q == nil || *q != local.String() {
+			t.Errorf("a pergunta ao STUN tem que sair pela porta do vídeo (%v): %v", local, q)
+		}
+		espera(t, "vídeo", 10*time.Second, func() bool { return a.video.Load() > 20 })
+	})
+	t.Run("fora do ar", func(t *testing.T) {
+		mudo, err := net.ListenPacket("udp4", "127.0.0.1:0") // existe, mas não responde
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer mudo.Close()
+		_, url := sobe(t, func(c *config) { c.stun = mudo.LocalAddr().String() })
+		x := transmite(t, url, "H265", 5*time.Millisecond)
+		a, _, _ := assiste(t, url, "H265r", "opus")
+		if strings.Contains(x.resposta, "srflx") {
+			t.Errorf("endereço público inventado:\n%s", x.resposta)
+		}
+		espera(t, "a rede de casa continuar", 10*time.Second, func() bool { return a.video.Load() > 20 })
+	})
 }
 
 func TestEspectadorSai(t *testing.T) {
@@ -493,19 +629,6 @@ func TestTransmissorCai(t *testing.T) {
 	espera(t, "vídeo na live nova", 10*time.Second, func() bool { return b.video.Load() > 10 })
 }
 
-// cabo é a rede de um par, que o teste pode cortar: daí em diante nada sai, e ninguém é avisado.
-type cabo struct {
-	net.PacketConn
-	cortado atomic.Bool
-}
-
-func (c *cabo) WriteTo(b []byte, para net.Addr) (int, error) {
-	if c.cortado.Load() {
-		return len(b), nil
-	}
-	return c.PacketConn.WriteTo(b, para)
-}
-
 // O Wi-Fi de quem transmite caiu: quem percebe é o ICE, em 10 s, e todos são liberados.
 func TestTransmissorSomeSemAvisar(t *testing.T) {
 	if testing.Short() {
@@ -513,14 +636,8 @@ func TestTransmissorSomeSemAvisar(t *testing.T) {
 	}
 	t.Parallel()
 	s, url := sobe(t, nil)
-	c, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fio := &cabo{PacketConn: c}
-	mux := webrtc.NewICEUDPMux(nil, fio)
-	t.Cleanup(func() { _ = mux.Close() })
-	transmite(t, url, "H265", 5*time.Millisecond, func(aj *webrtc.SettingEngine) { aj.SetICEUDPMux(mux) })
+	fio, noCabo := novoCabo(t)
+	transmite(t, url, "H265", 5*time.Millisecond, noCabo)
 	a, _, _ := assiste(t, url, "H265r", "opus")
 	espera(t, "vídeo", 10*time.Second, func() bool { return a.video.Load() > 10 })
 	fio.cortado.Store(true)
@@ -603,6 +720,10 @@ func TestLimites(t *testing.T) {
 	if _, codigo, corpo := assiste(t, url, "H265r", "opus"); codigo != http.StatusServiceUnavailable || !strings.Contains(corpo, errLotado.Error()) {
 		t.Errorf("quarto espectador: %d %s", codigo, corpo)
 	}
+	// lotado, a oferta nem é lida
+	if codigo, corpo, _ := pede(t, "POST", url+"/whep", tokenTeste, "isto não é SDP"); codigo != http.StatusServiceUnavailable {
+		t.Errorf("a lotação devia ser conferida primeiro: %d %s", codigo, corpo)
+	}
 }
 
 func TestTotalDeMbps(t *testing.T) {
@@ -633,6 +754,7 @@ func TestOfertaRuim(t *testing.T) {
 		{"isto não é SDP", http.StatusBadRequest},
 		{strings.Repeat("a", maxOferta+1), http.StatusRequestEntityTooLarge},
 		{"v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n", http.StatusNotAcceptable},
+		{ofertaChromium + strings.Repeat("a=candidate:1 1 udp 1 192.168.0.5 5000 typ host\r\n", maxCandidatos+1), http.StatusBadRequest},
 	} {
 		if codigo, corpo, _ := pede(t, "POST", url+"/whip", tokenTeste, c.corpo); codigo != c.codigo {
 			t.Errorf("esperado %d, veio %d %s", c.codigo, codigo, corpo)

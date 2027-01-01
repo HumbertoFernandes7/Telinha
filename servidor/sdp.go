@@ -23,6 +23,9 @@ var (
 	errOferta   = errors.New("oferta SDP inválida")
 )
 
+// Endereços numa oferta: cada um vira pacotes que o servidor manda.
+const maxCandidatos = 64
+
 // formato é um codec da oferta, com os parâmetros exatamente como vieram.
 type formato struct {
 	nome    string // como na oferta: H265, H264, AV1, opus
@@ -86,6 +89,9 @@ func repassavel(f formato) bool {
 // filtraOferta deixa na oferta o primeiro codec de vídeo que `aceita` aprovar (a ordem é a preferência de quem ofertou),
 // o RTX dele e o Opus. Devolve a oferta já filtrada e os codecs escolhidos; audio == nil quando a oferta não tem som.
 func filtraOferta(oferta string, aceita func(formato) bool) (filtrada string, video formato, audio *formato, err error) {
+	if n := strings.Count(oferta, "a=candidate:"); n > maxCandidatos {
+		return "", video, nil, fmt.Errorf("%w: %d endereços, o limite é %d", errOferta, n, maxCandidatos)
+	}
 	var s sdp.SessionDescription
 	if err := s.UnmarshalString(oferta); err != nil {
 		return "", video, nil, fmt.Errorf("%w: %w", errOferta, err)

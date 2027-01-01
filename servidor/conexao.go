@@ -5,7 +5,9 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/pion/dtls/v3"
@@ -22,17 +24,19 @@ const (
 	// (1024) dá 0,5 s. Custa ~6 MB de memória por espectador.
 	estoqueNack = 4096
 	// De quanto em quanto tempo o servidor cobra de quem transmite os pacotes que faltaram. O padrão do Pion, 100 ms, já
-	// seria metade do colchão de quem assiste.
+	// seria metade do colchão de quem assiste. Poucas vezes: o Pion não dá por recebido o que volta pelo RTX, e cobra (e
+	// recebe de novo) cada perda até o fim da conta.
 	cobraNack    = 30 * time.Millisecond
-	cobrancasMax = 10
+	cobrancasMax = 3
 	// Sem resposta por 5 s a conexão é dada como instável, e por 10 s como perdida.
 	semContato = 5 * time.Second
 	// Quem mandou a oferta e não conectou nesse tempo perde a vaga.
 	prazoConectar = 15 * time.Second
+	prazoSTUN     = time.Second
 )
 
 // abreMux abre a única porta UDP do servidor, só no endereço indicado: todos (quem transmite e quem assiste) passam por ela.
-func abreMux(ip net.IP, porta int) (ice.UDPMux, error) {
+func abreMux(ip net.IP, porta int) (*ice.UniversalUDPMuxDefault, error) {
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip, Port: porta})
 	if err != nil {
 		return nil, err
@@ -40,7 +44,15 @@ func abreMux(ip net.IP, porta int) (ice.UDPMux, error) {
 	// um quadro completo chega como uma rajada de centenas de pacotes; o padrão do Linux (~200 KB) transborda
 	_ = c.SetReadBuffer(4 << 20)
 	_ = c.SetWriteBuffer(1 << 20)
-	return webrtc.NewICEUDPMux(logging.NewDefaultLoggerFactory().NewLogger("mux"), c), nil
+	return ice.NewUniversalUDPMuxDefault(ice.UniversalUDPMuxParams{
+		UDPConn: c, Logger: logging.NewDefaultLoggerFactory().NewLogger("mux"),
+	}), nil
+}
+
+// enderecoAceito filtra os endereços que vêm na oferta: o servidor manda pacotes para eles, e a oferta é de outra pessoa.
+// Os da rede de casa valem, porque quem transmite pode estar nela. O próprio aparelho, só nos testes.
+func enderecoAceito(ip net.IP, testes bool) bool {
+	return !ip.IsUnspecified() && !ip.IsMulticast() && !ip.Equal(net.IPv4bcast) && (testes || !ip.IsLoopback())
 }
 
 // novaConexao monta uma conexão que só conhece os codecs dados. `entrada`: é a de quem transmite (o servidor recebe);
@@ -97,10 +109,14 @@ func (s *servidor) novaConexao(entrada bool, video formato, audio *formato) (*we
 	}
 
 	var aj webrtc.SettingEngine
-	aj.SetICEUDPMux(s.mux)
+	aj.SetICEUDPMux(s.mux.UDPMuxDefault)
 	aj.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
-	aj.SetIncludeLoopbackCandidate(s.cfg.ip.IsLoopback()) // só nos testes
-	// o mDNS do Pion abriria a porta 5353 em todas as interfaces; a página pede o microfone para o Chrome dar o IP real
+	testes := s.cfg.ip.IsLoopback()
+	aj.SetIncludeLoopbackCandidate(testes)
+	aj.SetRemoteIPFilter(func(ip net.IP) bool { return enderecoAceito(ip, testes) })
+	// O mDNS do Pion abriria a porta 5353 em todas as interfaces. Sem ele, um endereço .local na oferta é ignorado, e a
+	// conexão só fecha se o pacote do navegador conseguir entrar: no G5S o firewall barra. Por isso a página pede o
+	// microfone, e o Chrome passa a dar o IP.
 	aj.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	aj.SetICETimeouts(semContato, semContato, 2*time.Second)
 	// AES de 128 bits primeiro: o Cortex-A53 faz em hardware, e cada pacote é cifrado de novo para cada espectador
@@ -111,7 +127,7 @@ func (s *servidor) novaConexao(entrada bool, video formato, audio *formato) (*we
 }
 
 // responde aplica a oferta e devolve a resposta já com os endereços do servidor (sem trickle: é uma ida e uma volta).
-func responde(pc *webrtc.PeerConnection, oferta string) (string, error) {
+func (s *servidor) responde(pc *webrtc.PeerConnection, oferta string) (string, error) {
 	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: oferta}); err != nil {
 		return "", fmt.Errorf("%w: %w", errOferta, err)
 	}
@@ -128,5 +144,37 @@ func responde(pc *webrtc.PeerConnection, oferta string) (string, error) {
 	case <-time.After(3 * time.Second):
 		return "", errors.New("o servidor não achou o próprio endereço de rede")
 	}
-	return pc.LocalDescription().SDP, nil
+	return s.somaEnderecoPublico(pc.LocalDescription().SDP), nil
+}
+
+// somaEnderecoPublico põe na resposta o endereço com que o roteador mostra a porta do servidor na internet (srflx),
+// quando há um STUN configurado. O Pion abriria outra porta para isso; aqui a pergunta sai pelo mesmo socket do vídeo.
+// Ele também não precisa saber desse endereço: os testes de rota saem da porta local do mesmo jeito (RFC 8445, 6.1.2.4),
+// e são eles que abrem o caminho no roteador para o amigo entrar.
+func (s *servidor) somaEnderecoPublico(resposta string) string {
+	if s.cfg.stun == "" {
+		return resposta
+	}
+	c, err := s.enderecoPublico()
+	if err != nil {
+		log.Printf("sem o endereço público (STUN): %v", err) // a rede de casa continua funcionando
+		return resposta
+	}
+	return strings.Replace(resposta, "a=candidate:", "a=candidate:"+c.Marshal()+"\r\na=candidate:", 1)
+}
+
+func (s *servidor) enderecoPublico() (ice.Candidate, error) {
+	servidorSTUN, err := net.ResolveUDPAddr("udp4", s.cfg.stun)
+	if err != nil {
+		return nil, err
+	}
+	publico, err := s.mux.GetXORMappedAddr(servidorSTUN, prazoSTUN) // o Pion guarda a resposta por 25 s
+	if err != nil {
+		return nil, err
+	}
+	local := s.mux.LocalAddr().(*net.UDPAddr)
+	return ice.NewCandidateServerReflexive(&ice.CandidateServerReflexiveConfig{
+		Network: "udp4", Address: publico.IP.String(), Port: publico.Port, Component: ice.ComponentRTP,
+		RelAddr: local.IP.String(), RelPort: local.Port,
+	})
 }

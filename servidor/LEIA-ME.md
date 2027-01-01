@@ -34,15 +34,25 @@ ssh -N -L 8787:127.0.0.1:8787 usuario@192.168.0.110
 | `-max-espectadores` | 5 | quantos assistem ao mesmo tempo |
 | `-total-mbps` | 45 | quanto o aparelho envia, somando todos |
 | `-live-mbps` | 20 | teto da live |
+| `-stun` | vazio | servidor STUN (`endereço:porta`), para quem assiste de fora de casa |
 | `-http`, `-porta-video` | `127.0.0.1:8787`, 8788 | `0.0.0.0` é recusado |
 
 O teto de quem transmite é o total dividido por quem assiste (3 = 15 Mbps, 4 = 11). Se ficaria abaixo de 8 Mbps, o
 próximo é recusado. O token também pode vir em `TELINHA_TOKEN`; ele nunca aparece no log.
 
+Com `-stun`, a resposta leva também o endereço público, pela mesma porta UDP: nada se abre no roteador. Não resolve
+roteador com NAT simétrico. Quem está de fora precisa de um STUN do lado dele, e a combinação ainda não chega lá fora.
+
+## Para quem for escrever o transmissor
+
+Nunca recomece a numeração RTP no mesmo SSRC. O SRTP trata o número repetido como ataque e joga fora, e a imagem para.
+Ao reiniciar o codificador, continue a sequência ou refaça a conexão.
+
 ## Testar
 
 - **Página:** com o túnel aberto, `http://localhost:8787` no Chrome ou no Edge. Uma aba transmite a tela de teste, outra
-  assiste. Libere o microfone: ele não é transmitido, só faz o Chrome mostrar o endereço local e os dados da placa.
+  assiste. Libere o microfone: ele não é transmitido. Sem ele faltam os dados da placa, e o Chrome esconde o endereço do
+  PC: a conexão só fecha se o firewall do aparelho deixar entrar a porta 8788, e o do G5S não deixa.
   Para não digitar: `http://localhost:8787/#token=...&modo=assistir&n=3`.
 - **Automáticos:** `go test ./...` (~30 s; `-short` pula os dois mais lentos). Não pegam incompatibilidade com o navegador.
 - **Carga sem navegador (Linux):** compile `./carga` do mesmo jeito e, com o servidor no ar:

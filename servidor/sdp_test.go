@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -87,6 +88,31 @@ func TestFiltraOferta(t *testing.T) {
 	}
 	if _, _, _, err = filtraOferta(ofertaChromium, func(formato) bool { return false }); !errors.Is(err, errSemVideo) {
 		t.Errorf("sem codec aceito: %v", err)
+	}
+}
+
+func TestEnderecos(t *testing.T) {
+	for ip, aceito := range map[string]bool{
+		"192.168.0.20": true, "10.1.2.3": true, "203.0.113.7": true,
+		"127.0.0.1": false, "::1": false, "::ffff:127.0.0.1": false, "0.0.0.0": false, "::": false,
+		"224.0.0.251": false, "239.1.1.1": false, "ff02::1": false, "255.255.255.255": false,
+	} {
+		if enderecoAceito(net.ParseIP(ip), false) != aceito {
+			t.Errorf("%s: esperado %v", ip, aceito)
+		}
+	}
+	if !enderecoAceito(net.ParseIP("127.0.0.1"), true) || enderecoAceito(net.ParseIP("0.0.0.0"), true) {
+		t.Error("nos testes só o próprio aparelho passa a valer")
+	}
+
+	candidatos := func(n int) string {
+		return ofertaChromium + strings.Repeat("a=candidate:1 1 udp 1 192.168.0.5 5000 typ host\r\n", n)
+	}
+	if _, _, _, err := filtraOferta(candidatos(maxCandidatos), repassavel); err != nil {
+		t.Errorf("no limite: %v", err)
+	}
+	if _, _, _, err := filtraOferta(candidatos(maxCandidatos+1), repassavel); !errors.Is(err, errOferta) {
+		t.Errorf("acima do limite: %v", err)
 	}
 }
 
@@ -186,7 +212,7 @@ func TestConfig(t *testing.T) {
 	env := func(v string) func(string) string { return func(string) string { return v } }
 	ok := []string{"-ip", "192.168.0.110"}
 	c, err := leConfig(append(ok, "-token-arquivo", arquivo), env(""))
-	if err != nil || c.http != "127.0.0.1:8787" || c.maxEspectadores != 5 {
+	if err != nil || c.stun != "" || c.http != "127.0.0.1:8787" || c.maxEspectadores != 5 {
 		t.Fatalf("%v %+v", err, c)
 	}
 	if d, err := leConfig(ok, env(tokenTeste)); err != nil || d.token != c.token {
@@ -195,6 +221,7 @@ func TestConfig(t *testing.T) {
 	for _, args := range [][]string{
 		{}, {"-ip", "0.0.0.0"}, {"-ip", "::"}, {"-ip", "casa"},
 		{"-ip", "192.168.0.110", "-http", ":8787"}, {"-ip", "192.168.0.110", "-http", "0.0.0.0:8787"}, {"-ip", "192.168.0.110", "-http", "[::]:8787"},
+		{"-ip", "192.168.0.110", "-stun", "stun.exemplo.com"}, {"-ip", "192.168.0.110", "-stun", ":3478"},
 		{"-ip", "192.168.0.110", "-total-mbps", "1"}, {"-ip", "192.168.0.110", "-max-espectadores", "0"},
 	} {
 		if _, err := leConfig(args, env(tokenTeste)); err == nil {

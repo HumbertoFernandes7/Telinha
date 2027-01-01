@@ -27,6 +27,7 @@ type config struct {
 	ip              net.IP
 	portaVideo      int
 	http            string
+	stun            string // vazio: só a rede de casa
 	token           [sha256.Size]byte
 	maxEspectadores int
 	totalMbps       float64
@@ -44,6 +45,7 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 	f.IntVar(&c.maxEspectadores, "max-espectadores", 5, "quantos podem assistir ao mesmo tempo")
 	f.Float64Var(&c.totalMbps, "total-mbps", 45, "quanto o aparelho envia no total, somando todos")
 	f.Float64Var(&c.liveMbps, "live-mbps", 20, "teto da live, com folga de gente")
+	f.StringVar(&c.stun, "stun", "", "servidor STUN (endereço:porta), para quem assiste de fora de casa; vazio desliga")
 	if err := f.Parse(args); err != nil {
 		return c, err
 	}
@@ -54,6 +56,11 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 	maquina, _, err := net.SplitHostPort(c.http)
 	if h := net.ParseIP(maquina); err != nil || h == nil || h.IsUnspecified() {
 		return c, errors.New("-http: informe um IP e uma porta (ex.: 127.0.0.1:8787), não todas as interfaces")
+	}
+	if c.stun != "" {
+		if h, p, err := net.SplitHostPort(c.stun); err != nil || h == "" || p == "" {
+			return c, errors.New("-stun: informe endereço e porta (ex.: stun.exemplo.com:3478)")
+		}
 	}
 	if c.maxEspectadores < 1 || c.totalMbps < pisoMbps || c.liveMbps < 1 {
 		return c, fmt.Errorf("limites inválidos: ao menos 1 espectador, total de %d Mbps e live de 1 Mbps", pisoMbps)

@@ -109,7 +109,6 @@
                 olha();
             })]);
             const sdp = pc.localDescription.sdp;
-            if (/ \S+\.local \d+ typ host/.test(sdp)) avisa("O Chrome escondeu o endereço local (.local): sem liberar o microfone, a conexão deve falhar.", true);
             const r = await pedido("POST", caminho, sdp);
             await pc.setRemoteDescription({ type: "answer", sdp: await r.text() });
             return r.headers.get("Location");
@@ -382,7 +381,7 @@
                 // fica aberto até o fim: é com uma captura ativa que o Chromium mostra o codificador em uso
                 const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
                 desligar.push(() => mic.getTracks().forEach(t => t.stop()));
-            } catch (e) { avisa(`Sem o microfone (${e.name}): o Chrome esconde o endereço local e a conexão pode falhar.`, true); }
+            } catch (e) { avisa(`Sem o microfone (${e.name}): faltam os dados da placa, e com o servidor atrás de um firewall a conexão pode não fechar.`); }
             acompanha(inicio);
             try {
                 if ($("modo").value === "transmitir") await transmite();

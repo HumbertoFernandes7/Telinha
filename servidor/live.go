@@ -36,7 +36,7 @@ var (
 
 type servidor struct {
 	cfg config
-	mux ice.UDPMux
+	mux *ice.UniversalUDPMuxDefault
 
 	mu   sync.Mutex // troca da live e entrada/saída de espectador
 	live *live
@@ -123,7 +123,7 @@ func (s *servidor) transmite(oferta string) (id, resposta string, err error) {
 			l.encerra("quem transmite não conectou")
 		}
 	})
-	if resposta, err = responde(l.pc, oferta); err != nil {
+	if resposta, err = s.responde(l.pc, oferta); err != nil {
 		return "", "", err
 	}
 	// sem isto o WebRTC começa em 300 kbps e leva vários segundos para chegar na qualidade cheia
@@ -160,9 +160,14 @@ func (l *live) encerra(motivo string) {
 func (s *servidor) assiste(oferta string) (id, resposta string, err error) {
 	s.mu.Lock()
 	l := s.live
-	s.mu.Unlock()
 	if l == nil {
-		return "", "", errSemLive
+		err = errSemLive
+	} else {
+		err = l.cabe() // de novo em poe: aqui é só para não montar uma conexão à toa
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return "", "", err
 	}
 	oferta, video, audio, err := filtraOferta(oferta, func(f formato) bool { return mesmoFormato(l.video, f) })
 	if errors.Is(err, errSemVideo) {
@@ -213,7 +218,7 @@ func (s *servidor) assiste(oferta string) (id, resposta string, err error) {
 			l.tira(e, "não conectou")
 		}
 	})
-	resposta, err = responde(e.pc, oferta)
+	resposta, err = s.responde(e.pc, oferta)
 	return e.id, resposta, err
 }
 
@@ -247,6 +252,18 @@ func (l *live) novaFaixa(e *espectador, f formato) (*webrtc.TrackLocalStaticRTP,
 	return faixa, nil
 }
 
+// cabe diz se entra mais um espectador. É chamada com s.mu tomado.
+func (l *live) cabe() error {
+	n := len(l.espectadores())
+	if n >= l.s.cfg.maxEspectadores {
+		return errLotado
+	}
+	if l.s.cfg.totalMbps/float64(n+1) < pisoMbps {
+		return errSemBanda
+	}
+	return nil
+}
+
 // poe confere os limites e põe o espectador na lista.
 func (l *live) poe(e *espectador) error {
 	l.s.mu.Lock()
@@ -254,14 +271,10 @@ func (l *live) poe(e *espectador) error {
 	if l.s.live != l {
 		return errSemLive
 	}
-	lista := l.espectadores()
-	if len(lista) >= l.s.cfg.maxEspectadores {
-		return errLotado
+	if err := l.cabe(); err != nil {
+		return err
 	}
-	if l.s.cfg.totalMbps/float64(len(lista)+1) < pisoMbps {
-		return errSemBanda
-	}
-	nova := append(slices.Clone(lista), e)
+	nova := append(slices.Clone(l.espectadores()), e)
 	l.lista.Store(&nova)
 	l.avisaTeto()
 	return nil
@@ -303,6 +316,9 @@ func (l *live) recebe(faixa *webrtc.TrackRemote, receptor *webrtc.RTPReceiver) {
 	var p rtp.Packet
 	for {
 		n, extra, err := faixa.Read(buf)
+		if errors.Is(err, webrtc.ErrCodecNotFound) {
+			continue // um pacote de um codec que não foi combinado: só ele se perde. Qualquer outro erro é o fim da faixa
+		}
 		if err != nil {
 			return
 		}
