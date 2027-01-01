@@ -36,7 +36,8 @@ import { captureTrackOf, rt } from "./context";
 import { type EvenTrackStats, resetEvenTrackForTests } from "./evenTrack";
 import { isContained } from "./peerConnection";
 import { paddedSide, scaledSize } from "./quality/levels";
-import { H264_STALL_MS, startStreaming, stopStreaming } from "./streaming";
+import { setGpuOnlyListForTests } from "./sdp";
+import { EVEN_MISSING_TEXT, H264_STALL_MS, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
 import { resetHwOnlySendFailuresForTests } from "./stuckEncoder";
 
 const TEXTURE_ON = { loader: true, build: 26300, supported: true, saved: true, requested: true, applied: true, loaderNote: null, enableFeatures: null, saveError: null };
@@ -76,6 +77,9 @@ function resize(width: number, height: number, worker: FakeCopyWorker = fake.wor
     const { multiple } = worker.posted[0];
     worker.emit({ type: "size", source: { width, height }, out: { width: paddedSide(width, multiple), height: paddedSide(height, multiple) } });
 }
+
+/** So a captura muda de tamanho (sem o acerto ligado); o tick ve. */
+const resizeCapture = (width: number, height: number) => latest().track.setSettings({ width, height });
 
 /** Comeca com uma captura `width`x`height` (sem nenhum quadro ainda). */
 async function start(width: number, height: number, opts = windowOptions()) {
@@ -252,15 +256,102 @@ describe("acerto do tamanho: quando liga", () => {
         same(videoOf(rt.local!.stream)[0], fake.generators[0], "a faixa corrigida");
     });
 
-    test("não ligou (null): a captura vai direto, como antes, com uma linha no log", async () => {
-        setCaptureCopyEnvForTests({ ...fake.env, MediaStreamTrackGenerator: undefined });
-        const since = logMark();
+    const noGenerator = () => setCaptureCopyEnvForTests({ ...fake.env, MediaStreamTrackGenerator: undefined });
+    const NO_LINE = "Captura pela placa: não deu para ligar o acerto do tamanho dos quadros (sem MediaStreamTrackProcessor/Generator)";
+
+    for (const [what, width, height, opts] of [["janela, mesmo par", 1280, 720, windowOptions()], ["janela ímpar", 1219, 800, windowOptions()], ["tela ímpar", 1274, 819, screenOptions()]] as const) {
+        test(`não ligou (null), ${what}: a transmissão nem começa e a captura para; a mensagem diz o que fazer`, async () => {
+            noGenerator();
+            const since = logMark();
+            await assert.rejects(start(width, height, opts), { message: EVEN_MISSING_TEXT });
+            assert.ok(!rt.local);
+            assert.equal(latest().track.readyState, "ended", "a captura para");
+            assert.ok(since().includes(NO_LINE));
+        });
+    }
+
+    test("não ligou numa troca de fonte: a transmissão que estava no ar continua", async () => {
         await start(1219, 800);
-        assert.ok(!rt.local!.even);
-        same(rt.local!.stream, latest().stream, "o mesmo stream do getDisplayMedia");
-        const v = await watcher("semgerador");
-        same(v.sender.track, latest().track, "o envio usa a captura");
-        assert.deepEqual(since().filter(l => l.includes("tamanho dos quadros")), ["Captura pela placa: não deu para ligar o acerto do tamanho dos quadros (sem MediaStreamTrackProcessor/Generator)"]);
+        const { local } = rt;
+        noGenerator();
+        await assert.rejects(start(1274, 819, windowOptions({ source: { id: "window:99:0", name: "Outro", kind: "window" } })), { message: EVEN_MISSING_TEXT });
+        same(rt.local, local, "a de antes");
+        assert.equal(fake.generators[0].readyState, "live");
+        assert.equal(latest().track.readyState, "ended", "a captura nova para");
+    });
+
+    test("não ligou com o VP9 escolhido na mão: a captura vai direto, em VP9; de volta à placa no meio, quem pede fica de fora com o motivo", async () => {
+        noGenerator();
+        pluginSettings.set("codec", "vp9");
+        try {
+            await start(1219, 800);
+            same(rt.local!.stream, latest().stream, "o mesmo stream do getDisplayMedia");
+            const v = await watcher("navp9");
+            same(v.sender.track, latest().track, "o envio usa a captura");
+            assert.equal(sendPlanFor(v.peerId)?.codec, "vp9");
+            assert.equal(sendPlanFor(v.peerId)?.gpuOnly, undefined, "a lista inteira, como hoje");
+            // a captura muda para outro tamanho impar: nada para
+            resizeCapture(1221, 803);
+            await seconds(rig, 1);
+            assert.ok(rt.local);
+
+            pluginSettings.set("codec", "h265");
+            const added = rig.room.streamsAdded.length;
+            const late = await watcher("outro");
+            assert.equal(rig.room.streamsAdded.length, added);
+            assert.ok(!rt.local!.viewers.has(late.peerId));
+            assert.match(getState().lastError ?? "", /esta captura só serve para o VP9/);
+        } finally {
+            pluginSettings.set("codec", "h265");
+        }
+    });
+
+    test("com a lista curta desligada (GPU_ONLY_LIST), tudo como antes: a captura vai direto", async () => {
+        setGpuOnlyListForTests(false);
+        try {
+            noGenerator();
+            await start(1219, 800);
+            same(rt.local!.stream, latest().stream, "o mesmo stream do getDisplayMedia");
+            const v = await watcher("desligada");
+            same(v.sender.track, latest().track, "o envio usa a captura");
+            assert.equal(sendPlanFor(v.peerId)?.gpuOnly, undefined);
+        } finally {
+            setGpuOnlyListForTests(null);
+        }
+    });
+
+    test("tela par que fica ímpar no meio: para com a mensagem da captura (o H.265 sozinho na lista não aguenta); sem ninguém pela placa, segue", async () => {
+        await start(1920, 1080, screenOptions());
+        // por funcao: o TypeScript guardaria o null do assert de cima
+        const live = () => rt.local;
+        await watcher("viraimpar");
+        resizeCapture(1366, 768);
+        await seconds(rig, 1);
+        assert.ok(live(), "par: nada");
+        const since = logMark();
+        resizeCapture(1365, 768);
+        await seconds(rig, 1);
+        assert.ok(!live());
+        assert.equal(getState().lastError, FAILED_TEXT);
+        assert.ok(since().includes("A captura passou para 1365x768 (ímpar) e a placa de vídeo só aceita tamanho par"), since().join("\n"));
+
+        await start(1920, 1080, screenOptions());
+        resizeCapture(1365, 768);
+        await seconds(rig, 1);
+        assert.ok(live(), "ninguém assistindo");
+        assert.equal(live()!.onlyVp9, true, "mas ninguém entra pela placa nesta captura");
+        stopStreaming();
+
+        pluginSettings.set("codec", "vp9");
+        try {
+            await start(1920, 1080, screenOptions());
+            const v = await watcher("viravp9");
+            resizeCapture(1365, 768);
+            await seconds(rig, 1);
+            assert.ok(live()?.viewers.has(v.peerId), "em VP9 o ímpar não derruba ninguém");
+        } finally {
+            pluginSettings.set("codec", "h265");
+        }
     });
 });
 
@@ -620,15 +711,17 @@ describe("H.265: o WebRTC não pode reduzir a resolução sozinho (degradationPr
 describe("acerto do tamanho: culpa do H.265", () => {
     const BOTH = { v: 1, h264High: true, h265: true };
     const suspect = () => (pluginSettings.get("hwH265Probe") as { suspect?: unknown; }).suspect;
-    const h265 = videoSenderStats({ mimeType: "video/H265", encoderImplementation: NVENC_HEVC, powerEfficientEncoder: true, framesEncoded: 600, bytesSent: 900_000, frameWidth: 1224, frameHeight: 804 });
-    const h264 = videoSenderStats({ mimeType: "video/H264", codecFmtp: fmtp("640032"), encoderImplementation: NVENC, powerEfficientEncoder: true, framesEncoded: 900, bytesSent: 1_500_000, frameWidth: 1224, frameHeight: 804 });
+    /** saindo normalmente: cada leitura traz mais quadros (parado, seria o envio mudo) */
+    let n = 0;
+    const h265 = () => videoSenderStats({ mimeType: "video/H265", encoderImplementation: NVENC_HEVC, powerEfficientEncoder: true, framesEncoded: 600 + ++n, bytesSent: 900_000 + n * 1000, frameWidth: 1224, frameHeight: 804 });
+    const h264 = () => videoSenderStats({ mimeType: "video/H264", codecFmtp: fmtp("640032"), encoderImplementation: NVENC, powerEfficientEncoder: true, framesEncoded: 900, bytesSent: 1_500_000, frameWidth: 1224, frameHeight: 804 });
 
     /** Um espectador em H.265 numa janela 1219x800 que ha `secs` segundos mudou de tamanho e cai para o H.264 (o WebRTC trocou). */
     async function drop(name: string, secs: number) {
         await start(1200, 800);
         const v = await watcher(name, BOTH);
         let stats = h265;
-        v.sender.stats = () => stats;
+        v.sender.stats = () => stats();
         resize(1200, 800);
         await seconds(rig, 1);
         resize(1219, 800);
@@ -659,7 +752,7 @@ describe("acerto do tamanho: culpa do H.265", () => {
         await start(1920, 1080);
         const v = await watcher("iguais", BOTH);
         let stats = h265;
-        v.sender.stats = () => stats;
+        v.sender.stats = () => stats();
         resize(1920, 1080);
         await seconds(rig, 7);
         const since = logMark();

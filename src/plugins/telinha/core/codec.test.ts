@@ -17,7 +17,7 @@ import {
     isForeignEncoder, isOffHardwareAv1, isOffHardwareH265, isSoftwareH264, isTransientSoftwareH264, type LocalCodecCaps, measureLocalCaps, noteH264Fallback, pickNegotiatedCodec, probeLocalCaps,
     setH264HighProbeOk, softwareFallback, sortCodecs, whyNoHigh, whyNoHwOnlyHere
 } from "./codec";
-import { h264ProfileLevelId, h264Rank, mungeRemoteSdp } from "./sdp";
+import { h264ProfileLevelId, h264Rank, mungeRemoteSdp, setGpuOnlyListForTests } from "./sdp";
 
 type Codec = RTCRtpCodec;
 
@@ -753,7 +753,7 @@ describe("Discord sem H.264 (1.0.9269 no Windows, sem o OpenH264): o automatico 
     const NO_H265 = { h264HwDecode: true, hwDecode: { v: 1, h264High: true } };
     const OLD = "o espectador não anuncia H.265 por hardware (não tem, ou é uma versão antiga do Telinha)";
     const AUTO_H265 = "automático: este Discord não oferece H.264 → H.265 pela placa (H.265 por hardware nos dois lados, com a sonda do H.265 ok; "
-        + "sem reserva H.264 na placa; o VP9 logo depois na negociação)";
+        + "sem reserva H.264 na placa para este espectador)";
     const OFF = "a placa de vídeo está desligada neste PC (travou ou sonda rodando), e o H.265 vai junto";
 
     test("h264Unavailable: so com a lista do sender medida (nao vazia) e sem H.264", () => {
@@ -762,7 +762,18 @@ describe("Discord sem H.264 (1.0.9269 no Windows, sem o OpenH264): o automatico 
         assert.ok(!h264Unavailable(noH264({ sendable: new Set() })), "lista desconhecida: nunca 'sem H.264'");
     });
 
-    test("automatico com o H.265 da placa ok nos dois lados: H.265, sem reserva H.264 (o VP9 vem logo depois na negociacao)", () => {
+    test("com a lista curta desligada, o motivo volta a dizer que o VP9 vem logo depois na negociacao", () => {
+        setGpuOnlyListForTests(false);
+        try {
+            assert.match(chooseCodec(VIEWER, "auto", noH264()).reason, /; sem reserva H\.264 na placa; o VP9 logo depois na negociação\)$/);
+            // sem VP9 neste cliente: o motivo nao promete o VP9
+            assert.match(chooseCodec(VIEWER, "auto", noH264({ sendable: new Set(["vp8", "h265"]) })).reason, /; sem reserva H\.264 na placa para este espectador\)$/);
+        } finally {
+            setGpuOnlyListForTests(null);
+        }
+    });
+
+    test("automatico com o H.265 da placa ok nos dois lados: H.265, sem reserva H.264", () => {
         assert.deepEqual(chooseCodec(VIEWER, "auto", noH264()), { codec: "h265", reason: AUTO_H265 });
         // quem decodifica H.264 por software mas H.265 na placa tambem recebe H.265
         assert.deepEqual(chooseCodec({ h264HwDecode: false, hwDecode: { v: 1, h265: true } }, "auto", noH264()), { codec: "h265", reason: AUTO_H265 });
@@ -787,7 +798,7 @@ describe("Discord sem H.264 (1.0.9269 no Windows, sem o OpenH264): o automatico 
 
     test("H.265 fixado sem H.264: vai, sem reserva H.264; sem as redes de seguranca, o automatico deste Discord (VP9)", () => {
         assert.deepEqual(chooseCodec(VIEWER, "h265", noH264()), {
-            codec: "h265", reason: "fixado nas configurações (H.265 por hardware nos dois lados, com a sonda do H.265 ok; sem reserva H.264 na placa; o VP9 logo depois na negociação)"
+            codec: "h265", reason: "fixado nas configurações (H.265 por hardware nos dois lados, com a sonda do H.265 ok; sem reserva H.264 na placa para este espectador)"
         });
         assert.deepEqual(chooseCodec(NO_H265, "h265", noH264()), { codec: "vp9", reason: `H.265 fixado nas configurações, mas ${OLD} → automático: este Discord não oferece H.264 → VP9` });
         assert.deepEqual(chooseCodec(VIEWER, "h264", noH264()), { codec: "vp9", reason: "H264 (configurações) indisponível neste cliente → VP9" });

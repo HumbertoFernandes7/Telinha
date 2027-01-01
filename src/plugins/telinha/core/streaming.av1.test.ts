@@ -109,8 +109,8 @@ test("AV1 fixado: so para quem anuncia AV1 na placa (com o High de reserva); a v
     const both = await watcher("ambos", BOTH);
     const old = await watcher("antes", { v: 1, h264High: true, h265: true });
     const lines = since();
-    assert.deepEqual(plan(both.peerId), { codec: "av1", h264Profile: "640032", h264Backup: "42001f", bitrate: undefined, label: undefined });
-    assert.deepEqual(plan(old.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(both.peerId), { codec: "av1", h264Profile: "640032", h264Backup: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(old.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
     assert.ok(lines.includes(`Enviando para ${both.label}: codec AV1 (fixado nas configurações (AV1 por hardware nos dois lados: este PC codifica AV1 na placa, `
         + "com a sonda do AV1 ok, e o espectador decodifica AV1 na placa; reserva H.264 perfil 640032/42001f))"), lines.join("\n"));
     assert.ok(lines.some(l => l.startsWith(`Enviando para ${old.label}: codec H264 (AV1 fixado nas configurações, mas o espectador não anuncia AV1 por hardware `)), lines.join("\n"));
@@ -120,7 +120,7 @@ test("AV1 fixado: so para quem anuncia AV1 na placa (com o High de reserva); a v
 test("no automatico, nunca AV1 (nem com tudo ok): o High de antes", async () => {
     pluginSettings.set("codec", "auto");
     const v = await watcher("auto", BOTH);
-    assert.deepEqual(plan(v.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(v.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
 });
 
 test("Codificando para: o AV1 negociado, com o nivel e o perfil (sem os x-google-*), na placa", async () => {
@@ -361,7 +361,7 @@ test("o outro lado nao negociou AV1 (H.264 no ar, o AV1 nem na lista negociada):
     await seconds(rig, 2);
     const lines = since();
     assert.ok(lines.includes(`${v.label} não negociou AV1: o vídeo para ele vai em H264 (a reserva); nada fica marcado neste PC`), lines.join("\n"));
-    assert.deepEqual(plan(v.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(v.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
     assert.equal(av1ProbeRecord()?.verdict, "ok");
     assert.equal(getLocalCaps().av1ProbeOk, true);
 });
@@ -413,7 +413,7 @@ test("quem assiste nao decodificou o AV1 e pediu VP9: vai a reserva H.264 so par
 
 test("AV1 com o Baseline da placa de reserva (o espectador decodifica H.264 por software) fora da placa antes de soltar algo (checkStall): envio parado grava na hora (sem a contagem leve), vai o H.264 Baseline da placa", async () => {
     const v = await watcher("semres", { v: 1, av1: true }, false);
-    assert.deepEqual(plan(v.peerId), { codec: "av1", h264Profile: "42001f", bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(v.peerId), { codec: "av1", h264Profile: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
     let source = 0;
     v.sender.stats = () => videoSenderStats({ mimeType: "video/AV1", powerEfficientEncoder: false, encoderImplementation: "libaom", framesEncoded: 0, bytesSent: 0, sourceFrames: (source += 60), sourceFps: 60 });
     const since = logMark();

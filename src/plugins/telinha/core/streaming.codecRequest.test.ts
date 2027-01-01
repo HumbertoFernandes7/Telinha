@@ -64,9 +64,10 @@ function senderStats(hw: boolean, capture: Capture) {
         const now = rig.clock.now();
         frames += (now - at) / 1000 * (capture.fps ?? 0);
         at = now;
+        // o que a captura entrega sai (parado com ela andando seria o envio mudo: streaming.ts → checkMuted)
         return videoSenderStats({
-            mimeType: hw ? "video/H264" : "video/VP9", encoderImplementation: hw ? NVENC : "libvpx", powerEfficientEncoder: hw, framesEncoded: 600,
-            bytesSent: 5_000_000, sourceFrames: capture.fps == null ? null : Math.floor(frames + 1e-9), sourceFps: capture.fps
+            mimeType: hw ? "video/H264" : "video/VP9", encoderImplementation: hw ? NVENC : "libvpx", powerEfficientEncoder: hw, framesEncoded: 600 + Math.floor(frames),
+            bytesSent: 5_000_000 + Math.floor(frames) * 1000, sourceFrames: capture.fps == null ? null : Math.floor(frames + 1e-9), sourceFps: capture.fps
         });
     };
 }

@@ -569,6 +569,8 @@ export interface VideoSenderStatsInit {
     /** candidate pair (bits per second); null = not reported */
     availableOutgoingBitrate?: number | null;
     currentRoundTripTime?: number;
+    /** candidate pair: ICE check responses received so far; absent = not reported */
+    responsesReceived?: number | null;
     localCandidateType?: string;
     remoteCandidateType?: string;
     /** more outbound-rtp counters (the stats log reads them); each one is left out unless given */
@@ -634,6 +636,7 @@ export function videoSenderStats(init: VideoSenderStatsInit = {}): StatsEntry[] 
         {
             id: "CP01", type: "candidate-pair", state: "succeeded", nominated: true, localCandidateId: "IL01", remoteCandidateId: "IR01",
             currentRoundTripTime: init.currentRoundTripTime ?? 0.02,
+            ...(init.responsesReceived != null ? { responsesReceived: init.responsesReceived } : {}),
             ...(init.availableOutgoingBitrate != null ? { availableOutgoingBitrate: init.availableOutgoingBitrate } : {})
         },
         { id: "IL01", type: "local-candidate", candidateType: init.localCandidateType ?? "host" },

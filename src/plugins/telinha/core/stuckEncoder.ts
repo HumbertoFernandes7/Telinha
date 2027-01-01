@@ -176,6 +176,11 @@ export const STUCK_NOTICE_AV1 = "A placa de vídeo travou com AV1. Para não tra
 /** O aviso quando o envio travou ao comecar sem o encoder ser identificado (nada fica marcado): nao culpa codec nenhum. */
 export const stuckNoticeUnknown = (label: string) => `A transmissão para ${label} travou ao começar. Para não travar o Discord, o Telinha não mexe mais nela. `
     + "Reinicie o Discord (feche por completo e abra de novo) para transmitir de novo.";
+/** O aviso de um envio que nao comecou com outro pela placa andando: ela esta cheia, nao travou (nada fica marcado). */
+export const gpuFullNotice = (name: string) => `A placa de vídeo não deu conta de mais um vídeo, e ${name} ficou sem imagem. Quem já assistia continua. `
+    + "Para ele poder assistir, reinicie o Discord (feche por completo e abra de novo).";
+/** O aviso de um envio que parou no meio (streaming.ts → checkMuted), com o nome de todos em que isso aconteceu. */
+export const mutedNotice = (names: string) => `O vídeo para ${names} parou e só volta depois que você reiniciar o Discord (feche por completo e abra de novo).`;
 /** O mesmo aviso com o codec fixado em H.264 nas configuracoes (ai o automatico nao vale). */
 export const STUCK_NOTICE_PINNED = "A placa de vídeo travou com H.264. Para não travar o Discord, o Telinha não mexe mais nesta transmissão. "
     + "Reinicie o Discord (feche por completo e abra de novo) para transmitir de novo. O formato de vídeo está fixado em H.264, mas o H.264 da placa "

@@ -110,8 +110,8 @@ test("H.265 fixado: so para quem anuncia H.265 na placa (com o High de reserva);
     const both = await watcher("ambos", BOTH);
     const v033 = await watcher("v033", { v: 1, h264High: true });
     const lines = since();
-    assert.deepEqual(plan(both.peerId), { codec: "h265", h264Profile: "640032", h264Backup: "42001f", bitrate: undefined, label: undefined });
-    assert.deepEqual(plan(v033.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(both.peerId), { codec: "h265", h264Profile: "640032", h264Backup: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(v033.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
     assert.ok(lines.includes(`Enviando para ${both.label}: codec H265 (fixado nas configurações (H.265 por hardware nos dois lados: este PC codifica H.265 na placa, `
         + "com a sonda do H.265 ok, e o espectador decodifica H.265 na placa; reserva H.264 perfil 640032/42001f))"), lines.join("\n"));
     assert.ok(lines.some(l => l.startsWith(`Enviando para ${v033.label}: codec H264 (H.265 fixado nas configurações, mas o espectador não anuncia H.265 por hardware `
@@ -123,7 +123,7 @@ test("no automatico, nunca H.265 (nem com tudo ok): o High de antes", async () =
     pluginSettings.set("codec", "auto");
     try {
         const v = await watcher("auto", BOTH);
-        assert.deepEqual(plan(v.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", bitrate: undefined, label: undefined });
+        assert.deepEqual(plan(v.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
         assert.ok(stuckEncoderDiagnostics().includes("H.265 fixado desligado (o formato de vídeo não está em H.265)"));
     } finally {
         pluginSettings.set("codec", "h265");
@@ -149,7 +149,7 @@ test("o outro lado nao negociou H.265 (H.264 no ar, o H.265 nem na lista negocia
     const lines = since();
     assert.ok(lines.includes(`${v.label} não negociou H.265: o vídeo para ele vai em H264 (a reserva); nada fica marcado neste PC`), lines.join("\n"));
     assert.ok(lines.includes(`Codificando para ${v.label}: video/H264 perfil 640032 (${NVENC}, hardware)`), "sem aviso de codec inesperado");
-    assert.deepEqual(plan(v.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(v.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
     assert.equal(h265ProbeRecord()?.verdict, "ok");
     assert.equal(getLocalCaps().h265ProbeOk, true);
 });
@@ -514,7 +514,7 @@ test("H.265 fixado, espectador sem H.264 na placa (reserva Baseline da placa): o
         };
         const a = await make("semres264");
         const b = await make("semresvp8");
-        assert.deepEqual(plan(a.peerId), { codec: "h265", h264Profile: "42001f", bitrate: undefined, label: undefined });
+        assert.deepEqual(plan(a.peerId), { codec: "h265", h264Profile: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
         a.sender.stats = videoSenderStats({ mimeType: "video/H264", codecFmtp: fmtp("42001f"), encoderImplementation: NVENC, powerEfficientEncoder: true, framesEncoded: 600, bytesSent: 900_000 });
         b.sender.stats = videoSenderStats({ mimeType: "video/VP8", encoderImplementation: "libvpx", powerEfficientEncoder: false, framesEncoded: 600, bytesSent: 900_000 });
         const since = logMark();

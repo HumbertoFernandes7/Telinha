@@ -89,6 +89,8 @@ export interface LocalCapture {
      * original NUNCA vai para um envio: um quadro impar para o H.265 da placa e derruba o Discord
      */
     even?: EvenTrack | null;
+    /** os quadros podem chegar impares e nao ha acerto (even): so o VP9 escolhido na mao pode ir (streaming.ts → sendTo) */
+    onlyVp9?: boolean;
     source: CaptureSource;
     quality: Quality;
     info: StreamInfo;

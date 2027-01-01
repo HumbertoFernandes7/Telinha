@@ -15,6 +15,13 @@
 //   injeta x-google-start/max-bitrate (em todas as de video) + opus estereo (ver sdp.ts). Isso garante o codec mesmo
 //   quando quem oferta e o outro lado (ex.: os dois transmitindo um para o outro, transceiver reaproveitado)
 //   e corta a rampa inicial de bitrate (~12 s de 320x180 ate 720p no spike).
+// - a lista curta (sdp.ts → GPU_ONLY_LIST, SendPlan.gpuOnly): num envio que tem que sair da placa, a descricao remota so
+//   fica com o codec decidido, entao o WebRTC nao tem para onde trocar sozinho. Vale para a resposta dele (so muda o que
+//   nos enviamos) e para a oferta dele. Os dois transmitindo um para o outro dividem a mesma m-section (o addTrack reaproveita
+//   o transceiver), e a nossa resposta sai da oferta: por isso a nossa oferta leva uma marca com o codec que enviamos
+//   (sdp.ts → addGpuMarks, posta no `localDescription` que o Trystero sinaliza), e quem recebe deixa os dois. Sem a marca a
+//   oferta fica inteira. A marca sai do SDP antes do setRemoteDescription. O codec decidido ausente do outro lado:
+//   PcHooks.codecMissing, antes de aplicar (nada e enviado).
 // - candidatos pelo Teredo (core/teredo.ts → TeredoFilter): o Trystero manda os nossos candidatos um a um pelo
 //   `onicecandidate` (trickle) e o SDP de cada renegociacao pelo `localDescription`, e aplica os do outro lado com
 //   addIceCandidate e setRemoteDescription. Os quatro passam por aqui: um candidato pelo Teredo so sai ou entra quando nao
@@ -47,7 +54,7 @@
 
 import { applyCodecPreferences } from "./codec";
 import { errorText, log, logThrottled } from "./log";
-import { mungeRemoteSdp, type VideoCodecName } from "./sdp";
+import { addGpuMarks, mungeRemoteSdp, takeGpuMarks, type VideoCodecName, videoMidsOf } from "./sdp";
 import { TEREDO_RESCUE_MS, TeredoFilter } from "./teredo";
 
 export interface SendPlan {
@@ -57,6 +64,8 @@ export interface SendPlan {
     h264Profile?: string | null;
     /** H.264 High: o Baseline da placa logo depois do High (CodecDecision.h264Backup) */
     h264Backup?: string | null;
+    /** o envio tem que sair da placa: so o codec decidido fica na lista (sdp.ts → RemoteSdpPlan.gpuOnly) */
+    gpuOnly?: boolean;
     bitrate: { startKbps: number; maxKbps: number; } | null;
     /** nome do peer para os logs */
     label: string;
@@ -65,6 +74,8 @@ export interface SendPlan {
 export interface PcHooks {
     /** Plano de envio para o peer desta RTCPeerConnection, ou null se nao enviamos nada para ele. */
     planFor(pc: RTCPeerConnection): SendPlan | null;
+    /** gpuOnly: o outro lado nao oferece o codec decidido. Chamado ANTES de aplicar a descricao: quem recebe tira o envio na hora */
+    codecMissing?(pc: RTCPeerConnection): void;
 }
 
 let hooks: PcHooks | null = null;
@@ -126,23 +137,36 @@ function prepareLocalDescription(pc: RTCPeerConnection) {
     }
 }
 
-function mungeRemoteDescription(pc: RTCPeerConnection, description: RTCSessionDescriptionInit): RTCSessionDescriptionInit {
+/** Os mids em que enviamos `kind` nesta conexao (um transceiver ainda sem mid fica de fora). */
+const sendingMids = (pc: RTCPeerConnection, kind: "audio" | "video") =>
+    new Set(sendingTransceivers(pc, kind).map(t => t.mid).filter((m): m is string => !!m));
+
+/** `marks`: as marcas que vieram na descricao (sdp.ts → takeGpuMarks, ja fora dela). */
+function mungeRemoteDescription(pc: RTCPeerConnection, description: RTCSessionDescriptionInit, marks: ReadonlyMap<string, VideoCodecName>): RTCSessionDescriptionInit {
     if (!description?.sdp || (description.type !== "offer" && description.type !== "answer" && description.type !== "pranswer")) return description;
     const plan = hooks?.planFor(pc);
     if (!plan) return description;
 
-    const mids = (kind: "audio" | "video") => new Set(sendingTransceivers(pc, kind).map(t => t.mid).filter((m): m is string => !!m));
-    const videoMids = mids("video");
-    const audioMids = mids("audio");
+    const offer = description.type === "offer";
+    let videoMids = sendingMids(pc, "video");
+    // a oferta dele chega com o nosso envio decidido mas ainda sem m-section (a faixa sem mid, ou ainda sendo posta): ele vai
+    // reaproveitar uma das dele, e nao da para saber qual. Vale para todas as de video
+    if (offer && plan.gpuOnly && !videoMids.size) videoMids = videoMidsOf(description.sdp);
+    const audioMids = sendingMids(pc, "audio");
     // a banda vai em toda m-section de video, enviando ou nao (sdp.ts → RemoteSdpPlan.bitrate)
     if (!videoMids.size && !audioMids.size && !plan.bitrate) return description;
 
-    const result = mungeRemoteSdp(description.sdp, { videoMids, audioMids, codec: plan.codec, h264Profile: plan.h264Profile, h264Backup: plan.h264Backup, bitrate: plan.bitrate });
+    const result = mungeRemoteSdp(description.sdp, {
+        videoMids, audioMids, codec: plan.codec, h264Profile: plan.h264Profile, h264Backup: plan.h264Backup, bitrate: plan.bitrate,
+        gpuOnly: plan.gpuOnly, ...(offer ? { offerMarks: marks } : {})
+    });
     const summary = [...result.changes, ...result.notes].join("; ");
     if (summary && loggedMunge.get(pc) !== summary) {
         loggedMunge.set(pc, summary);
         log.info(`${plan.label}: SDP remoto (${description.type}) ajustado — ${summary}`);
     }
+    // com outra oferta nossa ja marcada (renegotiate), esta negociacao ainda era do codec de antes: quem decide e a proxima
+    if (result.missing && !renegotiateAfter.has(pc)) hooks?.codecMissing?.(pc);
     return result.changes.length ? { type: description.type, sdp: result.sdp } : description;
 }
 
@@ -183,12 +207,57 @@ function armRescue(pc: RTCPeerConnection) {
     }, TEREDO_RESCUE_MS));
 }
 
-/** O SDP dos nossos candidatos que vai para o outro lado, sem os pelo Teredo que tem outro caminho. */
+/**
+ * Refaz a negociacao com este peer porque o plano de envio mudou (streaming.ts → switchSendCodec): com a lista curta, o
+ * codec novo nao esta nela, e so a resposta dele a uma oferta nossa a troca. Quem oferta e o handler que o Trystero poe em
+ * onnegotiationneeded, como se o Chromium tivesse pedido (ele mesmo o chama assim): a colisao de ofertas segue a regra dele.
+ * Com uma negociacao no meio (a nossa oferta saiu com a marca do codec de antes, ou a dele entrou com a lista de antes), a
+ * nova vai quando ela acabar.
+ */
+export function renegotiate(pc: RTCPeerConnection) {
+    if (contained.has(pc)) return;
+    if (pc.signalingState === "stable") offerSoon(pc);
+    else renegotiateAfter.add(pc);
+}
+
+/** conexoes no meio de uma negociacao com o plano antigo (renegotiate): a oferta nova vai depois dela */
+const renegotiateAfter = new WeakSet<RTCPeerConnection>();
+
+/** A oferta que ficou esperando (renegotiateAfter), quando `done` (a ultima descricao da negociacao no meio) for aplicada. */
+function thenRenegotiate(pc: RTCPeerConnection, done: Promise<void>): Promise<void> {
+    if (!renegotiateAfter.has(pc)) return done;
+    return done.then(() => {
+        if (pc.signalingState !== "stable") return;
+        renegotiateAfter.delete(pc);
+        offerSoon(pc);
+    });
+}
+
+/** Num setTimeout: o Trystero le o localDescription (a resposta que ainda vai mandar) logo depois do setLocalDescription. */
+function offerSoon(pc: RTCPeerConnection) {
+    setTimeout(() => {
+        if (pc.signalingState === "stable" && !contained.has(pc)) pc.onnegotiationneeded?.(new Event("negotiationneeded"));
+    }, 0);
+}
+
+/** A nossa oferta com a marca do codec que enviamos pela placa (sdp.ts → addGpuMarks), so no que e sinalizado. */
+function markedLocal(pc: RTCPeerConnection, d: RTCSessionDescription): string {
+    if (d.type !== "offer") return d.sdp;
+    try {
+        const plan = hooks?.planFor(pc);
+        return plan?.gpuOnly ? addGpuMarks(d.sdp, sendingMids(pc, "video"), plan.codec) : d.sdp;
+    } catch (e) {
+        logThrottled("pc-mark", "warn", "Falha ao marcar o codec na oferta (vai sem a marca): " + errorText(e));
+        return d.sdp;
+    }
+}
+
+/** O SDP que vai para o outro lado: sem os nossos candidatos pelo Teredo que tem outro caminho, e com a marca (markedLocal). */
 function filteredLocal(pc: RTCPeerConnection, d: RTCSessionDescription | null): RTCSessionDescription | null {
     if (!d?.sdp) return d;
-    let { sdp } = d;
+    let sdp = markedLocal(pc, d);
     try {
-        sdp = teredoOf(pc).filterSdp(d.sdp, "local");
+        sdp = teredoOf(pc).filterSdp(sdp, "local");
     } catch (e) {
         logThrottled("pc-teredo-local", "warn", "Falha ao filtrar os candidatos do SDP local (usando o original): " + errorText(e));
     }
@@ -251,14 +320,19 @@ export function getPeerConnectionClass(): typeof RTCPeerConnection {
                     logThrottled("pc-local", "warn", "Falha ao preparar a preferência de codec: " + errorText(e));
                 }
             }
-            return super.setLocalDescription(description);
+            const done = super.setLocalDescription(description);
+            // (o rollback e o comeco da negociacao dele, nao o fim da nossa)
+            return description?.type === "rollback" ? done : thenRenegotiate(this, done);
         }
 
         override setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> {
             if (contained.has(this)) return refuseNegotiation("setRemoteDescription");
+            // a marca do outro lado sai sempre, tambem do original: o Chromium nunca a ve
+            const { sdp: clean, marks } = takeGpuMarks(description?.sdp ?? "");
+            if (description?.sdp && clean !== description.sdp) description = { type: description.type, sdp: clean };
             let munged = description;
             try {
-                munged = mungeRemoteDescription(this, description);
+                munged = mungeRemoteDescription(this, description, marks);
             } catch (e) {
                 logThrottled("pc-munge", "warn", "Falha ao ajustar o SDP remoto (usando o original): " + errorText(e));
             }
@@ -271,11 +345,11 @@ export function getPeerConnectionClass(): typeof RTCPeerConnection {
             } catch (e) {
                 logThrottled("pc-teredo-remote-sdp", "warn", "Falha ao filtrar os candidatos do SDP remoto (usando o original): " + errorText(e));
             }
-            if (munged === description) return super.setRemoteDescription(description);
-            return super.setRemoteDescription(munged).catch(e => {
+            if (munged === description) return thenRenegotiate(this, super.setRemoteDescription(description));
+            return thenRenegotiate(this, super.setRemoteDescription(munged).catch(e => {
                 log.warn("O Chromium recusou o SDP ajustado; aplicando o original: " + errorText(e));
                 return super.setRemoteDescription(description);
-            });
+            }));
         }
 
         /** Contida: nao fecha (fechar desmonta o envio travado e trava o Discord). Ver o topo. */

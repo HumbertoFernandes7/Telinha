@@ -5,7 +5,7 @@
  */
 
 // H.265 no envio num Discord sem H.264 no sender (1.0.9269 no Windows, sem o OpenH264), no AUTOMATICO: o H.265 da placa vai
-// sem reserva H.264 (so o VP9 logo depois na negociacao). Regra do dono (19/12): no meio da live, sem outro formato pela
+// sem reserva H.264. Regra do dono (19/12): no meio da live, sem outro formato pela
 // placa, quem assiste SAI da live (aviso dos dois lados) em vez de ir sozinho para o VP9 por software; com o VP9 escolhido
 // na mao em "Formato de vídeo", ele vai para o VP9. A culpa do H.265 (noteHwOnlySendFailure) segue como sempre.
 // Rodar:  pnpm test:file src/plugins/telinha/core/streaming.h265NoH264.test.ts  (todos: pnpm test:unit)
