@@ -223,11 +223,13 @@ describe("acerto do tamanho: quando liga", () => {
         });
     }
 
-    test("a regra da tela: direto só se é par e cabe com folga no limite, ou é o tamanho exato dele a partir de 1080p", () => {
+    test("a regra da tela: a par vai direto a partir de 1080p (ultrawide e em pé também); em 720p, só a que cabe com folga", () => {
         for (const [width, height, quality, direct] of [
             [1920, 1080, "1080p60", true], [2560, 1440, "1440p60", true], [1366, 768, "1080p60", true], [1920, 1080, "1440p60", true],
-            [1280, 720, "720p60", false], [405, 720, "720p60", false], [608, 1080, "1080p60", false], [608, 1080, "720p60", false],
-            [1728, 1080, "1080p60", false], [1920, 804, "1080p60", false], [2560, 1067, "1440p60", false], [1365, 768, "1080p60", false]
+            [1280, 720, "720p60", false], [405, 720, "720p60", false], [608, 1080, "1080p60", true], [608, 1080, "720p60", false],
+            [1728, 1080, "1080p60", true], [1920, 804, "1080p60", true], [2560, 1080, "1440p60", true], [2560, 1072, "1440p60", true],
+            [2560, 1067, "1440p60", false], [1365, 768, "1080p60", false], [1920, 1080, "720p60", false], [1024, 600, "720p60", true], [1280, 536, "720p60", false],
+            [2560, 1440, "1080p60", false]
         ] as const) assert.equal(screenGoesDirect({ width, height }, QUALITY[quality]), direct, `${width}x${height} em ${quality}`);
     });
 
@@ -295,7 +297,7 @@ describe("acerto do tamanho: quando liga", () => {
     // pares no comeco, mas reduzidos pelo limite da qualidade: o jogo troca a resolucao no meio (1920x1080 → 1360x768), ou o
     // Chromium reaproveita a captura da qualidade de antes (1080p → 720p na tela em pe do dono: o 1o quadro veio 608x1080)
     for (const [quality, asked, first, then] of [
-        ["720p60", [1280, 720], [1280, 720], [1275, 720]], ["720p60", [1280, 720], [608, 1080], [405, 720]], ["1080p60", [1920, 1080], [1728, 1080], [1687, 1080]]
+        ["720p60", [1280, 720], [1280, 720], [1275, 720]], ["720p60", [1280, 720], [608, 1080], [405, 720]], ["1080p60", [1920, 1080], [2560, 1440], [1687, 1080]]
     ] as const) {
         test(`tela em ${quality} que começa par em ${first.join("x")} e passa para ${then.join("x")} no meio: a peça já está ligada e a live não para`, async () => {
             fake.firstFrame = { width: first[0], height: first[1] };

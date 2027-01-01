@@ -304,15 +304,16 @@ function sourceSizeOf(local: LocalCapture): { width: number; height: number; } {
 const oddSize = (width = 0, height = 0) => width % 2 !== 0 || height % 2 !== 0;
 
 /**
- * Tela com a captura por textura: pode ir direto, sem o acerto do tamanho (core/evenTrack.ts)? `real` = o 1o quadro. So se e
- * par e nada indica que o limite da qualidade a reduz (reduzida, ela para em qualquer tamanho, par ou impar, e muda quando o
- * jogo troca a resolucao): cabe com folga no limite, ou e o tamanho exato dele a partir de 1080p (a tela cheia comum, sem o
- * custo do Worker). Em 720p o exato nao basta: 1920x1080 chega 1280x720, e o jogo em 1360x768, 1275x720.
+ * Tela com a captura por textura: pode ir direto, sem o acerto do tamanho (core/evenTrack.ts)? `real` = o 1o quadro. Par e
+ * dentro do limite da qualidade, a partir de 1080p: sim, como na 0.4.18 (a tela cheia comum e o ultrawide, sem o custo do
+ * Worker; nenhuma resolucao comum de jogo sai impar nesses limites). Em 720p, so se cabe com folga: encostada no limite, ela e
+ * reduzida, e o jogo que troca a resolucao no meio a deixa impar (1920x1080 chega 1280x720, e 1360x768, 1275x720).
  */
 export function screenGoesDirect(real: FrameSize, limit: { width: number; height: number; }): boolean {
     if (oddSize(real.width, real.height)) return false;
-    return (real.width < limit.width && real.height < limit.height)
-        || (real.width === limit.width && real.height === limit.height && limit.height >= 1080);
+    return limit.height >= 1080
+        ? real.width <= limit.width && real.height <= limit.height
+        : real.width < limit.width && real.height < limit.height;
 }
 
 /**
