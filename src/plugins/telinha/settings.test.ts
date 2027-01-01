@@ -34,7 +34,7 @@ import { migrateAccessSettings, migrateCodecSettings, migrateGpuCaptureSettings,
 const STORED_KEYS = [
     "groupPassword", "rejectOutsiders", "defaultAccess", "requireVerifiedIdentity", "defaultResolution", "defaultFps", "autoQuality", "jitterCushion",
     "shareAudioByDefault", "playSounds", "codec", "codecStatus", "autoUpdate", "shareDiagnostics", "gpuCapture", "gpuPriorityMode", "captureBoostStatus",
-    "screenAudioChromium"
+    "screenAudioChromium", "liveServer", "liveServerAddress", "liveServerList", "liveServerInfo"
 ];
 
 describe("as opcoes", () => {
@@ -62,14 +62,17 @@ describe("as opcoes", () => {
             autoUpdate: true,
             shareDiagnostics: false,
             gpuCapture: true,
-            gpuPriorityMode: "realtime"
+            gpuPriorityMode: "realtime",
+            liveServer: false,
+            liveServerAddress: "",
+            liveServerInfo: { via: "direct" }
         });
     });
 
     test("toda opcao tem titulo e descricao em portugues na pagina do plugin (menos a linha de estado, que e um componente)", () => {
         for (const [key, def] of Object.entries(settings.def)) {
             if (!("displayName" in def)) {
-                assert.equal(def.type, OptionType.COMPONENT, key);
+                assert.ok(def.type === OptionType.COMPONENT || def.type === OptionType.CUSTOM, key);
                 continue;
             }
             assert.ok(def.displayName && def.displayName.length > 3, `${key}: displayName`);

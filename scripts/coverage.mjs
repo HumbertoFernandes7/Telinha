@@ -94,6 +94,8 @@ for (const name of readdirSync(RAW).filter(f => f.endsWith(".json"))) {
         }
         // identical, or a test variant with code appended (the loader's own offsets are unchanged)
         if (!copy.startsWith(source)) continue;
+        // a pasta trocou de versão depois que isto rodou (atualização, volta): os números são de outro texto
+        if (script.functions[0]?.ranges[0].endOffset !== copy.length) continue;
         script.url = pathToFileURL(join(LOADER, basename(path))).href;
         kept.push(script);
         moved++;

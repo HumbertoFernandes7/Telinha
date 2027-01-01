@@ -9,9 +9,9 @@
 // presenca; despacho para streaming/viewing.
 
 import {
-    ACTION_CODEC, ACTION_DIAG, ACTION_IDENTITY, ACTION_PRESENCE, ACTION_WATCH, APP_ID, type CodecRequestMessage, deriveRoomId, type DiagMessage,
+    ACTION_CODEC, ACTION_DIAG, ACTION_IDENTITY, ACTION_PRESENCE, ACTION_SERVER, ACTION_WATCH, APP_ID, type CodecRequestMessage, deriveRoomId, type DiagMessage,
     type HelloMessage, ICE_SERVERS, type IdentityMessage, isIdentityMessage, isPresenceMessage, parseCodecRequest, parseDiagMessage, parseHello,
-    parseWatchReply, parseWatchRequest, type PresenceMessage, PROTOCOL_VERSION, RELAY_URLS, sanitizePresence, type WatchActionMessage
+    parseWatchReply, parseWatchRequest, type PresenceMessage, PROTOCOL_VERSION, RELAY_URLS, sanitizePresence, type ServerMessage, type WatchActionMessage
 } from "@plugins/telinha/protocol";
 import { settings } from "@plugins/telinha/settings";
 import { resetState } from "@plugins/telinha/store";
@@ -28,6 +28,9 @@ import { errorText, log, logThrottled, shortId } from "./log";
 import { getNativeOrNull } from "./nativeApi";
 import { getPeerConnectionClass, setPcHooks } from "./peerConnection";
 import { computeAdmitted, me, selfHello, sendPresence } from "./presence";
+import { SERVER_SEND_RELEASED, TEST_SERVER } from "./server/flags";
+import { deliverServerAddress } from "./server/owner";
+import { canReceiveServerLive, checkEarlyAddresses, receiveServerMessage, receiveServerWatchReply } from "./server/wire";
 import * as streaming from "./streaming";
 import { startLocalCaps } from "./stuckEncoder";
 import { checkTeredoRoutes, TEREDO_CHECK_MS } from "./teredoWatch";
@@ -278,6 +281,7 @@ function joinNow(roomId: string, reason: string, identity: PreparedIdentity) {
         rt.diagAction = room.makeAction<DiagMessage>(ACTION_DIAG);
         rt.diagAction.onMessage = onDiag;
     }
+    openServerAction();
     room.onPeerJoin = onPeerJoin;
     room.onPeerLeave = onPeerLeave;
     room.onPeerStream = onPeerStream;
@@ -288,6 +292,16 @@ function joinNow(roomId: string, reason: string, identity: PreparedIdentity) {
     publish();
 }
 
+/**
+ * Acao "server" (protocol.ts, passo 12): em quem sabe receber (a medicao da placa pode acabar depois de entrar na sala)
+ * e, com uma das chaves ligada, em quem pode transmitir pelo servidor mesmo sem abrir H.265.
+ */
+function openServerAction() {
+    if (!rt.room || rt.serverAction || !(canReceiveServerLive() || TEST_SERVER || SERVER_SEND_RELEASED)) return;
+    rt.serverAction = rt.room.makeAction<ServerMessage>(ACTION_SERVER);
+    rt.serverAction.onMessage = onServer;
+}
+
 /** Sai da sala atual (parte sincrona agora; o leave() do Trystero fica encadeado em `leaving`). */
 function leaveRoom(reason: string) {
     const { room } = rt;
@@ -296,7 +310,7 @@ function leaveRoom(reason: string) {
     viewing.clearAll();
     diag.onDiagRoomClosing();
     rt.room = null;
-    rt.presenceAction = rt.watchAction = rt.identityAction = rt.codecAction = rt.diagAction = null;
+    rt.presenceAction = rt.watchAction = rt.identityAction = rt.codecAction = rt.diagAction = rt.serverAction = null;
     rt.certFingerprint = null;
     rt.peers.clear();
     helloByPeer.clear();
@@ -465,9 +479,22 @@ function onWatch(data: WatchActionMessage, { peerId }: { peerId: string; }) {
         }
         // resposta do transmissor a um pedido nosso (pending/denied/password); so mexe na sessao que assiste esse peer
         const reply = parseWatchReply(data);
-        if (reply) viewing.onWatchReply(peerId, reply);
+        if (reply?.op === "server") receiveServerWatchReply(peerId, reply);
+        else if (reply) viewing.onWatchReply(peerId, reply);
     } catch (e) {
         logThrottled(`watch-msg:${peerId}`, "warn", `Mensagem "watch" de ${peerLabel(peerId)} ignorada: ${errorText(e)}`);
+    }
+}
+
+/** Acao "server" (protocol.ts, passo 12): oferta, resposta, erro e endereco da live pelo servidor. */
+function onServer(data: ServerMessage, { peerId }: { peerId: string; }) {
+    // dado do peer e hostil: nada lanca para fora do handler do Trystero
+    try {
+        const entry = rt.peers.get(peerId);
+        if (!entry?.hello || entry.incompatible || isFake(entry)) return;
+        receiveServerMessage(peerId, data);
+    } catch (e) {
+        logThrottled(`server-msg:${peerId}`, "warn", `Mensagem "server" de ${peerLabel(peerId)} ignorada: ${errorText(e)}`);
     }
 }
 
@@ -688,7 +715,8 @@ function onVoiceStateUpdates({ voiceStates }: { voiceStates?: VoiceStateUpdate[]
 }
 
 function onCspViolation(e: SecurityPolicyViolationEvent) {
-    if (!RELAY_URLS.some(url => e.blockedURI?.startsWith(url))) return;
+    // fora da sala, quem abre os relays e so o uso do dia (server/usage.ts), que nunca aparece na tela
+    if (!rt.room || !RELAY_URLS.some(url => e.blockedURI?.startsWith(url))) return;
     logThrottled("csp", "error", `O CSP do Discord bloqueou um relay (${e.blockedURI}). Feche o Discord por completo e abra de novo.`, 60_000);
     setLastError("O Discord precisa ser fechado por completo (inclusive da bandeja) e aberto de novo para o Telinha se conectar.");
 }
@@ -700,6 +728,8 @@ function tick() {
     diag.tickDiagShare();
     if (tickCount % 2 === 0) viewing.sampleStats();
     if (rt.room && tickCount % (TEREDO_CHECK_MS / 1000) === 0) void checkTeredoRoutes();
+    checkEarlyAddresses();
+    deliverServerAddress();
 }
 
 function peerIdOfPc(pc: RTCPeerConnection): PeerId | null {
@@ -735,7 +765,9 @@ export function startSession() {
     diag.startDiagShare();
     // a placa de video que ja travou com H.264 neste PC (core/stuckEncoder.ts) entra antes da sonda de codecs
     void startLocalCaps(line => log.info(line)).then(() => {
-        if (active) sendPresence();
+        if (!active) return;
+        openServerAction();
+        sendPresence();
     });
 
     FluxDispatcher.subscribe("VOICE_CHANNEL_SELECT", onVoiceChannelSelect);

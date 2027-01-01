@@ -13,8 +13,17 @@ const PREFIX = "[Telinha]";
 const IPV4_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g;
 const IPV6_RE = /\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}\b|\b[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?\b/gi;
 
+// Live pelo servidor: o endereco dele (TL1-..., inteiro ou cortado), o do tunel de teste com o token depois do "#" e o
+// "Bearer x" do pedido tambem nunca vao para o log.
+const BEARER_RE = /\b(bearer\s+)[\w.~+/-]+=*/gi;
+const SERVER_ADDRESS_RE = /TL1-[\w-]+/g;
+const TUNNEL_ADDRESS_RE = /\bhttps?:\/\/(?:127\.0\.0\.1|localhost):\d+\/?#\S+/gi;
+/** chaves de video do servidor da live (32 hex) num JSON */
+const VIDEO_KEY_RE = /("(?:sobe|desce|up|down)"\s*:\s*")[0-9a-f]{32}(?![0-9a-f])/gi;
+
+/** Tira do texto os enderecos de rede (IPs e o do servidor da live, com o token dele) e as chaves de video. */
 export function stripIps(text: string): string {
-    return text.replace(IPV4_RE, "[ip]").replace(IPV6_RE, "[ip]");
+    return text.replace(TUNNEL_ADDRESS_RE, "[endereço]").replace(SERVER_ADDRESS_RE, "[endereço]").replace(BEARER_RE, "$1[token]").replace(VIDEO_KEY_RE, "$1[chave]").replace(IPV4_RE, "[ip]").replace(IPV6_RE, "[ip]");
 }
 
 // O que sai do PC no diagnostico compartilhado (core/diagShare.ts) passa tambem por estes: a pasta do usuario
@@ -30,7 +39,6 @@ const UNIX_USER_DIR_RE = /(\/(?:home|Users)\/)[^/\s"'<>]+/g;
 const JWT_RE = /\beyJ[\w-]{4,}\.[\w-]{4,}\.[\w-]*/g;
 const DISCORD_TOKEN_RE = /\b[\w-]{23,28}\.[\w-]{6}\.[\w-]{27,40}\b/g;
 const NAMED_SECRET_RE = /\b(access_token|refresh_token|id_token|client_secret|code_verifier)(["']?\s*[=:]\s*["']?)[^\s"'&,;]+/gi;
-const BEARER_RE = /\b(bearer\s+)[\w.~+/-]+=*/gi;
 /** menos o Client ID do app na linha da identidade (core/identity → localIdentityDiagnostics: "configurada (app <id>)") */
 const DISCORD_ID_RE = /(?<!\(app )\b\d{17,20}\b/g;
 /** a linha de streaming.ts → startStreaming; o nome vai ate o ultimo `" em <qualidade> com/sem áudio` (pode ter aspas) */

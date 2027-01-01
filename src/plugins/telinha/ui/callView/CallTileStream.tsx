@@ -361,7 +361,9 @@ function getStatus(session: ViewerSession, name: string): StatusInfo | null {
         case "waiting-first-frame":
             return { title: "Aguardando a primeira imagem…", spinner: true };
         case "playing":
-            return session.stream ? null : { title: "Aguardando a primeira imagem…", spinner: true };
+            if (!session.stream) return { title: "Aguardando a primeira imagem…", spinner: true };
+            // a live pelo servidor caiu e esta voltando: a ultima imagem continua atras do aviso
+            return session.error ? { title: session.error, spinner: true } : null;
         case "ended":
             return { title: "A transmissão terminou", finished: true };
         case "error":
@@ -591,7 +593,8 @@ function WatchBadge({ peer }: { peer: RemotePeer; }) {
 function LocalPreview({ viewers }: { viewers: number; }) {
     useTileStateVersion();
     const hidden = isLocalPreviewHidden();
-    const stream = hidden ? null : getLocalPreviewStream();
+    const capture = getLocalPreviewStream();
+    const stream = hidden ? null : capture;
 
     const rootRef = useRef<HTMLDivElement>(null);
     const mediaRef = useRef<HTMLDivElement>(null);
@@ -601,6 +604,20 @@ function LocalPreview({ viewers }: { viewers: number; }) {
     useStreamVideo(mediaRef, stream, true, 0);
 
     const label = `Sua transmissão · ${watchersLabel(viewers)}`;
+    // pelo servidor a captura e do programa, aqui nao ha imagem: so a etiqueta, sem o quadro preto
+    if (capture && !capture.getVideoTracks().length) {
+        return (
+            <div ref={rootRef} style={layerStyle}>
+                <div style={{ ...topRowStyle, background: "none", color: "#f2f3f5", font: `13px/1.35 ${FONT}` }} {...stopTileEvents}>
+                    <span style={{ ...pillStyle, pointerEvents: "auto" }} title={label}>
+                        <BroadcastIcon size={11} />
+                        TELINHA
+                    </span>
+                    {!compact && <span style={{ whiteSpace: "nowrap", textShadow: "0 1px 2px #000" }}>{label}</span>}
+                </div>
+            </div>
+        );
+    }
     return (
         <div
             ref={rootRef}

@@ -127,6 +127,9 @@ var discordExeNames = []string{"Discord.exe", "DiscordPTB.exe", "DiscordCanary.e
 // HelperExe is spawned by the plugin from the addon folder and keeps a file there open.
 const HelperExe = "telinha-audio.exe"
 
+// LiveExe é o programa da live pelo servidor, opcional no pacote: também roda de dentro da pasta do add-on.
+const LiveExe = "telinha-live.exe"
+
 // RunningProcesses returns the Discord processes (all flavors, tray included) and Telinha helpers that
 // must be closed before files can be replaced. With --discord-dir overrides only processes started from
 // those folders count, so tests on fake trees never touch the real Discord.
@@ -149,7 +152,7 @@ func (c *Config) RunningProcesses() ([]winproc.Process, error) {
 	for _, p := range all {
 		name := strings.ToLower(p.Name)
 		switch {
-		case name == strings.ToLower(HelperExe):
+		case name == HelperExe || name == LiveExe:
 			if p.Path != "" && under(p.Path, c.Home()) {
 				out = append(out, p)
 			}

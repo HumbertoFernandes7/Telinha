@@ -1,0 +1,423 @@
+<!doctype html>
+<!--
+    Telinha, transmissão de tela P2P dentro do Discord
+    Copyright (c) 2026 Humberto Fernandes
+    SPDX-License-Identifier: GPL-3.0-or-later
+
+    Página de teste do servidor da live (servidor/LEIA-ME.md). Um arquivo só, sem dependência externa.
+
+    Transmitir: um Worker desenha 1080p a 60 fps (relógio em ms, e ruído para o vídeo gastar mesmo os Mbps pedidos) e
+    entrega os quadros por MediaStreamTrackGenerator. O Worker não é freado quando a aba fica escondida.
+    Assistir: N conexões na mesma página. O atraso sai da faixa de blocos no alto da imagem, que é a hora do desenho em
+    binário: só vale com quem transmite e quem assiste no mesmo PC (o relógio tem que ser o mesmo).
+
+    Opções pelo endereço, para não digitar: #token=...&modo=assistir&n=3&mbps=15 (o que vem depois do # não vai ao servidor).
+-->
+<html lang="pt-BR">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Teste do servidor da live — Telinha</title>
+    <style>
+        :root { color-scheme: light dark; --linha: #8885; --apagado: #888; --ruim: #d33; }
+        * { box-sizing: border-box; }
+        [hidden] { display: none !important; }
+        body { margin: 0 auto; max-width: 1400px; padding: 20px 16px 48px; font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+        h1 { font-size: 20px; margin: 0 0 12px; }
+        fieldset { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; border: 1px solid var(--linha); border-radius: 8px; margin: 0 0 12px; padding: 10px 14px 14px; }
+        label { display: grid; gap: 2px; font-size: 13px; }
+        input, select, button { font: inherit; padding: 5px 9px; }
+        input[type="number"] { width: 90px; }
+        #token { width: 320px; }
+        #aviso { min-height: 1.5em; }
+        #aviso.ruim { color: var(--ruim); }
+        #videos { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); margin: 12px 0; }
+        video { width: 100%; background: #000; border-radius: 6px; display: block; }
+        table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+        td { border-top: 1px solid var(--linha); padding: 2px 6px; }
+        td:first-child { color: var(--apagado); width: 45%; }
+        pre { font-size: 12px; overflow: auto; }
+    </style>
+</head>
+
+<body>
+    <h1>Telinha: teste do servidor da live</h1>
+    <fieldset>
+        <label>Token <input id="token" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>Modo
+            <select id="modo">
+                <option value="transmitir">Transmitir</option>
+                <option value="assistir">Assistir</option>
+            </select>
+        </label>
+        <label data-modo="transmitir">Codec
+            <select id="codec">
+                <option>H265</option>
+                <option>AV1</option>
+                <option>H264</option>
+            </select>
+        </label>
+        <label data-modo="transmitir">Mbps <input id="mbps" type="number" min="1" max="50" value="20"></label>
+        <label data-modo="assistir">Quantos <input id="n" type="number" min="1" max="10" value="2"></label>
+        <label data-modo="assistir">Colchão (ms) <input id="colchao" type="number" min="0" max="2000" step="50" value="200"></label>
+        <button id="comecar">Começar</button>
+        <button id="parar" disabled>Parar</button>
+        <button id="copiar" disabled>Copiar resultado</button>
+    </fieldset>
+    <div id="aviso" role="status">O navegador vai pedir o microfone. Ele não é transmitido: só serve para o Chrome mostrar o endereço da rede de casa e os dados da placa de vídeo.</div>
+    <div id="videos"></div>
+    <details open>
+        <summary>Estado do servidor</summary>
+        <pre id="estado">—</pre>
+    </details>
+
+    <script>
+        "use strict";
+        const $ = id => document.getElementById(id);
+        const pausa = ms => new Promise(ok => setTimeout(ok, ms));
+        const AQUECE_MS = 5000; // os primeiros segundos ficam fora do pior fps e da maior parada
+        const LARGURA = 1920, ALTURA = 1080, FPS = 60;
+        // faixa do relógio: 24 bits dos milissegundos em blocos de 64x32, e embaixo os mesmos bits invertidos, para conferir
+        const BITS = 24, BLOCO_L = 64, BLOCO_A = 32;
+
+        let conexoes = []; // { pc, local, papel, dados, ... }
+        let desligar = []; // o que fechar ao parar
+        let inicio = 0;
+
+        function avisa(texto, ruim = false) {
+            $("aviso").textContent = texto;
+            $("aviso").className = ruim ? "ruim" : "";
+        }
+
+        async function pedido(metodo, caminho, corpo) {
+            const headers = { Authorization: `Bearer ${$("token").value.trim()}` };
+            if (corpo) headers["Content-Type"] = "application/sdp";
+            // keepalive: o aviso de saída tem que ir mesmo com a aba fechando
+            const r = await fetch(caminho, { method: metodo, headers, body: corpo, cache: "no-store", keepalive: metodo === "DELETE" });
+            if (!r.ok) throw new Error(`${caminho}: ${r.status} ${(await r.text()).trim()}`);
+            return r;
+        }
+
+        /** Oferta com todas as rotas, no máximo 2 s de coleta (uma VPN sem rota atrasa a coleta em ~40 s). */
+        async function negocia(pc, caminho, ajusta = sdp => sdp) {
+            const oferta = await pc.createOffer();
+            await pc.setLocalDescription({ type: "offer", sdp: ajusta(oferta.sdp) });
+            await Promise.race([pausa(2000), new Promise(ok => {
+                const olha = () => pc.iceGatheringState === "complete" && ok();
+                pc.addEventListener("icegatheringstatechange", olha);
+                olha();
+            })]);
+            const sdp = pc.localDescription.sdp;
+            const r = await pedido("POST", caminho, sdp);
+            await pc.setRemoteDescription({ type: "answer", sdp: await r.text() });
+            return r.headers.get("Location");
+        }
+
+        // ---- Transmitir
+
+        /** Roda dentro do Worker: desenha e entrega um quadro a cada 1/60 s, sem acumular atraso. */
+        function desenhista() {
+            onmessage = ({ data: { saida, L, A, fps, BITS, BLOCO_L, BLOCO_A } }) => {
+                const tela = new OffscreenCanvas(L, A), c = tela.getContext("2d", { alpha: false });
+                const lado = 512, ruido = new OffscreenCanvas(lado / 2, lado / 2), rc = ruido.getContext("2d");
+                const pontos = rc.createImageData(lado / 2, lado / 2);
+                for (let i = 0; i < pontos.data.length; i += 4) {
+                    for (let k = 0; k < 3; k++) pontos.data[i + k] = Math.random() * 256;
+                    pontos.data[i + 3] = 255;
+                }
+                rc.putImageData(pontos, 0, 0);
+                const escritor = saida.getWriter();
+                const t0 = performance.now();
+                let n = 0, entregues = 0, pulados = 0;
+
+                function desenha() {
+                    const hora = performance.timeOrigin + performance.now();
+                    c.globalAlpha = 1;
+                    c.fillStyle = "#123";
+                    c.fillRect(0, 0, L, A);
+                    c.globalAlpha = 0.45;
+                    const dx = Math.random() * lado, dy = Math.random() * lado;
+                    for (let x = -dx; x < L; x += lado) for (let y = -dy; y < A; y += lado) c.drawImage(ruido, x, y, lado, lado);
+                    c.globalAlpha = 1;
+                    c.fillStyle = "#fc3"; // anda 12 px por quadro: qualquer engasgo aparece a olho nu
+                    c.fillRect((n * 12) % L, A - 160, 80, 80);
+                    c.fillStyle = "#000";
+                    c.fillRect(60, 380, 1150, 300);
+                    c.fillStyle = "#fff";
+                    c.font = "bold 150px Consolas, monospace";
+                    c.fillText(new Date(hora).toISOString().slice(11, 23), 90, 530);
+                    c.font = "60px Consolas, monospace";
+                    c.fillText(`quadro ${n}`, 90, 630);
+                    const ms = Math.floor(hora) % 2 ** BITS;
+                    for (let b = 0; b < BITS; b++) {
+                        const ligado = ms >> b & 1;
+                        c.fillStyle = ligado ? "#fff" : "#000";
+                        c.fillRect(b * BLOCO_L, 0, BLOCO_L, BLOCO_A);
+                        c.fillStyle = ligado ? "#000" : "#fff";
+                        c.fillRect(b * BLOCO_L, BLOCO_A, BLOCO_L, BLOCO_A);
+                    }
+                }
+
+                function passo() {
+                    const devido = Math.floor((performance.now() - t0) * fps / 1000);
+                    if (devido > n) { // atrasou mais de um quadro: pula, em vez de mandar uma rajada
+                        pulados += devido - n;
+                        n = devido;
+                    }
+                    if (escritor.desiredSize > 0) {
+                        desenha();
+                        escritor.write(new VideoFrame(tela, { timestamp: Math.round(n * 1e6 / fps) })).catch(() => { });
+                        entregues++;
+                    } else {
+                        pulados++;
+                    }
+                    n++;
+                    if (n % fps === 0) postMessage({ entregues, pulados });
+                    setTimeout(passo, Math.max(0, t0 + n * 1000 / fps - performance.now()));
+                }
+                passo();
+            };
+        }
+
+        function telaDeTeste() {
+            if (!self.MediaStreamTrackGenerator) throw new Error("use o Chrome ou o Edge: este navegador não tem MediaStreamTrackGenerator");
+            const faixa = new MediaStreamTrackGenerator({ kind: "video" });
+            const worker = new Worker(URL.createObjectURL(new Blob([`(${desenhista})()`], { type: "text/javascript" })));
+            const conta = { entregues: 0, pulados: 0 };
+            worker.onmessage = e => Object.assign(conta, e.data);
+            worker.postMessage({ saida: faixa.writable, L: LARGURA, A: ALTURA, fps: FPS, BITS, BLOCO_L, BLOCO_A }, [faixa.writable]);
+            desligar.push(() => { worker.terminate(); faixa.stop(); });
+            return { faixa, conta };
+        }
+
+        /** Um tom em cada ouvido: dá para ouvir se o estéreo chegou. */
+        function somDeTeste() {
+            const ctx = new AudioContext({ sampleRate: 48000 });
+            const junta = ctx.createChannelMerger(2), volume = ctx.createGain(), saida = ctx.createMediaStreamDestination();
+            volume.gain.value = 0.08;
+            [330, 550].forEach((hz, lado) => {
+                const tom = ctx.createOscillator();
+                tom.frequency.value = hz;
+                tom.connect(junta, 0, lado);
+                tom.start();
+            });
+            junta.connect(volume).connect(saida);
+            desligar.push(() => ctx.close());
+            const [faixa] = saida.stream.getAudioTracks();
+            faixa.contentHint = "music";
+            return faixa;
+        }
+
+        async function transmite() {
+            const nome = $("codec").value, bps = Number($("mbps").value) * 1e6;
+            const todos = RTCRtpSender.getCapabilities("video").codecs;
+            const codecs = todos.filter(c => c.mimeType.toUpperCase() === `VIDEO/${nome}`)
+                .filter(c => nome !== "H265" || /profile-id=1(;|$)/.test(c.sdpFmtpLine ?? ""));
+            if (!codecs.length) throw new Error(`este navegador não envia ${nome} (o H.265 só aparece com uma placa que codifica)`);
+
+            const { faixa, conta } = telaDeTeste();
+            faixa.contentHint = "motion";
+            const som = somDeTeste();
+            const pc = new RTCPeerConnection();
+            const fluxo = new MediaStream([faixa, som]);
+            const tv = pc.addTransceiver(faixa, { direction: "sendonly", streams: [fluxo], sendEncodings: [{ maxBitrate: bps, maxFramerate: FPS, priority: "high", networkPriority: "high" }] });
+            pc.addTransceiver(som, { direction: "sendonly", streams: [fluxo] });
+            tv.setCodecPreferences([...codecs, ...todos.filter(c => /rtx$/i.test(c.mimeType))]);
+            const x = adiciona("transmissor", pc, fluxo);
+            x.conta = conta;
+            x.local = await negocia(pc, "/whip");
+            for (const jeito of ["maintain-framerate-and-resolution", "maintain-framerate"]) { // como o Telinha faz na placa
+                const p = tv.sender.getParameters();
+                p.degradationPreference = jeito;
+                try { await tv.sender.setParameters(p); break; } catch { /* Chromium antigo: tenta a próxima */ }
+            }
+        }
+
+        // ---- Assistir
+
+        async function assiste(i) {
+            const pc = new RTCPeerConnection();
+            const fluxo = new MediaStream();
+            const x = adiciona(`espectador ${i + 1}`, pc, fluxo);
+            const pedidoEm = performance.now();
+            pc.ontrack = e => {
+                fluxo.addTrack(e.track);
+                try { e.receiver.jitterBufferTarget = Number($("colchao").value); } catch { /* fora do limite do navegador */ }
+            };
+            for (const tipo of ["video", "audio"]) pc.addTransceiver(tipo, { direction: "recvonly" });
+
+            const leitor = new OffscreenCanvas(BITS * 4, 8).getContext("2d", { willReadFrequently: true });
+            let anterior = 0, leitura = 0;
+            const quadro = (agora, meta) => {
+                x.primeiroMs ??= Math.round(agora - pedidoEm);
+                if (anterior && !document.hidden && agora - pedidoEm > AQUECE_MS) x.maiorParadaMs = Math.max(x.maiorParadaMs, Math.round(agora - anterior));
+                anterior = document.hidden ? 0 : agora;
+                if (agora - leitura > 250) {
+                    leitura = agora;
+                    const ms = leRelogio(x.video, leitor);
+                    if (ms !== null) {
+                        const mostrado = performance.timeOrigin + (meta.expectedDisplayTime ?? agora);
+                        const d = (Math.floor(mostrado) % 2 ** BITS - ms + 2 ** BITS) % 2 ** BITS;
+                        if (d < 60000) x.atrasos.push(d);
+                    }
+                }
+                x.video.requestVideoFrameCallback(quadro);
+            };
+            x.video.requestVideoFrameCallback(quadro);
+            // sem stereo=1 na oferta o Chromium decodifica o Opus em mono
+            x.local = await negocia(pc, "/whep", sdp => sdp.replace(/(a=fmtp:\d+ (?=[^\r\n]*useinbandfec)[^\r\n]*)/, "$1;stereo=1"));
+        }
+
+        /** Lê a hora desenhada no alto do quadro; null quando um bloco não bate com o inverso dele. */
+        function leRelogio(video, c) {
+            const e = video.videoWidth / LARGURA;
+            if (!e) return null;
+            c.drawImage(video, 0, 0, BITS * BLOCO_L * e, 2 * BLOCO_A * e, 0, 0, BITS * 4, 8);
+            const { data } = c.getImageData(0, 0, BITS * 4, 8);
+            let ms = 0;
+            for (let b = 0; b < BITS; b++) {
+                const claro = y => data[(y * BITS * 4 + b * 4 + 2) * 4 + 1] > 128;
+                if (claro(2) === claro(6)) return null;
+                if (claro(2)) ms += 2 ** b;
+            }
+            return ms;
+        }
+
+        // ---- Medida e tela
+
+        function adiciona(papel, pc, fluxo) {
+            const caixa = document.createElement("div"), video = document.createElement("video"), tabela = document.createElement("table");
+            Object.assign(video, { autoplay: true, muted: true, playsInline: true, controls: papel !== "transmissor", srcObject: fluxo });
+            caixa.append(video, tabela);
+            $("videos").append(caixa);
+            const x = { papel, pc, video, tabela, local: null, desde: performance.now(), dados: {}, antes: null, piorFps: null, maiorParadaMs: 0, atrasos: [] };
+            pc.addEventListener("connectionstatechange", () => {
+                if (pc.connectionState === "failed" || pc.connectionState === "closed") avisa(`${papel}: a conexão caiu`, true);
+            });
+            conexoes.push(x);
+            return x;
+        }
+
+        const mediana = v => v.length ? [...v].sort((a, b) => a - b)[v.length >> 1] : null;
+        const r1 = v => v == null ? null : Math.round(v * 10) / 10;
+
+        async function mede(x) {
+            const st = [...(await x.pc.getStats()).values()];
+            const acha = (type, mais = () => true) => st.find(s => s.type === type && mais(s));
+            const envia = x.papel === "transmissor";
+            const v = acha(envia ? "outbound-rtp" : "inbound-rtp", s => s.kind === "video");
+            const som = acha(envia ? "outbound-rtp" : "inbound-rtp", s => s.kind === "audio");
+            const par = acha("candidate-pair", s => s.nominated && s.state === "succeeded");
+            const codec = v && st.find(s => s.id === v.codecId);
+            const d = { conexao: x.pc.connectionState };
+            if (v) {
+                const quadros = envia ? v.framesEncoded : v.framesDecoded, bytes = envia ? v.bytesSent : v.bytesReceived;
+                const a = x.antes, s = a && (v.timestamp - a.t) / 1000;
+                if (s > 0) {
+                    d.fps = r1((quadros - a.quadros) / s);
+                    d.mbps = r1((bytes - a.bytes) * 8 / 1e6 / s);
+                    if (performance.now() - x.desde > AQUECE_MS) x.piorFps = Math.min(x.piorFps ?? Infinity, d.fps);
+                    if (!envia && v.jitterBufferEmittedCount > a.emitidos) {
+                        d.colchaoMs = Math.round((v.jitterBufferDelay - a.colchao) / (v.jitterBufferEmittedCount - a.emitidos) * 1000);
+                    }
+                }
+                x.antes = { t: v.timestamp, quadros, bytes, colchao: v.jitterBufferDelay, emitidos: v.jitterBufferEmittedCount };
+                Object.assign(d, { piorFps: x.piorFps, tamanho: `${v.frameWidth ?? "?"}x${v.frameHeight ?? "?"}`, codec: codec && `${codec.mimeType.slice(6)} ${codec.sdpFmtpLine ?? ""}` });
+                if (envia) {
+                    const volta = acha("remote-inbound-rtp", s => s.kind === "video");
+                    Object.assign(d, {
+                        codificador: v.encoderImplementation, naPlaca: v.powerEfficientEncoder, limitadoPor: v.qualityLimitationReason,
+                        tetoMbps: r1(par?.availableOutgoingBitrate / 1e6), alvoMbps: r1(v.targetBitrate / 1e6),
+                        qp: v.framesEncoded ? r1(v.qpSum / v.framesEncoded) : null, quadrosCompletos: v.keyFramesEncoded,
+                        plis: v.pliCount, nacks: v.nackCount, perdidos: volta?.packetsLost, pulados: x.conta.pulados
+                    });
+                } else {
+                    Object.assign(d, {
+                        primeiroMs: x.primeiroMs, atrasoMs: mediana(x.atrasos.slice(-20)), maiorParadaMs: x.maiorParadaMs, travadas: v.freezeCount,
+                        travadoS: r1(v.totalFreezesDuration), quadrosPerdidos: v.framesDropped, pacotesPerdidos: v.packetsLost,
+                        nacks: v.nackCount, plis: v.pliCount, decodificador: v.decoderImplementation, naPlaca: v.powerEfficientDecoder
+                    });
+                }
+            }
+            d.somPacotes = envia ? som?.packetsSent : som?.packetsReceived;
+            if (par) {
+                const tipo = id => st.find(s => s.id === id)?.candidateType;
+                d.rota = `${tipo(par.localCandidateId)} → ${tipo(par.remoteCandidateId)}`;
+                d.rttMs = Math.round(par.currentRoundTripTime * 1000);
+            }
+            x.dados = d;
+            x.tabela.replaceChildren(...Object.entries({ [x.papel]: "", ...d }).map(([nome, valor]) => {
+                const tr = document.createElement("tr");
+                for (const t of [nome, valor ?? "—"]) tr.append(Object.assign(document.createElement("td"), { textContent: t }));
+                return tr;
+            }));
+        }
+
+        /** Também serve para ler do console ou de um teste automático. */
+        function resultado() {
+            return {
+                navegador: navigator.userAgent, segundos: Math.round((performance.now() - inicio) / 1000),
+                conexoes: conexoes.map(x => ({ papel: x.papel, ...x.dados, ...(x.atrasos.length && { atrasoMedianoMs: mediana(x.atrasos), atrasoMaximoMs: x.atrasos.reduce((a, b) => Math.max(a, b)) }) })),
+                servidor: $("estado").textContent
+            };
+        }
+
+        async function acompanha(rodada) {
+            while (rodada === inicio) {
+                await Promise.all(conexoes.map(x => mede(x).catch(() => { })));
+                try { $("estado").textContent = JSON.stringify(await (await pedido("GET", "/estado")).json(), null, 2); } catch (e) { $("estado").textContent = String(e); }
+                await pausa(1000);
+            }
+        }
+
+        async function comeca() {
+            para();
+            $("comecar").disabled = true;
+            $("parar").disabled = $("copiar").disabled = false;
+            inicio = performance.now();
+            avisa("Conectando…");
+            try {
+                // fica aberto até o fim: é com uma captura ativa que o Chromium mostra o codificador em uso
+                const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+                desligar.push(() => mic.getTracks().forEach(t => t.stop()));
+            } catch (e) { avisa(`Sem o microfone (${e.name}): faltam os dados da placa, e com o servidor atrás de um firewall a conexão pode não fechar.`); }
+            acompanha(inicio);
+            try {
+                if ($("modo").value === "transmitir") await transmite();
+                else for (let i = 0; i < Number($("n").value); i++) await assiste(i);
+                if (!$("aviso").className) avisa("No ar. Deixe esta aba à vista enquanto mede.");
+            } catch (e) { avisa(e.message, true); }
+        }
+
+        function para() {
+            inicio = 0;
+            for (const x of conexoes) {
+                if (x.local) pedido("DELETE", x.local).catch(() => { });
+                x.pc.close();
+            }
+            desligar.forEach(f => f());
+            conexoes = [];
+            desligar = [];
+            $("videos").replaceChildren();
+            $("comecar").disabled = false;
+            $("parar").disabled = $("copiar").disabled = true;
+            avisa("Parado.");
+        }
+
+        function mostraModo() {
+            for (const l of document.querySelectorAll("[data-modo]")) l.hidden = l.dataset.modo !== $("modo").value;
+        }
+
+        $("comecar").onclick = comeca;
+        $("parar").onclick = para;
+        $("copiar").onclick = () => navigator.clipboard.writeText(JSON.stringify(resultado(), null, 2)).then(() => avisa("Resultado copiado."));
+        $("modo").onchange = mostraModo;
+        addEventListener("pagehide", para);
+        for (const [nome, valor] of new URLSearchParams(location.hash.slice(1))) if ($(nome)?.matches("input, select")) $(nome).value = valor;
+        history.replaceState(null, "", location.pathname); // o token não fica no endereço nem no histórico
+        mostraModo();
+    </script>
+</body>
+
+</html>

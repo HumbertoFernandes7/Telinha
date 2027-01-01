@@ -1,0 +1,71 @@
+# Servidor da live do Telinha: liga com o aparelho, com usuário só dele, sem ver os arquivos de ninguém.
+# Instalado por instalar.sh. A trava da rede fica em 63_telinha_servidor.nft.
+[Unit]
+Description=Telinha: repassa a live para os amigos
+# sem a trava da rede ele não liga
+Requires=nftables.service telinha-servidor-trava.service
+After=nftables.service telinha-servidor-trava.service NetworkManager.service
+StartLimitIntervalSec=0
+
+[Service]
+User=telinha-servidor
+ExecStart=/telinha-servidor -interface wlan0 -token-arquivo ${CREDENTIALS_DIRECTORY}/token -stun stun.l.google.com:19302
+# só abre o /estado, e só de dentro do aparelho
+LoadCredential=token:/etc/telinha-servidor/token
+# a chave do servidor e a lista de quem pode transmitir: a única pasta em que ele grava
+StateDirectory=telinha-servidor
+StateDirectoryMode=0700
+Restart=always
+# caiu: volta em 1 s, com a live ainda na tela de quem assiste. Sem Wi-Fi, vai espaçando até 20 s
+RestartSec=1
+RestartSteps=6
+RestartMaxDelaySec=20
+
+# O disco: para ele, a raiz é a própria pasta, só de leitura, com o programa, o endereço do DNS e os certificados da internet.
+# Nem /home, nem /etc, nem o resto de /var. (TemporaryFileSystem=/ parece fazer o mesmo, mas aqui deixava o disco do aparelho à vista.) Sem PrivateTmp, que
+# traria um /var/tmp gravável capaz de encher o aparelho.
+RootDirectory=/usr/local/lib/telinha-servidor
+BindReadOnlyPaths=/etc/resolv.conf /etc/ssl/certs/ca-certificates.crt
+# o + vale a partir da raiz dele; sem isso, o systemd fecharia os do aparelho e não os dele
+InaccessiblePaths=-+/sys -+/dev/shm
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+
+# O que ele pode pedir ao sistema: só rede IPv4 (e ler o endereço do Wi-Fi, AF_NETLINK)
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# @aio traz o io_uring, que abre conexões sem passar pelo RestrictAddressFamilies
+SystemCallFilter=~@privileged @resources @aio
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+# Um defeito nele não derruba o aparelho. Com 1 amigo usa 31 MB; cada um soma uns 6
+Environment=GOMEMLIMIT=120MiB
+MemoryMax=160M
+MemorySwapMax=0
+TasksMax=64
+LimitCORE=0
+# o maior arquivo é o de quem usa o Telinha: uns 5 MB com 20 mil pessoas
+LimitFSIZE=16M
+
+[Install]
+WantedBy=multi-user.target

@@ -71,6 +71,8 @@ export interface ScreenAudioCapture {
 }
 
 export interface ScreenAudioOptions {
+    /** Live pelo servidor: a fonte escolhida. Janela = so o som do app dela. Sem ele, o PC sem o Discord. */
+    sourceId?: string;
     /** Jitter buffer inicial do worklet (padrao 80 ms; sobe sozinho ate 200 ms se houver underruns). */
     targetLatencyMs?: number;
     /** O helper parou no meio da transmissao (a faixa segue em silencio). */
@@ -278,7 +280,10 @@ export async function startScreenAudioCapture(opts: ScreenAudioOptions = {}): Pr
     const targetLatencyMs = Math.max(20, Math.min(500, Math.round(opts.targetLatencyMs ?? 80)));
 
     // helper e AudioContext em paralelo; se um falhar, desfaz o outro
-    const [startResult, outputResult] = await Promise.allSettled([api.startScreenAudio(), createOutput(targetLatencyMs)]);
+    const [startResult, outputResult] = await Promise.allSettled([
+        opts.sourceId === undefined ? api.startScreenAudio() : api.startScreenAudio(opts.sourceId),
+        createOutput(targetLatencyMs)
+    ]);
     const started = startResult.status === "fulfilled" ? startResult.value : null;
     const output = outputResult.status === "fulfilled" ? outputResult.value : null;
 
@@ -329,6 +334,7 @@ export async function startScreenAudioCapture(opts: ScreenAudioOptions = {}): Pr
     };
     void pump(api, state, output, onEnded);
 
-    log.info(`Áudio da tela: capturando o PC sem o Discord (${output.kind === "worklet" ? `AudioWorklet, buffer ${targetLatencyMs} ms` : "MediaStreamTrackGenerator"})`);
+    const what = opts.sourceId?.startsWith("window:") ? "só o app da janela" : "o PC sem o Discord";
+    log.info(`Áudio da tela: capturando ${what} (${output.kind === "worklet" ? `AudioWorklet, buffer ${targetLatencyMs} ms` : "MediaStreamTrackGenerator"})`);
     return { track, stop, output: output.kind };
 }

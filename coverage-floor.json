@@ -17,5 +17,8 @@
         "internal/ui": 95.5,
         "internal/winproc": 93.1,
         "internal/winver": 99.9
+    },
+    "server": {
+        "servidor": 95.5
     }
 }

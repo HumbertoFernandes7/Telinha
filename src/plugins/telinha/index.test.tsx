@@ -51,7 +51,7 @@ beforeEach(() => {
 describe("o que o Vencord le do plugin", () => {
     test("nome, descricao, autor e as configuracoes", () => {
         assert.equal(plugin.name, "Telinha");
-        assert.match(plugin.description, /^Telinha: transmita a tela direto entre amigos na call, sem servidor \(P2P\)\.$/);
+        assert.match(plugin.description, /^Telinha: transmita a tela entre amigos na call, direto de PC para PC por padrão\.$/);
         assert.equal(plugin.authors.length, 1);
         assert.equal(plugin.authors[0].name, "Telinha");
         assert.equal(plugin.settings, settings);

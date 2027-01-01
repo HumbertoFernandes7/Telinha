@@ -20,6 +20,12 @@ import { hwAccelDiagnostics } from "./core/hwAccel";
 import { localIdentityDiagnostics } from "./core/identity";
 import { liveWeightDiagnostics } from "./core/liveWeight";
 import { refreshScreenAudioChromium, screenAudioChromiumDiagnostics } from "./core/screenAudioChromium";
+import { setServerLinkOpener } from "./core/server/availability";
+import { openChannelLink, setRendezvous } from "./core/server/channel";
+import { openTunnelLink } from "./core/server/link";
+import { serverLiveDiagnostics } from "./core/server/live";
+import { meetByRelays } from "./core/server/relays";
+import { startUsageReports, stopUsageReports } from "./core/server/usage";
 import { peerIdentityDiagnostics } from "./core/session";
 import { stuckEncoderDiagnostics } from "./core/stuckEncoder";
 import { refreshUpdateLog, refreshUpdateStatus, startUpdateChecks, stopUpdateChecks, updateDiagnostics } from "./core/update";
@@ -55,7 +61,7 @@ function identityDiagnostics(): string {
 const diagnostics = {
     refresh: () => Promise.all([refreshUpdateStatus(), refreshUpdateLog(), refreshGpuCapture(), refreshAv1Flag(), refreshScreenAudioChromium()]).catch(() => null),
     format: () => `${formatDiagnostics()}\n${updateDiagnostics()}\n${identityDiagnostics()}\n${stuckEncoderDiagnostics()}\n${av1FlagDiagnostics()}\n${screenAudioChromiumDiagnostics()}\n${hwAccelDiagnostics()}\n${captureBoostDiagnostics()}`
-        + `\n${liveWeightDiagnostics()}\n\n${formatVoiceTagDiagnostics()}`
+        + `\n${liveWeightDiagnostics()}${serverLiveDiagnostics()}\n\n${formatVoiceTagDiagnostics()}`
 };
 
 function copyDiagnostics() {
@@ -89,7 +95,7 @@ function SettingsAbout() {
 
 export default definePlugin({
     name: "Telinha",
-    description: "Telinha: transmita a tela direto entre amigos na call, sem servidor (P2P).",
+    description: "Telinha: transmita a tela entre amigos na call, direto de PC para PC por padrão.",
     authors: [{ name: "Telinha", id: 0n }],
     settings,
     settingsAboutComponent: SettingsAbout,
@@ -144,10 +150,14 @@ export default definePlugin({
         migrateGpuCaptureSettings();
         // "Compartilhar diagnóstico": a friend who asks gets the same text as "Copiar diagnóstico"
         setDiagnosticsSource(diagnostics);
+        // "Enviar por": o seletor de fonte e a live pelo servidor falam com ele por aqui
+        setRendezvous(meetByRelays);
+        setServerLinkOpener(address => openTunnelLink(address) ?? openChannelLink(address));
         startNotices();
         startSounds();
         startUpdateNotices();
         startUpdateChecks();
+        startUsageReports();
         // "Captura pela placa de vídeo": o arquivo que o loader le na proxima partida volta a bater com a opcao
         void startCaptureBoost();
         // AV1 fixado: o core/codec.ts fica sabendo se o WebRtcAV1HWEncode ligou nesta partida, e o arquivo volta a bater
@@ -157,6 +167,7 @@ export default definePlugin({
     },
 
     stop() {
+        stopUsageReports();
         stopUpdateChecks();
         stopUpdateNotices();
         stopNotices();

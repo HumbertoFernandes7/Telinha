@@ -18,7 +18,7 @@ export interface NativeCall {
 
 type AnyFn = (...args: any[]) => any;
 
-/** Defaults: two sources, capture handler ok, no whole-screen audio helper nor Chromium screen audio, an empty log file that accepts every batch. */
+/** Defaults: two sources, capture handler ok, no whole-screen audio helper nor Chromium screen audio, no live program, an empty log file that accepts every batch. */
 export function defaultTelinhaNatives(): Record<string, AnyFn> {
     return {
         appendDiagLog: async () => true,
@@ -39,7 +39,15 @@ export function defaultTelinhaNatives(): Record<string, AnyFn> {
         stopScreenAudio: async () => undefined,
         screenAudioFlagStatus: async () => ({ loader: true, saved: false, userOff: false, build: 26300, requested: false, applied: null, disableFeatures: null, loaderReason: null, saveError: null }),
         setScreenAudioFlag: async (on: boolean) => ({ loader: true, saved: on, requested: false, applied: null, disableFeatures: null, saveError: null }),
-        screenAudioChromiumStatus: async () => ({ available: false, reason: "som da tela pelo Chromium desligado (fake)" })
+        screenAudioChromiumStatus: async () => ({ available: false, reason: "som da tela pelo Chromium desligado (fake)" }),
+        startLive: async () => ({ ok: false, problem: "missing", reason: "sem programa da live (fake)" }),
+        readLive: async () => ({ events: [], ended: true }),
+        waitLive: async () => undefined,
+        sendLive: async () => false,
+        stopLive: async () => undefined,
+        liveServerCall: async () => {
+            throw new Error("o túnel até o servidor da live só existe no build de teste (fake)");
+        }
     };
 }
 
@@ -55,6 +63,8 @@ export interface FakeUpdateStatus {
     checkedAt: number | null;
     skipped: string | null;
     lastRollback: { version: string; to: string; at: string; reason: string; } | null;
+    /** the package's optional files that are not in place (left out = an older loader) */
+    optionalMissing?: { name: string; reason: string; warning: string; tries: number; gaveUp: boolean; }[];
 }
 
 export function updateStatus(patch: Partial<FakeUpdateStatus> = {}): FakeUpdateStatus {

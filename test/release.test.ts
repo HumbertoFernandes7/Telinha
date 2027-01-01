@@ -64,22 +64,24 @@ describe("releases (scripts/release.mjs)", () => {
     });
 
     describe("what ships", () => {
-        test("product paths: plugin, loader, add-on build, audio helper, installer, dependencies, build inputs", () => {
+        test("product paths: plugin, loader, add-on build, audio helper, live program, installer, dependencies, build inputs", () => {
             for (const f of [
                 "src/plugins/telinha/index.tsx", "src/plugins/telinha/core/session.ts", "src/plugins/telinha/style.css",
                 "addon/loader/updater.js", "addon/build/build-addon.mjs",
                 "native-audio/src/telinha-audio.cpp", "native-audio/build.cmd",
+                "native-capture/src/telinha-live.cpp", "native-capture/src/nv12.hlsl", "native-capture/build.cmd",
                 "installer/main.go", "installer/internal/payload/github.go", "installer/winres/winres.json", "installer/rsrc_windows_amd64.syso", "installer/go.mod",
                 "package.json", "pnpm-lock.yaml", "vencord.json", "tsconfig.json", "./src\\plugins\\telinha\\index.tsx"
             ]) assert.equal(r.isProductPath(f), true, f);
         });
 
-        test("never on their own: tests, test data, scripts, CI, docs and Markdown anywhere, the coverage floor", () => {
+        test("never on their own: tests, test data, measuring scripts, the live server, scripts, CI, docs and Markdown anywhere, the coverage floor", () => {
             for (const f of [
                 "src/plugins/telinha/core/session.test.ts", "src/plugins/telinha/ui/Bar.test.tsx",
                 "test/setup.ts", "test/fakes/webrtc.ts", "addon/test/run-update-test.mjs", "addon/test/fake/update-kit.mjs",
                 "installer/main_test.go", "installer/internal/core/core_extra_test.go", "installer/internal/testutil/fakes.go", "installer/internal/testdata/vencord-stub.asar",
-                "native-audio/test/tone-test.mjs", "scripts/release.mjs", "scripts/coverage.mjs", ".github/workflows/ci.yml", ".github/release/notes-template.md",
+                "native-audio/test/tone-test.mjs", "native-capture/test/test-unit.cpp", "native-capture/medicao/medir-captura.ps1",
+                "servidor/main.go", "servidor/go.mod", "servidor/pagina.html", "servidor/instalacao/instalar.sh", "scripts/release.mjs", "scripts/coverage.mjs", ".github/workflows/ci.yml", ".github/release/notes-template.md",
                 "docs/releases.md", "README.md", "addon/PAYLOAD.md", "src/plugins/telinha/README.md", "installer/.editorconfig",
                 "coverage-floor.json", "eslint.config.mjs", "tsconfig.test.json", "assets/telinha-icon-256.png", "tools/telinha-peer/index.html", "LICENSE"
             ]) assert.equal(r.isProductPath(f), false, f);

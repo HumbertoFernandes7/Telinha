@@ -12,6 +12,7 @@
 // Nada roda no carregamento do modulo: RTCPeerConnection.generateCertificate so dentro das funcoes.
 
 import * as DataStore from "@api/DataStore";
+import { rt } from "@plugins/telinha/core/context";
 
 import { CERT_LIFETIME_MS, certificateNeedsRotation } from "./config";
 import { localCertificateFingerprint } from "./remoteFingerprint";
@@ -64,10 +65,12 @@ async function loadOrCreate(now: number): Promise<LocalCertificate> {
 /**
  * Certificado atual (carrega, ou gera e grava). Chamar ANTES do joinRoom: o Trystero cria ofertas
  * logo no join e todas precisam usar este certificado.
+ * Com uma sala aberta ele nao troca: ela ficaria com o antigo, e a prova iria para o novo. Na hora da troca ainda vale
+ * CERT_ROTATE_BEFORE_MS: fica para a proxima entrada numa call. Vencido, troca assim mesmo: nao abre mais conexao nenhuma.
  */
 export function getLocalCertificate(now = Date.now()): Promise<LocalCertificate> {
     if (pending) {
-        return pending.then(cur => certificateNeedsRotation(cur.expiresAt, now) ? (pending = loadOrCreate(now)) : cur);
+        return pending.then(cur => (!rt.room || cur.expiresAt <= now) && certificateNeedsRotation(cur.expiresAt, now) ? (pending = loadOrCreate(now)) : cur);
     }
     pending = loadOrCreate(now);
     pending.catch(() => { pending = null; });

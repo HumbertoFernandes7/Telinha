@@ -1,0 +1,37 @@
+#!/usr/sbin/nft -f
+# Telinha: até onde o servidor da live (usuário 960) pode ir. Vale só para ele; o resto do aparelho não muda.
+# Número no lugar do nome: se o usuário sumisse, o nome faria TODAS as regras do aparelho deixarem de carregar.
+# Tabela própria, refeita inteira a cada carga, para dar para carregar este arquivo sozinho.
+table inet telinha_servidor
+delete table inet telinha_servidor
+table inet telinha_servidor {
+	set redes_internas {
+		type ipv4_addr
+		flags interval
+		elements = {
+			0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16,
+			172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3
+		}
+	}
+
+	# Só desvia quem é o 960. O contrário ("aceita quem não é") pegaria os pacotes do próprio sistema, que não têm dono, e
+	# derrubaria o IPv6 do aparelho inteiro.
+	chain saida {
+		type filter hook output priority filter + 10; policy accept;
+		meta skuid 960 jump servidor
+	}
+
+	chain servidor {
+		ip saddr 127.0.0.1 tcp sport 8787 ct state established accept comment "o /estado, para quem está no aparelho"
+		udp sport 8788 ct state { established, related } accept comment "o vídeo de quem já conectou"
+		ip daddr 127.0.0.53 udp dport 53 accept comment "DNS"
+		ip daddr 127.0.0.53 tcp dport 53 accept comment "DNS"
+		oifname "lo" counter reject comment "o próprio aparelho"
+		# quem transmite ou assiste de dentro de casa: só vídeo, e só para as portas que os programas abrem
+		ip daddr @redes_internas udp sport 8788 udp dport 32768-65535 ip daddr != 224.0.0.0/3 accept
+		ip daddr @redes_internas counter reject comment "a rede de casa"
+		meta nfproto ipv4 udp sport 8788 accept comment "o vídeo dos amigos, pela internet"
+		meta nfproto ipv4 tcp dport 443 accept comment "os relays do primeiro contato e as chaves do Discord"
+		counter reject
+	}
+}

@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// No network in unit tests: test/setup.ts (and @test/fakes/dom, after happy-dom) make the global fetch reject.
+// No network in unit tests: test/setup.ts (and @test/fakes/dom, after happy-dom) make the global fetch reject and the
+// global WebSocket throw (@test/fakes/relays puts a fake one in its place).
 // A test that needs answers (Discord's JWKS / token endpoint, GitHub releases...) routes them here:
 //
 //   const net = installFetch(url => url.endsWith("/oauth2/keys") ? jsonResponse(JWKS) : undefined);
@@ -31,8 +32,14 @@ export function blockedFetch(input: unknown): Promise<Response> {
     return Promise.reject(new TypeError(`network disabled in unit tests: ${urlOf(input)} (route it with installFetch from @test/fakes/fetch)`));
 }
 
+class BlockedWebSocket {
+    constructor(url: string) {
+        throw new TypeError(`network disabled in unit tests: ${url} (use installRelays from @test/fakes/relays)`);
+    }
+}
+
 export function blockNetwork() {
-    (globalThis as { fetch: unknown; }).fetch = blockedFetch;
+    Object.assign(globalThis, { fetch: blockedFetch, WebSocket: BlockedWebSocket });
 }
 
 export function jsonResponse(body: unknown, init: ResponseInit = {}): Response {

@@ -48,6 +48,7 @@ describe("fakes", () => {
 
     test("fetch is blocked unless routed", async () => {
         await assert.rejects(fetch("https://discord.com/api/oauth2/keys"), /network disabled/);
+        assert.throws(() => new WebSocket("wss://relay.example"), /network disabled/);
         const net = installFetch(url => (url.endsWith("/keys") ? jsonResponse({ keys: [] }) : undefined));
         assert.deepEqual(await (await fetch("https://discord.com/api/oauth2/keys")).json(), { keys: [] });
         await assert.rejects(fetch("https://example.com"), /no route/);

@@ -24,8 +24,9 @@
         "test:coverage:go": "node scripts/coverage-go.mjs",
         "coverage:check": "node scripts/check-coverage.mjs check",
         "coverage:ratchet": "node scripts/check-coverage.mjs ratchet",
-        "build:helper": "native-audio\\build.cmd --copy-to-dist",
+        "build:helper": "native-audio\\build.cmd --copy-to-dist && native-capture\\build.cmd --test --copy-to-dist",
         "build:addon": "node addon/build/build-addon.mjs",
+        "build:addon:test": "node --import \"data:text/javascript,process.env.TELINHA_TEST_SERVER='1'\" addon/build/build-addon.mjs",
         "build:installer": "installer\\build.cmd",
         "check:static": "pnpm typecheck && pnpm lint && pnpm lint-styles",
         "check": "pnpm check:static && pnpm test:unit && pnpm build:addon && pnpm test:addon"

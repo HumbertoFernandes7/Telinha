@@ -40,8 +40,9 @@ export function scratch(prefix = "tlu-") {
  * stub-template.js, version.json listing every file with size and SHA-256.
  *   extra:   more files (name -> text/Buffer)       replace: change a default file's content
  *   manifest: fields merged into version.json AFTER it is computed (to make it lie)
+ *   optional: arquivos (nome -> texto/Buffer) listados em `optional`, fora de `files`
  */
-export function makePayload({ version = "0.1.0", commit = "c0ffee01", extra = {}, replace = {}, manifest: patch = {}, drop = [] } = {}) {
+export function makePayload({ version = "0.1.0", commit = "c0ffee01", extra = {}, replace = {}, manifest: patch = {}, drop = [], optional: opt = null } = {}) {
     const defaults = {
         "main.js": `// loader ${version}\n`,
         "addon.json": JSON.stringify({ pluginName: "Telinha", renderer: "telinha.renderer.js", main: "telinha.main.js" }),
@@ -49,26 +50,28 @@ export function makePayload({ version = "0.1.0", commit = "c0ffee01", extra = {}
     };
     const files = new Map(Object.entries({ ...defaults, ...replace, ...extra }).map(([n, c]) => [n, Buffer.from(c)]));
     for (const n of drop) files.delete(n);
+    const optional = new Map(Object.entries(opt ?? {}).map(([n, c]) => [n, Buffer.from(c)]));
     const manifest = {
         payloadFormat: 1, stubFormat: 1, version, commit, loaderEntry: "main.js", stubTemplate: "stub-template.js",
         files: Object.fromEntries([...files].map(([n, b]) => [n, { size: b.length, sha256: sha256(b) }])),
+        ...(opt && { optional: Object.fromEntries([...optional].map(([n, b]) => [n, { size: b.length, sha256: sha256(b), warning: `aviso de ${n}` }])) }),
         ...patch
     };
     const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 4) + "\n");
-    return { version, commit, files, manifest, manifestBytes };
+    return { version, commit, files, optional, manifest, manifestBytes };
 }
 
-/** Writes a payload folder (the files + version.json). Returns `dir`. */
+/** Writes a payload folder (the files, the optional ones + version.json). Returns `dir`. */
 export function writePayload(dir, payload) {
     mkdirSync(dir, { recursive: true });
-    for (const [n, b] of payload.files) writeFileSync(join(dir, n), b);
+    for (const [n, b] of [...payload.files, ...payload.optional]) writeFileSync(join(dir, n), b);
     writeFileSync(join(dir, "version.json"), payload.manifestBytes);
     return dir;
 }
 
 /** The zip of a payload (version.json included), as a release asset. `entries` adds/overrides raw entries. */
 export function payloadZip(payload, { extra = [], without = [], ...opts } = {}) {
-    const entries = [...payload.files].filter(([n]) => !without.includes(n)).map(([name, data]) => ({ name, data }));
+    const entries = [...payload.files, ...payload.optional].filter(([n]) => !without.includes(n)).map(([name, data]) => ({ name, data }));
     if (!without.includes("version.json")) entries.push({ name: "version.json", data: payload.manifestBytes });
     return rawZip([...entries, ...extra], opts);
 }
@@ -189,10 +192,11 @@ export function fakeFetch(handler) {
 /**
  * A fake GitHub: releases/latest (with ETag / If-None-Match) and the asset downloads, all in memory.
  *   gh.publish(tag, zip, { name, digest, sumFile, body, prerelease, versionJson, assets })
+ *   gh.tags: releases/tags/<tag> -> release (publish() fills it; only the last release keeps its downloads)
  *   gh.mode = "ok" | "rate-limit" | "500" | "offline" | "no-release"
  */
 export function fakeGitHub(base = API) {
-    const gh = { release: null, files: new Map(), mode: "ok", etagOf: body => `"${sha256(body).slice(0, 12)}"`, hooks: {} };
+    const gh = { release: null, tags: new Map(), files: new Map(), mode: "ok", etagOf: body => `"${sha256(body).slice(0, 12)}"`, hooks: {} };
     gh.fetch = fakeFetch(async (url, init) => {
         const inm = init?.headers?.["If-None-Match"] ?? null;
         if (gh.hooks.before) {
@@ -209,6 +213,8 @@ export function fakeGitHub(base = API) {
             if (inm === etag) return reply(304, "", { headers: { etag } });
             return reply(200, body, { headers: { etag } });
         }
+        const tag = url.startsWith(`${base}/repos/${REPO}/releases/tags/`) ? url.slice(url.lastIndexOf("/") + 1) : null;
+        if (tag) return gh.tags.has(tag) ? reply(200, gh.tags.get(tag)) : reply(404, "{}");
         const m = /\/releases\/download\/[^/]+\/(.+)$/.exec(url);
         if (m && gh.files.has(decodeURIComponent(m[1]))) {
             const b = gh.files.get(decodeURIComponent(m[1]));
@@ -234,6 +240,7 @@ export function fakeGitHub(base = API) {
             list.push({ name: "version.json", size: versionJson.length, digest: null, browser_download_url: url("version.json") });
         }
         gh.release = { tag_name: tag, name: tag, draft, prerelease, body, assets: assets ?? list };
+        gh.tags.set(tag, gh.release);
         gh.fetch.calls.length = 0;
     };
     return gh;

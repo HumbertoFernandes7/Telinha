@@ -1,0 +1,2 @@
+# O número é fixo porque a trava da rede (63_telinha_servidor.nft) usa o número, não o nome
+u telinha-servidor 960 "Servidor da live do Telinha" / /sbin/nologin

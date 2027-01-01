@@ -613,6 +613,95 @@ describe("natives do audio da tela inteira (ponte para o screenAudioMain)", () =
         proc.exit(0);
     });
 
+    /** telinha-audio.exe instalado e o PowerShell respondendo quem e o dono da janela */
+    function windowOwner(t: TestContext, stdout: string) {
+        helperHost(t);
+        return mockSpawn(t, p => {
+            if (/powershell/i.test(p.command)) setImmediate(() => {
+                p.stdout.write(stdout);
+                p.exit(0);
+            });
+        });
+    }
+
+    const helpers = (procs: ReturnType<typeof windowOwner>) => procs.spawned.filter(p => !/powershell/i.test(p.command));
+
+    test("startScreenAudio com uma tela: o mesmo de sem fonte, o PC sem o Discord", async t => {
+        helperHost(t);
+        const procs = mockSpawn(t);
+        const starting = startScreenAudio(ipcEvent(), SCREEN);
+        assert.deepEqual(procs.spawned[0].args, ["--exclude", String(process.pid), "--parent", String(process.pid)]);
+        await feedErr(procs.spawned[0], "ready 48000 2\n");
+        assert.equal((await starting).ok, true);
+        stopScreenAudio(ipcEvent());
+        procs.spawned[0].exit(0);
+    });
+
+    test("startScreenAudio com uma janela: so o processo dela (`--include <pid da janela>`)", async t => {
+        const procs = windowOwner(t, "TELINHA|4321|0|chrome\r\n");
+        const starting = startScreenAudio(ipcEvent(), WINDOW);
+        await eventually(() => helpers(procs).length === 1);
+        const [proc] = helpers(procs);
+        assert.deepEqual(proc.args, ["--include", "4321", "--parent", String(process.pid)]);
+        await feedErr(proc, "ready 48000 2\n");
+        assert.equal((await starting).ok, true);
+        stopScreenAudio(ipcEvent());
+        proc.exit(0);
+    });
+
+    for (const [title, source, stdout, reason] of [
+        ["janela do Discord", WINDOW, "TELINHA|123|0|Discord\r\n", "janela do próprio Discord: o áudio incluiria as vozes da call"],
+        ["app sem processo", WINDOW, "TELINHA|99|1|ApplicationFrameHost\r\n", "app UWP cujo processo real não foi identificado"],
+        ["janela que sumiu", WINDOW, "", "processo da janela não encontrado"],
+        ["fonte que nao e tela nem janela", "outra:1", "", "processo da janela não encontrado"]
+    ]) {
+        test(`startScreenAudio recusa como o audio de janela de hoje (${title}): sem som, nada de --exclude`, async t => {
+            const procs = windowOwner(t, stdout);
+            assert.deepEqual(await startScreenAudio(ipcEvent(), source), { ok: false, reason });
+            assert.equal(helpers(procs).length, 0);
+        });
+    }
+
+    test("janela recusada com uma captura rodando: a anterior para na hora, como nos outros pedidos", async t => {
+        const procs = windowOwner(t, "TELINHA|123|0|Discord\r\n");
+        const running = startScreenAudio(ipcEvent());
+        const [proc] = helpers(procs);
+        await feedErr(proc, "ready 48000 2\n");
+        assert.equal((await running).ok, true);
+        const refused = startScreenAudio(ipcEvent(), WINDOW);
+        await flushPromises();
+        assert.equal(proc.stdinEnded, true);
+        assert.equal((await refused).ok, false);
+        proc.exit(0);
+    });
+
+    for (const [title, cancel] of [
+        ["stopScreenAudio sem id", () => stopScreenAudio(ipcEvent())],
+        ["o plugin parando", () => resetDisplayMedia(ipcEvent())]
+    ] as const) {
+        test(`${title} enquanto a janela e procurada: o audio dela nao abre depois`, async t => {
+            const procs = windowOwner(t, "TELINHA|4321|0|chrome\r\n");
+            const starting = startScreenAudio(ipcEvent(), WINDOW);
+            cancel();
+            assert.equal((await starting).ok, false);
+            assert.equal(helpers(procs).length, 0);
+        });
+    }
+
+    test("outra captura pedida durante a busca da janela: a da janela desiste e nao derruba a nova", async t => {
+        const procs = windowOwner(t, "TELINHA|4321|0|chrome\r\n");
+        const old = startScreenAudio(ipcEvent(), WINDOW);
+        const starting = startScreenAudio(ipcEvent());
+        const [proc] = helpers(procs);
+        await feedErr(proc, "ready 48000 2\n");
+        assert.equal((await old).ok, false);
+        assert.equal((await starting).ok, true);
+        assert.equal(helpers(procs).length, 1);
+        assert.equal(proc.stdinEnded, false);
+        stopScreenAudio(ipcEvent());
+        proc.exit(0);
+    });
+
     test("readScreenAudio converte id e espera para numero (o IPC pode mandar qualquer coisa)", async t => {
         helperHost(t);
         const procs = mockSpawn(t);
