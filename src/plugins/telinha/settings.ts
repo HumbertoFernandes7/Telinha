@@ -13,6 +13,8 @@ import {
 import { onShareDiagnosticsChanged } from "@plugins/telinha/core/diagShare";
 import { isIdentityConfigured } from "@plugins/telinha/core/identity/config";
 import { migrateQualitySetting } from "@plugins/telinha/core/quality/choice";
+import { serverSendSupported, type ServerVia } from "@plugins/telinha/core/server/availability";
+import { parseServerAddress } from "@plugins/telinha/core/server/flags";
 import { onAdmissionSettingChanged, onPasswordChanged } from "@plugins/telinha/core/session";
 import { onApprovalPolicyChanged, onAutoQualitySettingChanged } from "@plugins/telinha/core/streaming";
 import { onCodecSettingChanged } from "@plugins/telinha/core/stuckEncoder";
@@ -191,6 +193,27 @@ export const settings = definePluginSettings({
     screenAudioChromium: {
         type: OptionType.COMPONENT,
         component: () => screenAudioChromiumElement()
+    },
+    // live pelo servidor (core/server/): so no build que a tem e no Windows
+    liveServer: {
+        type: OptionType.BOOLEAN,
+        displayName: "Live pelo servidor",
+        description: "Mostra \"Enviar por\" na tela de transmitir, para você escolher em cada live: direto do seu PC ou pelo servidor. Só aparece para quem o dono do servidor liberou.",
+        default: false,
+        hidden: () => !serverSendSupported()
+    },
+    liveServerAddress: {
+        type: OptionType.STRING,
+        displayName: "Endereço do servidor",
+        description: "Chega sozinho quando o dono do servidor libera você. Não é segredo: quem não está na lista não usa.",
+        default: "",
+        hidden: () => !serverSendSupported(),
+        isValid: (value: string) => !value.trim() || parseServerAddress(value) !== null || "Este endereço não é válido. Copie de novo, inteiro."
+    },
+    // a ultima escolha de "Enviar por" (ui/SourcePickerModal.tsx); nao aparece na pagina
+    liveServerInfo: {
+        type: OptionType.CUSTOM,
+        default: { via: "direct" } as { via: ServerVia; }
     }
 });
 

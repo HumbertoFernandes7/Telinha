@@ -159,6 +159,7 @@ export interface ViewerSession {
     peerId: PeerId;
     stream: MediaStream | null;
     status: ViewerStatus;
+    /** com status "playing": a imagem parou e esta voltando sozinha (live pelo servidor) */
     error?: string;
     stats?: { width: number; height: number; fps: number; kbps: number; };
     /** status "connecting": o transmissor ainda precisa aprovar o pedido */

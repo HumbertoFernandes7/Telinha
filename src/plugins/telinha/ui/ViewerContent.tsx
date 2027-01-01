@@ -146,7 +146,9 @@ function getOverlay(session: ViewerSession | undefined, hadSession: boolean, nam
         case "waiting-first-frame":
             return { title: "Aguardando a primeira imagem…", spinner: true };
         case "playing":
-            return session.stream ? null : { title: "Aguardando a primeira imagem…", spinner: true };
+            if (!session.stream) return { title: "Aguardando a primeira imagem…", spinner: true };
+            // a live pelo servidor caiu e esta voltando: a ultima imagem continua atras do aviso
+            return session.error ? { title: session.error, spinner: true } : null;
         case "ended":
             return { title: "A transmissão terminou", closable: true };
         case "error":

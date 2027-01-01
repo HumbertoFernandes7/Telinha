@@ -188,6 +188,7 @@ describe("ViewerContent", () => {
             { name: "senha errada", sess: session({ status: "connecting", passwordPrompt: { attemptsLeft: 1, wrong: true } }), title: "Senha incorreta", detail: /Resta 1 tentativa\./, buttons: ["Mostrar a senha", "Assistir", "Fechar"] },
             { name: "esperando o primeiro quadro", sess: session({ status: "waiting-first-frame" }), title: "Aguardando a primeira imagem…", buttons: [] },
             { name: "tocando mas ainda sem imagem", sess: session({ status: "playing" }), title: "Aguardando a primeira imagem…", buttons: [] },
+            { name: "a imagem parou (live pelo servidor)", sess: session({ status: "playing", stream: new MediaStream(), error: "A imagem parou. Reconectando…" }), title: "A imagem parou. Reconectando…", buttons: [] },
             { name: "a transmissao acabou", sess: session({ status: "ended" }), title: "A transmissão terminou", buttons: ["Fechar"] },
             { name: "o stream sumiu da sessao (o nucleo ja limpou)", sess: null, hadSession: true, title: "A transmissão terminou", buttons: ["Fechar"] },
             { name: "erro sem motivo", sess: session({ status: "error", error: "Falha ao pedir a transmissão: x" }), title: "Não foi possível assistir a esta transmissão", detail: /Falha ao pedir a transmissão: x/, buttons: ["Fechar"] },
