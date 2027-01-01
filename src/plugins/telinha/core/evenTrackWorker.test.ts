@@ -18,7 +18,7 @@ import type { CaptureCopyEnv } from "@plugins/telinha/core/captureCopy";
 import { fakeCopyEnv } from "@test/fakes/captureCopy";
 import { videoTrack } from "@test/fakes/webrtc";
 
-import { startEvenTrack } from "./evenTrack";
+import { SIZE_SETTLE_MS, startEvenTrack } from "./evenTrack";
 import { EVEN_WORKER_SOURCE } from "./evenTrackWorker";
 import { minSide } from "./quality/levels";
 
@@ -159,8 +159,8 @@ function rig(broken: Break = {}, now: () => number = () => performance.now()) {
         /** a porta de saida do Worker, direto (as funcoes dele sao globais do contexto) */
         emit: (f: Frame): boolean => (ctx as any).emit(f, { width: f.displayWidth, height: f.displayHeight }),
         /** liga com o multiplo de uma captura acima de 1200 de altura (levels.frameMultiple) e o minimo dele */
-        run(multiple = 8, min = minSide(multiple)) {
-            r.send({ op: "run", readable, writable, multiple, min });
+        run(multiple = 8, min = minSide(multiple), settle?: number) {
+            r.send({ op: "run", readable, writable, multiple, min, settle });
             return r;
         }
     };
@@ -391,6 +391,52 @@ describe("Worker do tamanho dos quadros: o que sai", () => {
         assert.deepEqual([s.source, s.out], [{ width: 1280, height: 720 }, { width: 1280, height: 720 }]);
     });
 
+    test("arrastando a borda: o tamanho fica o de antes, com a imagem dentro (1:1, ou reduzida se cresceu); assentou, troca uma vez", async () => {
+        let t = 0;
+        const r = rig({}, () => t).run(12, 432, SIZE_SETTLE_MS);
+        const at = async (ms: number, w: number, h: number) => {
+            t += ms;
+            const f = captured(w, h, t);
+            await pushAll(r, f);
+            return { f, out: r.written.at(-1)! };
+        };
+        const size = (o: Out) => `${o.w}x${o.h}`;
+        const first = await at(0, 1200, 804);
+        assert.ok(first.out.frame === first.f, "o 1o tamanho vale na hora");
+
+        // encolhendo: 1:1 no meio, mesmo num tamanho que ja serviria intacto
+        for (const [w, h] of [[1180, 790], [1140, 770], [1080, 720]]) {
+            const { f, out } = await at(33, w, h);
+            assert.equal(size(out), "1200x804");
+            assertPicture(out, r.idOf(f)!, w, h);
+        }
+        // crescendo: cabe inteira, sem esticar (1800x900 em 1200x804 = 1200x600), com suavizacao
+        const big = await at(33, 1800, 900);
+        assert.equal(size(big.out), "1200x804");
+        assertPicture(big.out, r.idOf(big.f)!, 1200, 600);
+        assert.equal(r.draws.at(-1)!.smoothing, true);
+        assert.equal(r.of("size").length, 1);
+
+        // parou em 1800x900 (o mesmo multiplo, com 1 ou 2 px de diferenca, nao recomeca a espera)
+        assert.equal(size((await at(SIZE_SETTLE_MS - 1, 1799, 900)).out), "1200x804");
+        const done = await at(1, 1800, 900);
+        assert.ok(done.out.frame === done.f, "assentou: o quadro certo volta a passar intacto");
+        assert.deepEqual(r.of("size").map(m => m.out), [{ width: 1200, height: 804 }, { width: 1800, height: 900 }]);
+    });
+
+    test("mexeu e voltou ao tamanho de antes: nenhuma troca, e a espera seguinte começa do zero", async () => {
+        let t = 0;
+        const r = rig({}, () => t).run(12, 432, SIZE_SETTLE_MS);
+        const at = (ms: number, w: number, h: number) => pushAll(r, captured(w, h, t += ms));
+        await at(0, 1200, 804);
+        await at(33, 1224, 804);
+        await at(SIZE_SETTLE_MS - 50, 1200, 804);
+        await at(100, 1224, 804);
+        assert.equal(r.of("size").length, 1);
+        await at(SIZE_SETTLE_MS, 1224, 804);
+        assert.deepEqual(r.of("size").at(-1)!.out, { width: 1224, height: 804 });
+    });
+
     test("conta o tempo de cada pintura (soma e máximo)", async () => {
         let t = 0;
         const r = rig({}, () => (t += 2)).run();
@@ -586,7 +632,7 @@ describe("Worker do tamanho dos quadros: nada errado sai", () => {
             r.autoAck = false;
             // um minimo pequeno, para o sorteio passar pelos dois lados dele
             const min = 2 * multiple;
-            r.run(multiple, min);
+            r.run(multiple, min, rnd(2) ? 3 : 0);
             const steps = 40 + rnd(40);
             for (let i = 0; i < steps; i++) {
                 for (const k of ["draw", "lost", "context", "canvas", "frame", "size"] as const) r.broken[k] = rnd(12) === 0;
@@ -637,6 +683,9 @@ describe("main e Worker de verdade juntos", () => {
             assert.deepEqual(sizes, [{ source: { width: 1219, height: 800 }, out }]);
             const s = (await even.stats())!;
             assert.deepEqual([s.frames, s.painted, s.written, s.failed], [1, 1, 1, 0]);
+            // a espera pelo tamanho assentar vai no run: outro tamanho nao vale na hora
+            await pushAll(r, captured(1300, 900));
+            assert.equal(sizes.length, 1);
             r.broken.draw = true;
             await pushAll(r, ...Array.from({ length: FAIL_LIMIT }, () => captured(1219, 800)));
             assert.equal(reasons.length, 1);
