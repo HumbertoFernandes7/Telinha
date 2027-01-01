@@ -113,7 +113,7 @@ describe("sessao: sala do canal de voz", () => {
             assert.equal(room.callbacks.handshakeTimeoutMs, 15_000);
             assert.equal(room.config.maxReceiveBytes, 1024 * 1024, "mensagem recebida de no maximo 1 MB (o padrao do Trystero e 256 MB)");
             assert.equal(MAX_RECEIVE_BYTES, 1024 * 1024);
-            assert.deepEqual([...room.actions.keys()].sort(), ["codec", "diag", "identity", "presence", "watch"]);
+            assert.deepEqual([...room.actions.keys()].sort(), ["codec", "diag", "identity", "presence", "server", "watch"]);
             assert.equal(typeof room.onPeerJoin, "function");
             assert.equal(typeof room.onPeerStream, "function");
             await eventually(() => getState().inRoom && getState().channelId === VOICE_CHANNEL_ID);

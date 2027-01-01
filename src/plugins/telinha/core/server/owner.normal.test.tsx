@@ -4,9 +4,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// O pacote NORMAL (sem a live pelo servidor), no Windows e com um amigo que manda o endereco: a lista e a entrega
-// (core/server/owner.ts) nao existem, nada e mandado nem guardado, e a barra e a pagina do plugin ficam como sempre. A parte
-// que funciona esta em owner.test.ts.
+// O pacote NORMAL com a live pelo servidor desligada (o padrao), na call com um amigo: nada e entregue nem aberto
+// (core/server/owner.ts), e a barra e a pagina do plugin ficam como sempre, ate alguem liberar esta pessoa. Com a opcao
+// ligada, em owner.test.ts.
 // Rodar:  pnpm test:file src/plugins/telinha/core/server/owner.normal.test.tsx  (todos: pnpm test:unit)
 
 import "@test/fakes/dom";
@@ -28,7 +28,8 @@ import { DEFAULT_VIDEO_CODECS, installWebRtc, rtpCapabilities, type WebRtcEnv } 
 import { onWindows, serverAddress } from "@test/helpers/server-owner";
 import { hello, presence } from "@test/helpers/wpa-session";
 
-import { deliverServerAddress, openServerList } from "./owner";
+import { setServerLinkOpener } from "./availability";
+import { deliverServerAddress } from "./owner";
 
 const ADDRESS = serverAddress(1);
 const H265: RTCRtpCodec = { mimeType: "video/H265", clockRate: 90000, sdpFmtpLine: "level-id=180;profile-id=1;tier-flag=0;tx-mode=SRST" };
@@ -36,10 +37,26 @@ let room: FakeRoom;
 let rtc: WebRtcEnv;
 let native: NativeEnv;
 let restoreUserAgent: () => void;
+/** os canos ate o servidor */
+let opened = 0;
+
+/** Roda fora do Windows, onde a opcao nao existe. */
+function onLinux<T>(fn: () => T): T {
+    const restore = onWindows("Mozilla/5.0 (X11; Linux x86_64)");
+    try {
+        return fn();
+    } finally {
+        restore();
+    }
+}
 
 before(async () => {
     restoreUserAgent = onWindows();
-    // um PC que abre H.265: o pacote normal assiste pelo servidor, e a acao "server" existe
+    setServerLinkOpener(() => {
+        opened++;
+        return null;
+    });
+    // um PC que abre H.265, para o amigo mandar o endereco: ele so manda a quem sabe assistir pelo servidor
     rtc = installWebRtc();
     rtpCapabilities.receiver = { ...rtpCapabilities.receiver, video: [...DEFAULT_VIDEO_CODECS, H265] };
     rtc.mediaCapabilities.hwDecode = ["42001f", "h265"];
@@ -56,36 +73,61 @@ before(async () => {
 });
 
 after(() => {
+    setServerLinkOpener(null);
     stopSession();
     native.restore();
     rtc.restore();
     restoreUserAgent();
 });
 
-test("a pagina do plugin nao mostra nenhuma opcao da live pelo servidor, mesmo com ela salva ligada", () => {
-    pluginSettings.load({ liveServer: true, liveServerAddress: ADDRESS });
-    for (const key of ["liveServer", "liveServerAddress", "liveServerList"] as const) assert.equal(settings.def[key].hidden(), true, key);
+test("a pagina do plugin: so a opcao aparece; o endereco e a lista, so com ela ligada; fora do Windows, nada", () => {
+    const shown = () => (["liveServer", "liveServerAddress", "liveServerList"] as const).filter(key => !settings.def[key].hidden());
+    pluginSettings.load();
+    assert.equal(pluginSettings.get("liveServer"), false);
+    assert.deepEqual(shown(), ["liveServer"]);
+    pluginSettings.load({ liveServerAddress: ADDRESS });
+    assert.deepEqual(shown(), ["liveServer"], "nem com o endereco salvo");
+    pluginSettings.load({ liveServer: true });
+    assert.deepEqual(shown(), ["liveServer", "liveServerAddress", "liveServerList"]);
+    assert.deepEqual(onLinux(shown), [], "nem com ela salva ligada");
 });
 
-test("o endereco que um amigo manda nao e guardado, e a barra fica igual", async () => {
+test("desligada, a barra e a mesma de onde a opcao nao existe, e o endereco salvo nao e entregue", async () => {
+    pluginSettings.load({ liveServerAddress: ADDRESS, liveServerInfo: { via: "direct", liberados: { conta: ME_ID, ids: [FRIEND_ID] } } });
+    const bar = async () => {
+        const view = render(<VoiceBar />);
+        await settle();
+        const html = view.container.innerHTML;
+        view.unmount();
+        return html;
+    };
+    const windows = await bar();
+    assert.ok(windows);
+    const restore = onWindows("Mozilla/5.0 (X11; Linux x86_64)");
+    try {
+        assert.ok(await bar() === windows);
+    } finally {
+        restore();
+    }
+    deliverServerAddress();
+    assert.equal(room.sentOn("server").length, 0);
+});
+
+test("um amigo libera esta pessoa: a opcao continua desligada e nada abre; fora do Windows, nem o endereco fica", async () => {
     pluginSettings.load();
     const { container } = render(<VoiceBar />);
     await settle();
     const before = container.innerHTML;
-    assert.ok(before);
-    act(() => void room.receive("server", { op: "address", address: ADDRESS }, "peerAmigo1"));
+    const arrive = () => act(() => void room.receive("server", { op: "address", address: ADDRESS }, "peerAmigo1"));
+
+    onLinux(arrive);
     assert.equal(pluginSettings.get("liveServerAddress"), "");
     assert.deepEqual(pluginSettings.get("liveServerInfo"), { via: "direct" });
-    act(() => pluginSettings.load({ liveServerAddress: ADDRESS, liveServerInfo: { via: "direct", dono: { id: FRIEND_ID, nome: "Ana" } } }));
-    assert.equal(container.innerHTML, before, "nem com ele salvo por um build de teste");
-});
+    assert.ok(container.innerHTML === before, "a barra fica igual");
 
-test("nada e entregue, e a lista nao abre cano nenhum", async () => {
-    pluginSettings.load({ liveServer: true, liveServerAddress: ADDRESS, liveServerInfo: { via: "direct", liberados: { conta: ME_ID, ids: [FRIEND_ID] } } });
-    deliverServerAddress();
-    assert.equal(room.sentOn("server").length, 0);
-    const list = openServerList(ADDRESS);
-    await settle();
-    assert.equal((list.getState().status as { motivo?: string; }).motivo, "semResposta");
-    list.close();
+    arrive();
+    assert.equal(pluginSettings.get("liveServerAddress"), ADDRESS);
+    assert.equal(pluginSettings.get("liveServer"), false);
+    assert.ok(container.querySelector(".vc-telinha-bar-invite"), "a barra pergunta se quer ligar");
+    assert.equal(opened, 0);
 });

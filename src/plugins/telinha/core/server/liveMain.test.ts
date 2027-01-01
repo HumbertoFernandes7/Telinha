@@ -23,8 +23,8 @@ import { eventually, flushPromises, useFakeClock } from "@test/fakes/clock";
 import { liveHost, READY, readyLine } from "@test/helpers/live-program";
 import { feed, feedErr } from "@test/helpers/wpd-audio";
 
-import { LIVE_HELPER, liveServerCallMain, readLiveMain, sendLiveMain, startLiveMain, stopLiveMain, waitLiveMain } from "./liveMain";
-import type { LiveCommand, LiveEvent, LiveStart } from "./types";
+import { liveServerCallMain, readLiveMain, sendLiveMain, startLiveMain, stopLiveMain, waitLiveMain } from "./liveMain";
+import { LIVE_HELPER, type LiveCommand, type LiveEvent, type LiveStart } from "./types";
 
 const OPTS = { maxHeight: 1080, fps: 60, kbps: 12_000 } as const;
 const WINDOW = "window:1234";

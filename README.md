@@ -4,7 +4,7 @@
 
 # Telinha
 
-**Transmita sua tela para os amigos do canal de voz e assistam uns aos outros dentro do Discord, direto de PC para PC, de graça e sem servidor nosso no meio.**
+**Transmita sua tela para os amigos do canal de voz e assistam uns aos outros dentro do Discord, direto de PC para PC por padrão e de graça.**
 
 *(antigo nome: PeerLive)*
 
@@ -16,18 +16,18 @@
 
 O Telinha é um plugin para o [Vencord](https://github.com/Vendicated/Vencord) (um mod do cliente do Discord) que permite que quem está no **mesmo canal de voz** transmita a **tela inteira ou uma janela** para os outros e todos assistam **dentro do Discord**. Você continua com o **Vencord oficial**: o instalador do Telinha só acrescenta o plugin por cima dele.
 
-- **Peer-to-peer (P2P):** o vídeo vai direto de um PC para o outro, via WebRTC.
-- **Gratuito e sem servidor nosso:** não existe backend do Telinha. Ninguém paga nada e nada passa por nós.
+- **Peer-to-peer (P2P):** por padrão, o vídeo vai direto de um PC para o outro, via WebRTC. Há uma opção, desligada, para mandar a imagem [por um servidor](#live-pelo-servidor-opcional).
+- **Gratuito:** ninguém paga nada nem cria conta. O autor mantém um servidor pequeno, que faz a live pelo servidor e guarda quem usa o Telinha: veja [o que o servidor do Telinha guarda](#o-que-o-servidor-do-telinha-guarda).
 - **Até 2K (1440p) a 60 fps:** escolha a resolução (720p, 1080p ou 2K) e o fps (30 ou 60), como no Discord. 2K precisa de uma tela 2K; numa menor, vai no tamanho dela. (A captura no Windows moderno é limitada a cerca de 60 fps.)
 - **Som da janela:** ao transmitir uma janela, o som daquele aplicativo vai junto (só dele, não do resto do PC).
 - **Som da tela inteira:** ao transmitir a tela inteira, vai todo o som do PC, **menos o do Discord** (seus amigos não ouvem a própria voz de volta). Exige Windows 10 versão 2004 ou superior.
 - **Som em estéreo:** em toda transmissão o som vai em estéreo, até 192 kbps.
-- **Sempre pela placa de vídeo:** quem transmite codifica sempre pela placa. O automático usa H.264 da placa (no perfil High, mais nítido, quando as duas placas fazem); num Discord sem H.264, usa H.265 da placa quando os dois lados têm. O Telinha nunca passa sozinho para o processador. Em **"Formato de vídeo (codec)"** dá para fixar H.265 ou AV1, que só funcionam com a placa de vídeo dos dois lados (o AV1 precisa de uma placa recente em quem transmite e de reiniciar o Discord). A única forma de transmitir pelo processador é escolher **VP9** na mão: pesa no jogo e a qualidade cai.
+- **Sempre pela placa de vídeo:** quem transmite codifica sempre pela placa. O automático usa H.264 da placa (no perfil High, mais nítido, quando as duas placas fazem); num Discord sem H.264, usa H.265 da placa quando os dois lados têm. (Pelo servidor, a imagem vai sempre em H.265.) O Telinha nunca passa sozinho para o processador. Em **"Formato de vídeo (codec)"** dá para fixar H.265 ou AV1, que só funcionam com a placa de vídeo dos dois lados (o AV1 precisa de uma placa recente em quem transmite e de reiniciar o Discord). A única forma de transmitir pelo processador é escolher **VP9** na mão: pesa no jogo e a qualidade cai.
 - **Sem formato pela placa, o amigo fica de fora:** quem não pode receber pela placa (no começo ou no meio da live) fica de fora, e os dois lados recebem um aviso. Num PC sem placa que codifique, a live nem começa, a não ser com VP9 escolhido na mão.
 
 ## Como funciona
 
-Os amigos precisam se achar uns aos outros e, depois disso, o vídeo segue por conexão direta.
+Os amigos precisam se achar uns aos outros e, depois disso, o vídeo segue por conexão direta. O desenho abaixo é o da live direta, o padrão.
 
 ```
                  relays públicos do Nostr
@@ -45,8 +45,31 @@ Os amigos precisam se achar uns aos outros e, depois disso, o vídeo segue por c
 ```
 
 1. Cada PC entra numa "sala" derivada do canal de voz do Discord e avisa que está lá. Esse aviso passa por **relays públicos do Nostr** (usando a biblioteca [Trystero](https://github.com/dmotz/trystero)), e **só serve para descobrir quem está por perto**.
-2. Os PCs fazem o handshake WebRTC e abrem uma **conexão direta**. Usamos apenas servidores **STUN** (para descobrir endereço público); **o vídeo e o áudio nunca passam por servidor**.
+2. Os PCs fazem o handshake WebRTC e abrem uma **conexão direta**. Usamos apenas servidores **STUN** (para descobrir o endereço público). Na live direta, **o vídeo e o áudio não passam por servidor nenhum**. A exceção é a imagem na [live pelo servidor](#live-pelo-servidor-opcional), que só acontece se quem transmite escolher.
 3. Quem transmite captura a tela ou a janela e envia para cada espectador.
+
+## Live pelo servidor (opcional)
+
+Na live direta, o PC de quem transmite manda uma cópia da imagem para cada amigo. **Pelo servidor**, ele manda a imagem **uma vez só** para o aparelho do dono do servidor, que repassa aos outros. Assim a internet de quem transmite não pesa mais a cada amigo que entra (o som continua direto, um para cada, e pesa pouco).
+
+**O que muda na privacidade:** a imagem passa pelo aparelho do dono do servidor, e **ele consegue ver**. O som, a senha, a aprovação e o **Expulsar** continuam direto entre os PCs, então quem está na call ainda vê o IP dos outros. O dono do servidor também vê o IP de quem transmite e de quem assiste, e o servidor recebe a conta do Discord de quem assiste, para reconhecer a mesma pessoa quando ela volta.
+
+**Como ligar**
+
+1. Autorize o Telinha no Discord (veja [Identidade verificada](#identidade-verificada)). Sem isso o servidor não sabe quem você é e recusa.
+2. O dono do servidor libera você (veja abaixo). Quando vocês estiverem na mesma call e forem amigos no Discord, a barra mostra o aviso: clique em **Ligar**. Também dá para ligar em **"Live pelo servidor"**, nas configurações do Telinha. Ela nasce **desligada**.
+3. Na hora de transmitir, em **"Enviar por"**, escolha **"Pelo servidor"**. **"Direto do meu PC"** continua lá.
+
+**Quem libera:** só o dono do servidor, no Telinha dele, em **"Quem pode transmitir pelo seu servidor"**. Ali aparece quem usa o Telinha. Para assistir, ninguém precisa ser liberado.
+
+**Outro servidor:** o Telinha já vem com o endereço do servidor do autor. Quem montar o próprio põe o endereço dele em **"Endereço do servidor"**; para montar um, veja [`servidor/LEIA-ME.md`](servidor/LEIA-ME.md).
+
+**Limites**
+
+- Uma live por vez em cada servidor. Quantos assistem depende do aparelho (o padrão é até 5).
+- Só o **Windows** transmite pelo servidor, com uma placa de vídeo que gere H.265. O programa que faz isso, o `telinha-live.exe`, vem no pacote e só é aberto quando você escolhe **"Pelo servidor"**. Ele ainda não é assinado digitalmente, então o antivírus pode bloquear; aí transmita direto.
+- Quem assiste precisa de uma placa de vídeo que abra H.265 e da versão nova do Telinha. Quem não tiver fica de fora dessa live, com aviso.
+- Resolução e FPS não mudam no meio: pare e transmita de novo.
 
 ## Status
 
@@ -144,9 +167,9 @@ Na hora de transmitir, escolha uma destas opções:
 
 Dá para mudar durante a transmissão, na barra do Telinha (**"Quem assiste: … Mudar"**); quem já está assistindo continua. Quem vai assistir vê o modo de cada transmissão: 🔒 com senha, 👥 só amigos, ✋ com aprovação. O padrão fica nas configurações do Telinha, em **"Quem pode assistir (padrão)"**.
 
-**Identidade verificada**
+### Identidade verificada
 
-Na primeira vez, o Telinha pede para você autorizá-lo no Discord (a janela é do próprio Discord e só diz quem você é: ele não lê mensagens, não entra em servidores e não age em seu nome). Assim seus amigos veem o selo **"✔ verificado"** ao seu lado, e ninguém consegue se passar por você na call. Você autoriza uma vez só: a prova se renova sozinha quando você entra numa call. Quem não autorizou aparece como **"não verificado"**; uma conexão com prova falsa é ignorada e aparece como **"✖ identidade falsa"**. Para desfazer, use **"Desvincular"** nas configurações do Telinha (e, no Discord, Configurações → Apps autorizados).
+Na primeira vez, o Telinha pede para você autorizá-lo no Discord (a janela é do próprio Discord e só diz quem você é: ele não lê mensagens, não entra em servidores e não age em seu nome). Assim seus amigos veem o selo **"✔ verificado"** ao seu lado, e ninguém consegue se passar por você na call. Você autoriza uma vez só: a prova se renova sozinha. Com ela, o Telinha também marca no servidor do Telinha que você usou ([o que é guardado](#o-que-o-servidor-do-telinha-guarda)). Quem não autorizou aparece como **"não verificado"**; uma conexão com prova falsa é ignorada e aparece como **"✖ identidade falsa"**. Para desfazer, use **"Desvincular"** nas configurações do Telinha (e, no Discord, Configurações → Apps autorizados).
 
 **Assistir** (qualquer uma destas formas)
 
@@ -176,23 +199,38 @@ Quem transmite clica em **"Ao vivo · N assistindo"**, na barra do Telinha, e v�
 - Você escolhe **quem pode assistir** a cada transmissão (todos da call, só amigos do Discord, só quem você aprovar ou com senha), e a **identidade de cada pessoa é conferida pelo próprio Discord**.
 - Você pode **expulsar** quem está assistindo a qualquer momento (**Expulsar**, na lista "Quem está assistindo").
 - Opcional: nas configurações do plugin você pode definir uma **senha do grupo** (todos precisam usar a mesma).
-- Os relays do Nostr só servem para as pessoas se encontrarem; eles não recebem seu vídeo.
+- Os relays do Nostr só servem para as pessoas se encontrarem (e, na live pelo servidor, para levar a ele um pedido cifrado); eles não recebem seu vídeo.
 - Os **logs do plugin nunca contêm endereços IP**.
-- Não existe servidor nosso que guarde dados: o Telinha não tem backend.
+- O servidor do Telinha **não guarda nenhuma live**. O que ele guarda está logo abaixo.
+
+### O que o servidor do Telinha guarda
+
+O autor do Telinha mantém um servidor pequeno. Nele ficam duas listas:
+
+- **Quem usa o Telinha:** o **ID da conta do Discord**, o **nome de usuário** e o **dia do último uso**. Serve para o autor saber quem usa e poder liberar a live pelo servidor para quem precisa. Só ele vê.
+- **Quem pode transmitir pelo servidor:** o ID da conta, o nome e a data em que a pessoa foi liberada.
+
+Como funciona:
+
+- O Telinha se anota sozinho, uma vez por dia, quando você abre o Discord. Vale com a live pelo servidor ligada ou desligada.
+- Só é anotado quem [autorizou o Telinha no Discord](#identidade-verificada). Quem não autorizou, ou clicou em **"Desvincular"**, não é anotado.
+- **Não tem prazo:** quem usou uma vez continua na lista, com o dia do último uso.
+- **Não são guardados** IP, calls, servidores do Discord, amigos, mensagens, lives nem quem assistiu a quem.
+- O aviso vai cifrado para o servidor, pelos mesmos relays públicos do Nostr, que não conseguem ler. O registro do servidor não leva IDs nem nomes.
 
 ## Limitações
 
-- **Cada espectador recebe uma cópia separada** do vídeo, enviada pelo PC de quem transmite. O upload cresce com o número de espectadores: em 1080p60 ou 2K cada um pode usar até 20 Mbps (se a internet não aguentar, a qualidade automática baixa sozinha). Recomendamos **2 a 4 espectadores**. Em 1080p60, 1 ou 2 é o ideal.
+- Na live direta, **cada espectador recebe uma cópia separada** do vídeo, enviada pelo PC de quem transmite. O upload cresce com o número de espectadores: em 1080p60 ou 2K cada um pode usar até 20 Mbps (se a internet não aguentar, a qualidade automática baixa sozinha). Recomendamos **2 a 4 espectadores**. Em 1080p60, 1 ou 2 é o ideal.
 - Sem aceleração de hardware no Discord, o Telinha não transmite nem exibe a live: ligue a aceleração (o Telinha avisa e tem um botão para isso).
 - Jogos em **tela cheia exclusiva** podem aparecer pretos. Use borderless.
 - Como só usamos STUN (sem servidor de retransmissão), em redes muito restritivas a conexão direta pode não se estabelecer.
 - O Telinha **não injeta DLLs em jogos** (de propósito, por segurança com sistemas anti-cheat).
-- O áudio da tela inteira usa um pequeno programa auxiliar que vem no pacote, o `telinha-audio.exe` (Windows 10 versão 2004 ou superior). Ele **ainda não é assinado digitalmente**, então o antivírus ou o Controle Inteligente de Aplicativos (Smart App Control) do Windows pode marcá-lo ou bloqueá-lo. Se for bloqueado, a tela é transmitida **sem som** (o seletor mostra o motivo); transmitir uma janela com som não depende dele.
+- O áudio da tela inteira usa um pequeno programa auxiliar que vem no pacote, o `telinha-audio.exe` (Windows 10 versão 2004 ou superior). Ele **ainda não é assinado digitalmente**, então o antivírus ou o Controle Inteligente de Aplicativos (Smart App Control) do Windows pode marcá-lo ou bloqueá-lo. Se for bloqueado, a tela é transmitida **sem som** (o seletor mostra o motivo); na live direta, transmitir uma janela com som não depende dele.
 
 ## Perguntas frequentes
 
 **Por que cada pessoa precisa ter o Telinha?**
-Porque o vídeo não passa pelo Discord nem por nenhum servidor: ele vai direto entre os PCs, e é o plugin que faz a captura, a conexão e a exibição de cada lado. Sem o Telinha em quem assiste, não há como receber a transmissão.
+Porque o vídeo não passa pelo Discord: ele vai direto entre os PCs (ou pelo servidor, se quem transmite escolher), e é o plugin que faz a captura, a conexão e a exibição de cada lado. Sem o Telinha em quem assiste, não há como receber a transmissão.
 
 **Funciona sem aceleração de hardware?**
 Não. A aceleração de hardware do Discord é obrigatória, para transmitir e para assistir. Desligada, o Telinha mostra um aviso com um botão para ligar (o Discord reinicia). O codec é escolhido automaticamente, sempre pela placa de vídeo: H.264 quando os dois lados têm (High quando as duas placas fazem); num Discord sem H.264, H.265 quando os dois lados têm. AV1 só vai se você fixar em **"Formato de vídeo (codec)"**, e o processador só entra se você escolher **VP9** na mão.
@@ -207,7 +245,7 @@ Mods de cliente **violam os Termos de Serviço do Discord**, então o uso é **p
 Não. O Telinha não é afiliado ao Discord nem à equipe do Vencord, e a equipe do Vencord **não dá suporte** ao Telinha. Não peça suporte do Telinha por lá.
 
 **Preciso pagar ou criar conta em algum serviço?**
-Não. É gratuito e não existe servidor nem conta do Telinha.
+Não. É gratuito e o Telinha não tem conta própria: ele usa a do Discord.
 
 **Qualquer pessoa pode entrar na minha transmissão?**
 Por padrão, só quem está no mesmo canal de voz que você (e tem o Telinha). Você também pode definir uma senha do grupo.
@@ -230,12 +268,13 @@ Para não precisar copiar nada toda vez: se você e quem está ajudando ligarem 
 
 Este repositório tem **só o código do Telinha**. O Vencord oficial é uma dependência de build: o commit fixado em [`vencord.json`](vencord.json) (Vencord 1.15.13, `443688b5`) é baixado pelo `pnpm bootstrap` para `.vencord/`, que fica fora do git (nunca é commitado nem copiado para cá).
 
-Requisitos: Windows, Node.js 22+, [pnpm](https://pnpm.io/) 11, git, Go 1.26+ (instalador) e, para compilar o `telinha-audio.exe`, Visual Studio 2019+ ou Build Tools com "Desenvolvimento para desktop com C++".
+Requisitos: Windows, Node.js 22+, [pnpm](https://pnpm.io/) 11, git, Go 1.26+ (instalador) e, para compilar o `telinha-audio.exe` e o `telinha-live.exe`, Visual Studio 2022+ ou Build Tools com "Desenvolvimento para desktop com C++" (Windows SDK 10.0.26100 ou mais novo).
 
 ```sh
 pnpm bootstrap         # instala as dependências, baixa o Vencord fixado em .vencord/, instala as dependências
                        # dele (lockfile dele, congelado) e gera o build oficial dele em .vencord/dist
-pnpm build:helper      # compila native-audio/bin/telinha-audio.exe (MSVC) e copia para dist/
+pnpm build:helper      # compila telinha-audio.exe (native-audio/) e telinha-live.exe (native-capture/) com o MSVC
+                       # e copia os dois para dist/
 pnpm typecheck         # tsc do plugin contra as fontes do Vencord fixado
 pnpm lint              # ESLint com as regras de plugin do Vencord
 pnpm lint-styles       # Stylelint do CSS do plugin
@@ -258,7 +297,7 @@ pnpm check             # typecheck, lint, lint-styles, test:unit, build:addon e 
 - **O que o build:addon e os testes garantem:** carregam o pacote por cima do `renderer.js` do Vencord oficial (`.vencord/dist`) numa página simulada do Discord. Falham se o add-on lançar erro ao ser carregado (JSX, `Vencord.*` ou webpack usados no topo de um módulo, antes de o Discord carregar), se o plugin não se registrar ou se algum export do Vencord usado pelo pacote não existir no build oficial (checagem de ABI). Para testar contra outro build do Vencord: `--vencord-dist <pasta>`.
 - **Atualizar o Vencord:** mude `commit` e `version` em `vencord.json`, rode `pnpm bootstrap` e depois `pnpm check`.
 - **Versões (releases):** saem sozinhas pelo CI. O trabalho do dia a dia vai na branch `develop`; cada PR de `develop` para `main` que muda o produto vira uma versão nova no GitHub (instalador, pacote do add-on, SHA-256 e notas), e a seção `## Novidades` do PR vira as novidades da versão. Ninguém edita número de versão à mão. Detalhes em [`docs/releases.md`](docs/releases.md).
-- Onde fica cada coisa: o plugin em [`src/plugins/telinha/`](src/plugins/telinha/) (mesmo layout de plugin do Vencord, por isso os imports `@plugins/telinha/...`; o protocolo P2P está em `protocol.ts`), o carregador e o build do add-on em [`addon/`](addon/) (contrato do pacote em [`addon/PAYLOAD.md`](addon/PAYLOAD.md)), o instalador em Go em [`installer/`](installer/), o auxiliar de áudio em C++ em [`native-audio/`](native-audio/) e o desenho da prova de identidade em [`docs/identity.md`](docs/identity.md).
+- Onde fica cada coisa: o plugin em [`src/plugins/telinha/`](src/plugins/telinha/) (mesmo layout de plugin do Vencord, por isso os imports `@plugins/telinha/...`; o protocolo P2P está em `protocol.ts`), o carregador e o build do add-on em [`addon/`](addon/) (contrato do pacote em [`addon/PAYLOAD.md`](addon/PAYLOAD.md)), o instalador em Go em [`installer/`](installer/), o auxiliar de áudio em C++ em [`native-audio/`](native-audio/), o programa da live pelo servidor em [`native-capture/`](native-capture/), o servidor em Go em [`servidor/`](servidor/) e o desenho da prova de identidade em [`docs/identity.md`](docs/identity.md).
 - **Amigo virtual** para testar sozinho, sem uma segunda pessoa: uma página que fala o mesmo protocolo do plugin, em [`tools/telinha-peer/`](tools/telinha-peer/). Sirva com:
 
   ```sh
@@ -285,7 +324,7 @@ As primeiras versões de teste (`teste-1` e `teste-2`) eram um fork do Vencord 1
 
 ## English summary
 
-**Telinha** lets friends in the same Discord voice channel stream their screen or a window to each other and watch **inside Discord**, directly between their PCs (peer-to-peer, WebRTC). It is free and there is no server of ours: public Nostr relays (through the Trystero library) are used only so peers can find each other, and the video goes straight PC to PC (STUN only). It supports up to 1440p (2K) at 60 fps (resolution and fps picked separately, like Discord), and captures audio: the sound of a single window, or, for whole-screen streams, all PC sound except Discord's (Windows 10 2004+; done by a small unsigned helper, `telinha-audio.exe`, which antivirus or Smart App Control may block, in which case the screen streams without sound).
+**Telinha** lets friends in the same Discord voice channel stream their screen or a window to each other and watch **inside Discord**, directly between their PCs by default (peer-to-peer, WebRTC). It is free and needs no account of its own: public Nostr relays (through the Trystero library) are used so peers can find each other, and by default the video goes straight PC to PC (STUN only). Optionally (off by default), someone allowed by a server owner can send the picture through that owner's device, who can see it (see "Live by server" below). It supports up to 1440p (2K) at 60 fps (resolution and fps picked separately, like Discord), and captures audio: the sound of a single window, or, for whole-screen streams, all PC sound except Discord's (Windows 10 2004+; done by a small unsigned helper, `telinha-audio.exe`, which antivirus or Smart App Control may block, in which case the screen streams without sound).
 
 It is a plugin for [Vencord](https://github.com/Vendicated/Vencord) (a Discord client mod): early, but an official release ([latest version](https://github.com/HumbertoFernandes7/Telinha/releases/latest)). You keep the **official Vencord**: install Telinha with [**`TelinhaInstaller.exe`**](https://github.com/HumbertoFernandes7/Telinha/releases/latest/download/TelinhaInstaller.exe) (direct download of the latest release; notes on the [latest release page](https://github.com/HumbertoFernandes7/Telinha/releases/latest)). SmartScreen will warn because it is not code-signed yet: "More info" > "Run anyway". Click Install and reopen Discord; Telinha comes enabled. It does not modify Vencord's files; running the installer again and choosing Uninstall puts Vencord back exactly as before. Telinha updates itself: when Discord opens (and every 6 hours) it checks GitHub, downloads a new version in the background, verifies its SHA-256 and applies it on the next Discord restart, rolling back on its own if the new version fails to start ("Atualizar automaticamente" in the plugin settings turns this into a notice only). If you use the Vencord installer's "Repair", run the Telinha installer again. It needs official Vencord to be installed first.
 
@@ -294,7 +333,9 @@ It is a plugin for [Vencord](https://github.com/Vendicated/Vencord) (a Discord c
 - **Verified so far:** screen/window capture in stock Discord on Windows, window audio, a direct connection between two homes (720p, ~57 fps, 0% loss), viewing in a separate Discord window, and the installer + add-on on top of the official Vencord on a real PC (streaming with whole-screen audio working).
 - **Available, not yet tested between two real PCs:** watching right inside the call view (an "Assistir" button on the person's tile, which can still pop out into a separate window) and the viewer controls: a "Quem está assistindo" (who is watching) list with Expulsar (kick) and Liberar (unblock), a warning when two connections claim the same Discord account (neither gets the stream), "Quem pode assistir" (who can watch), chosen when you start streaming: everyone in the call, only your Discord friends, only people you approve, or a per-stream password; and Discord-verified identity (a one-time "Autorizar" in Discord's own window, so nobody can pretend to be someone else in the call).
 - **Privacy:** a direct connection means people in the call can see each other's IP. Only people in the same voice channel are accepted by default, there is an optional group password, and logs never contain IP addresses.
-- **Limitations:** each viewer gets a separate copy from the streamer (2-4 viewers recommended); exclusive-fullscreen games may show black (use borderless); no DLL injection into games.
+- **What Telinha's server keeps:** the author runs a small server with two lists and nothing else: who uses Telinha (Discord account ID, username and the day of last use, so the author knows who uses it and can allow people to stream through the server) and who may stream through it. Telinha checks in once a day when Discord opens, only for people who authorized Telinha in Discord; entries have no expiry date. No IPs, calls, friends, messages or streams are kept.
+- **Live by server (optional, off by default):** the streamer sends the picture once to a server, which relays it; the sound still goes PC to PC. The server owner can see the picture and the IPs, and decides who may stream through it. One stream at a time, only Windows can stream this way (done by `telinha-live.exe`, started only when you choose it), and viewers need a GPU that decodes H.265 and an up-to-date Telinha.
+- **Limitations:** in direct streams each viewer gets a separate copy from the streamer (2-4 viewers recommended); exclusive-fullscreen games may show black (use borderless); no DLL injection into games.
 - **Support:** use "Copy diagnostics" in the plugin settings and send it to the author; GitHub Issues are not used in this repository. With "Compartilhar diagnóstico para ajudar a depurar" (share diagnostics, off by default) on at both ends, a verified friend in the same call can ask for your Telinha log directly (with the names of who is in the call; no IPs, user folder, Discord ids, captured window title or tokens).
 - **Developers:** this repo holds only Telinha's code; the official Vencord commit pinned in `vencord.json` is fetched into `.vencord/` (gitignored) by `pnpm bootstrap`. See [Para desenvolvedores](#para-desenvolvedores) for the commands (`pnpm check`, `pnpm build:addon`, `pnpm build:installer`).
 - **Credits and disclaimer:** based on Vencord by the Vencord team; not affiliated with Discord or the Vencord team, and not supported by the Vencord team. Client mods violate Discord's Terms of Service, so use it at your own risk.

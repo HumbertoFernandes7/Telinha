@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Chaves de compilacao da live pelo servidor. Com as duas falsas, a opcao e o campo do endereco nao existem.
+// Chaves de compilacao da live pelo servidor. Com as duas falsas, a opcao "Live pelo servidor" e tudo o que e dela somem.
 
 import { readServerAddress } from "./address";
 
@@ -13,8 +13,8 @@ declare const TELINHA_TEST_SERVER: boolean | undefined;
 
 export const TEST_SERVER = typeof TELINHA_TEST_SERVER !== "undefined" && TELINHA_TEST_SERVER === true;
 
-/** falso ate a versao que publica a transmissao pelo servidor */
-export const SERVER_SEND_RELEASED: boolean = false;
+/** a opcao existe na versao publicada, e nasce desligada (settings.ts) */
+export const SERVER_SEND_RELEASED: boolean = true;
 
 const TUNNEL_ADDRESS_RE = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})#([A-Za-z0-9._~+/=-]{1,256})$/;
 

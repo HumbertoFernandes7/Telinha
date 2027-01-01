@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Build de teste num PC sem H.265: quem transmite pelo servidor tambem registra a acao "server". Arquivo proprio porque
-// TEST_SERVER e lido ao carregar o modulo (por isso os import() depois de definir o global).
+// Pacote normal num PC sem H.265: ele nao assiste pelo servidor, mas pode transmitir por ele, entao tambem registra a acao
+// "server". Ate transmitir, nada sai por ela.
 // Rodar:  pnpm test:file src/plugins/telinha/core/server/session.test.ts  (todos: pnpm test:unit)
 
 import "@test/fakes/dom";
@@ -13,22 +13,20 @@ import "@test/fakes/dom";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { LocalCapture } from "@plugins/telinha/core/context";
+import { getLocalCaps, probeLocalCaps } from "@plugins/telinha/core/codec";
+import { type LocalCapture, rt } from "@plugins/telinha/core/context";
+import { startSession, stopSession } from "@plugins/telinha/core/session";
+import { ACTION_SERVER } from "@plugins/telinha/protocol";
+import { eventually } from "@test/fakes/clock";
+import { installNative } from "@test/fakes/native";
+import { trystero } from "@test/fakes/trystero";
+import { FRIEND_ID, joinVoice, pluginSettings, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
+import { installWebRtc } from "@test/fakes/webrtc";
+import { hello } from "@test/helpers/wpa-session";
 
-test("PC sem H.265: a acao \"server\" existe e a oferta chega a quem transmite", async () => {
-    (globalThis as { TELINHA_TEST_SERVER?: boolean; }).TELINHA_TEST_SERVER = true;
-    const { getLocalCaps, probeLocalCaps } = await import("@plugins/telinha/core/codec");
-    const { rt } = await import("@plugins/telinha/core/context");
-    const { startSession, stopSession } = await import("@plugins/telinha/core/session");
-    const { ACTION_SERVER } = await import("@plugins/telinha/protocol");
-    const { eventually } = await import("@test/fakes/clock");
-    const { installNative } = await import("@test/fakes/native");
-    const { trystero } = await import("@test/fakes/trystero");
-    const { FRIEND_ID, joinVoice, pluginSettings, VOICE_CHANNEL_ID } = await import("@test/fakes/vencord");
-    const { installWebRtc } = await import("@test/fakes/webrtc");
-    const { hello } = await import("@test/helpers/wpa-session");
-    const { setServerHandlers } = await import("./wire");
+import { setServerHandlers } from "./wire";
 
+test("PC sem H.265: a acao \"server\" existe, nada sai por ela e a oferta chega a quem transmite", async () => {
     const rtc = installWebRtc();
     const native = installNative();
     const offers: number[] = [];
@@ -42,10 +40,12 @@ test("PC sem H.265: a acao \"server\" existe e a oferta chega a quem transmite",
         await eventually(() => (rt.room as unknown) === room);
         await room.connectPeer("peerAmigo1", { hello: hello(FRIEND_ID, "amigo") });
         assert.equal(room.actions.has(ACTION_SERVER), true);
+        assert.equal(room.sentOn("presence").at(-1)?.data.caps.server, undefined, "e quem transmite sabe que aqui nao abre");
         setServerHandlers({ host: (_, msg) => offers.push(msg.n) });
         rt.local = { viewers: new Set(["peerAmigo1"]), server: { live: "0123456789abcdef" } } as unknown as LocalCapture;
         room.receive(ACTION_SERVER, { op: "offer", live: "0123456789abcdef", n: 1, sdp: "v=0" }, "peerAmigo1");
         assert.deepEqual(offers, [1]);
+        assert.equal(room.sentOn(ACTION_SERVER).length, 0);
     } finally {
         setServerHandlers({ host: undefined });
         rt.local = null;

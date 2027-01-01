@@ -24,6 +24,7 @@ import { openChannelLink, setRendezvous } from "@plugins/telinha/core/server/cha
 import { openTunnelLink } from "@plugins/telinha/core/server/link";
 import { serverLiveDiagnostics } from "@plugins/telinha/core/server/live";
 import type { LiveEvent } from "@plugins/telinha/core/server/types";
+import type { OptionalMissing, UpdatePhase } from "@plugins/telinha/core/update";
 import { ACTION_SERVER, buildHello, PROTOCOL_VERSION, STREAM_KIND_AUDIO } from "@plugins/telinha/protocol";
 import { getEventLog, getState } from "@plugins/telinha/store";
 import type { StreamOptions } from "@plugins/telinha/types";
@@ -541,6 +542,148 @@ describe("transmitir pelo servidor", () => {
             assertNothingLeft();
         }
         assert.ok(back.includes(true) && back.includes(false), "os dois lados foram vistos");
+    });
+
+    // #endregion
+    // #region o programa que falta
+
+    describe("o programa nao esta na pasta do Telinha", () => {
+        /** o que o loader diz dele; null = esta no lugar */
+        let missing: Omit<OptionalMissing, "name"> | null;
+        let phase: UpdatePhase;
+        /** a verificacao que o baixa; por padrao, ele volta na hora */
+        let repair: () => Promise<unknown>;
+        const checks = () => callsOf("updateCheck").length;
+
+        beforeEach(() => {
+            missing = { reason: "missing", gaveUp: false };
+            phase = "up-to-date";
+            repair = async () => void (missing = null);
+            Object.assign(rig.native.addon!, {
+                updateStatus: async () => ({ phase, optionalMissing: missing ? [{ name: "telinha-live.exe", ...missing }] : [] }),
+                updateCheck: () => repair()
+            });
+        });
+
+        /** O conserto fica andando ate chamar o que isto devolve. */
+        function slowRepair() {
+            let finish!: () => void;
+            repair = () => new Promise<void>(resolve => {
+                finish = () => {
+                    missing = null;
+                    resolve();
+                };
+            });
+            return () => finish();
+        }
+
+        test("espera ele ser baixado e a live segue; a espera nao gasta o prazo de abrir, e nada abre antes", async () => {
+            const finish = slowRepair();
+            let failed: unknown;
+            void startStreaming(viaServer({ withAudio: true })).catch(e => void (failed = e));
+            await seconds(rig, 20);
+            assert.deepEqual([checks(), program.started.length, callsOf("startScreenAudio").length, server.asked.length], [1, 0, 0, 0]);
+            finish();
+            program.opening = [];
+            await turns();
+            assert.equal(program.started.length, 1);
+            await seconds(rig, 10);
+            assert.equal(failed, undefined);
+            program.say(ready(), routes);
+            await eventually(() => rt.local);
+            assert.equal(server.live, rt.local!.server!.live);
+        });
+
+        test("nao voltou: o erro de cada motivo, e o programa nunca e aberto", async () => {
+            const cases: [OptionalMissing["reason"], boolean, UpdatePhase, string][] = [
+                ["missing", false, "up-to-date", SERVER_START_ERRORS.missing], ["blocked", false, "up-to-date", SERVER_START_ERRORS.blocked],
+                ["invalid", false, "up-to-date", SERVER_START_ERRORS.invalid], ["missing", true, "up-to-date", SERVER_START_ERRORS.gaveUp],
+                ["missing", false, "available", SERVER_START_ERRORS.outdated], ["missing", false, "ready", SERVER_START_ERRORS.restart]
+            ];
+            for (const [reason, gaveUp, found, text] of cases) {
+                missing = { reason, gaveUp: false };
+                phase = "up-to-date";
+                repair = async () => {
+                    missing = { reason, gaveUp };
+                    phase = found;
+                };
+                assert.equal(await failedStart(), text, `${reason} ${gaveUp} ${found}`);
+                assert.equal(getState().lastError, text);
+            }
+            assert.equal(checks(), cases.length);
+            assert.deepEqual([program.started, server.asked], [[], []]);
+            assertNothingLeft();
+            // e o proximo clique, direto, funciona
+            await startStreaming(screenOptions());
+            assert.equal(rt.local!.server, undefined);
+        });
+
+        test("a verificacao nao acaba: desiste em 30 s", async () => {
+            slowRepair();
+            assert.deepEqual(await failedAfter(35), [SERVER_START_ERRORS.missing, 30]);
+            assert.deepEqual(program.started, []);
+            assertNothingLeft();
+        });
+
+        for (const [name, give, text] of [
+            ["sair da call", () => leaveCall(rig), "Você saiu do canal de voz enquanto a transmissão começava."],
+            ["parar a live", async () => stopStreaming(), "A transmissão foi parada antes de começar."]
+        ] as const) {
+            test(`${name} durante a espera: desiste na hora, e o conserto que acaba depois nao abre nada`, async () => {
+                const finish = slowRepair();
+                let error: Error | undefined;
+                void startStreaming(viaServer({ withAudio: true })).catch(e => void (error = e));
+                await turns();
+                assert.equal(checks(), 1);
+                await give();
+                await turns();
+                assert.equal(error?.message, text);
+                finish();
+                await seconds(rig, 3);
+                assert.deepEqual([program.started, server.asked, callsOf("startScreenAudio").length], [[], [], 0]);
+                assertNothingLeft();
+            });
+        }
+
+        test("sem como saber (loader antigo, sem loader ou erro na pergunta): abre como sempre", async t => {
+            t.mock.method(console, "warn", () => { });
+            for (const updateStatus of [async () => ({ phase: "up-to-date" }), async () => { throw new Error("IPC caiu"); }, undefined]) {
+                if (updateStatus) rig.native.addon!.updateStatus = updateStatus;
+                else delete (VencordNative.pluginHelpers as Record<string, unknown>).TelinhaAddon;
+                await onAir();
+                assert.equal(program.started.length, 1);
+                stopStreaming();
+                await turns();
+            }
+            assert.equal(checks(), 0);
+        });
+
+        test("a live direta nem pergunta", async () => {
+            await startStreaming(screenOptions());
+            assert.deepEqual([callsOf("updateStatus").length, checks()], [0, 0]);
+        });
+
+        test("o antivirus apaga o programa com a live no ar: ele e baixado e a live volta", async () => {
+            missing = null;
+            const mine = await onAir();
+            missing = { reason: "missing", gaveUp: false };
+            program.die();
+            await seconds(rig, 2);
+            assert.equal(rt.local === mine, true);
+            assert.deepEqual([checks(), program.started.length, local()!.captureWarning], [1, 2, null]);
+        });
+
+        test("mexido com a live no ar, e sem conserto: nao volta a abrir, e a live para", async () => {
+            missing = null;
+            await onAir();
+            missing = { reason: "invalid", gaveUp: false };
+            repair = async () => { };
+            program.die();
+            await seconds(rig, 10);
+            assert.equal(getState().lastError, PROGRAM_ENDED);
+            assert.equal(program.started.length, 1);
+            assertNothingLeft();
+        });
     });
 
     // #endregion

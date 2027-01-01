@@ -7,6 +7,7 @@
 // A live pelo servidor antes de começar: ela existe neste PC? O servidor esta livre? E o que dizer quando nao da
 // (ui/SourcePickerModal.tsx e live.ts).
 
+import type { StillMissing } from "@plugins/telinha/core/update";
 import { RelationshipStore, SelectedChannelStore, UserStore, VoiceStateStore } from "@webpack/common";
 
 import { parseServerAddress, SERVER_SEND_RELEASED, type ServerAddress, TEST_SERVER } from "./flags";
@@ -24,7 +25,11 @@ export const SERVER_START_ERRORS = {
     busy: "O servidor já está com outra live. Clique em Transmitir para mandar direto do seu PC.",
     noReply: "O servidor não respondeu. Clique em Transmitir para mandar direto do seu PC.",
     blocked: "O Windows ou o antivírus bloqueou o programa da live (telinha-live.exe). Clique em Transmitir para mandar direto do seu PC.",
-    missing: "O programa da live não está instalado. Clique em Transmitir para mandar direto do seu PC.",
+    missing: "O programa da live ainda não foi baixado neste PC. Veja sua internet e tente de novo. Se continuar, o antivírus pode ter apagado o arquivo. Clique em Transmitir para mandar direto do seu PC.",
+    outdated: "Há uma versão nova do Telinha. Atualize para transmitir pelo servidor. Clique em Transmitir para mandar direto do seu PC.",
+    restart: "Reinicie o Discord para terminar de atualizar o Telinha e transmitir pelo servidor. Clique em Transmitir para mandar direto do seu PC.",
+    invalid: "O programa da live está estragado neste PC: o antivírus pode ter mexido no telinha-live.exe. Clique em Transmitir para mandar direto do seu PC.",
+    gaveUp: "O programa da live não está neste PC, e baixar de novo não resolveu. Libere o telinha-live.exe no antivírus e tente de novo, ou clique em Transmitir para mandar direto do seu PC.",
     failed: "O programa da live falhou ao abrir. Clique em Transmitir para mandar direto do seu PC."
 } as const;
 
@@ -100,4 +105,12 @@ export function serverProblem({ motivo, quem }: ServerError): string {
 export function serverStartError(e: ServerError): string {
     if (e.motivo === "ocupado" && !occupant(e.quem)) return SERVER_START_ERRORS.busy;
     return `${serverProblem(e)} Clique em Transmitir para mandar direto do seu PC.`;
+}
+
+/** O programa da live nao esta como devia, nem depois do conserto. Com uma versao nova a caminho, e ela que o traz. */
+export function programProblem({ reason, gaveUp, phase }: StillMissing): string {
+    if (reason === "blocked") return SERVER_START_ERRORS.blocked;
+    if (phase === "ready") return SERVER_START_ERRORS.restart;
+    if (phase === "available" || phase === "downloading") return SERVER_START_ERRORS.outdated;
+    return SERVER_START_ERRORS[gaveUp ? "gaveUp" : reason];
 }

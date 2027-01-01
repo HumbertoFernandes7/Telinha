@@ -23,9 +23,9 @@ const TOKEN = "tok.EN-123_456+/=";
 const TUNNEL = `http://127.0.0.1:8787#${TOKEN}`;
 
 describe("chaves e endereco", () => {
-    test("no build normal as duas chaves sao falsas e o tunel nao vale", () => {
+    test("no pacote normal a live pelo servidor existe, e o tunel de teste nao vale", () => {
         assert.equal(TEST_SERVER, false);
-        assert.equal(SERVER_SEND_RELEASED, false);
+        assert.equal(SERVER_SEND_RELEASED, true);
         assert.equal(parseServerAddress(TUNNEL), null);
         assert.deepEqual(parseServerAddress(` ${ADDRESS}\n`), { kind: "relay", key: new Uint8Array(Buffer.from(envelope.servidor.publica, "hex")) });
     });

@@ -63,6 +63,8 @@ export interface FakeUpdateStatus {
     checkedAt: number | null;
     skipped: string | null;
     lastRollback: { version: string; to: string; at: string; reason: string; } | null;
+    /** the package's optional files that are not in place (left out = an older loader) */
+    optionalMissing?: { name: string; reason: string; warning: string; tries: number; gaveUp: boolean; }[];
 }
 
 export function updateStatus(patch: Partial<FakeUpdateStatus> = {}): FakeUpdateStatus {

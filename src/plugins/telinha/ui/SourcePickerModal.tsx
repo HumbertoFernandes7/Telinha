@@ -8,7 +8,7 @@ import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { FormSwitch } from "@components/FormSwitch";
 import { Paragraph } from "@components/Paragraph";
-import { getScreenAudioStatus, isPipeWireSource, listSources, noGpuSendText, recaptureLock, screenAudioSupported, startStreaming } from "@plugins/telinha/actions";
+import { clearLastError, getScreenAudioStatus, isPipeWireSource, listSources, noGpuSendText, recaptureLock, screenAudioSupported, startStreaming, stopStreaming } from "@plugins/telinha/actions";
 import { discordHwAccelSetting } from "@plugins/telinha/core/hwAccel";
 import { HINT_2K, qualityOf, splitQuality } from "@plugins/telinha/core/quality/choice";
 import { onScreenAudioHelperProblem, refreshScreenAudioChromium, type ScreenAudioChromium, screenAudioFlagState } from "@plugins/telinha/core/screenAudioChromium";
@@ -32,6 +32,8 @@ const CHROMIUM_AUDIO_NOTE = "Vai todo o som do PC, menos o do Discord (seus amig
 const SCREEN_AUDIO_NOTE = "Vai todo o som do PC, menos o do Discord (seus amigos não ouvem a própria voz).";
 const PIPEWIRE_AUDIO_NOTE = "Vai todo o som do PC, menos o do Discord (seus amigos não ouvem a própria voz), mesmo escolhendo uma janela.";
 const SCREEN_AUDIO_CHECKING = "Verificando se este PC consegue compartilhar o som da tela inteira…";
+/** o transitionState do modal na animacao de fechar (4 = outro modal por cima: nao fechou) */
+const EXITING = 2;
 
 type ScreenAudioState = Awaited<ReturnType<typeof getScreenAudioStatus>>;
 
@@ -87,6 +89,17 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
     const [availability, setAvailability] = useState<ServerAnswer | "checking">("checking");
     const [via, setVia] = useState<ServerVia>(() => settings.store.liveServerInfo?.via === "server" ? "server" : "direct");
     const closed = useRef(false);
+    /** uma live nova esta abrindo pelo servidor */
+    const serverStarting = useRef(false);
+
+    // fechar a tela desiste da live nova que ainda esta abrindo pelo servidor; a direta segue, e vai ao ar. O Discord so
+    // desmonta depois da animacao de fechar
+    const leave = () => {
+        closed.current = true;
+        if (!serverStarting.current) return;
+        serverStarting.current = false;
+        stopStreaming();
+    };
 
     const load = async (first = false) => {
         setLoading(true);
@@ -124,10 +137,16 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
             if (n.que === "mudou") setServerAnswer(askAvailability(serverLink));
         });
         return () => {
-            closed.current = true;
+            leave();
             serverLink?.close();
         };
     }, []);
+
+    // o Esc fecha sem passar pelo `close`
+    const exiting = modalProps.transitionState === EXITING;
+    useEffect(() => {
+        if (exiting) leave();
+    }, [exiting]);
 
     useEffect(() => {
         let cancelled = false;
@@ -196,9 +215,8 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
         void load();
     };
 
-    // o Discord so desmonta o modal depois da animacao de fechar: a resposta que chega nela ja nao comeca a live
     const close = () => {
-        closed.current = true;
+        leave();
         modalProps.onClose();
     };
 
@@ -223,6 +241,7 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
                 if (closed.current) return;
                 if (answer !== "free") throw new Error(serverStartError(answer));
             }
+            serverStarting.current = byServer && !getState().local;
             await startStreaming({
                 source,
                 quality: qualityOf(resolution, fps),
@@ -230,12 +249,16 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
                 ...(switching ? {} : { access, ...(access === "password" ? { password } : {}) }),
                 ...(byServer ? { via: "server" as const } : {})
             });
+            serverStarting.current = false;
             // lembrada so quando da para escolher: com o servidor ocupado ou mudo, o "Direto" nao foi escolha
             if (byServer || availability === "free") settings.store.liveServerInfo = { ...settings.plain.liveServerInfo, via: shownVia };
             modalProps.onClose();
             const started = byServer ? "Telinha: transmissão iniciada pelo servidor" : "Telinha: transmissão iniciada";
             showToast({ text: switching ? "Telinha: transmissão trocada" : started, variant: "success" });
         } catch (e) {
+            serverStarting.current = false;
+            // desistiu: nao ha erro para mostrar, nem na barra
+            if (byServer && closed.current) return clearLastError();
             logger.error("startStreaming falhou", e);
             // nunca cai para o direto sozinha: o campo volta e o proximo clique transmite direto
             if (byServer) setVia("direct");

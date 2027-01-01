@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// "O servidor esta livre?" (core/server/availability.ts) no pacote NORMAL: sem as chaves de compilacao a opcao nao
-// existe. E as frases de quando nao da para usar o servidor (a tela esta em ui/SourcePickerModal.server.test.tsx).
+// "O servidor esta livre?" (core/server/availability.ts) no pacote NORMAL: o cano so abre com a opcao ligada, no Windows e no
+// endereco publicado. E as frases de quando nao da para usar o servidor (a tela esta em ui/SourcePickerModal.server.test.tsx).
 // Rodar:  pnpm test:file src/plugins/telinha/core/server/availability.test.ts  (todos: pnpm test:unit)
 
 import "@test/fakes/dom";
@@ -13,13 +13,13 @@ import "@test/fakes/dom";
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
 
-import { settings } from "@plugins/telinha/settings";
+import type { StillMissing } from "@plugins/telinha/core/update";
 import { useFakeClock } from "@test/fakes/clock";
 import { FRIEND_ID, makeUser, ME_ID, OTHER_ID, RelationshipStore, resetStores, SelectedChannelStore, UserStore, VOICE_CHANNEL_ID, VoiceStateStore } from "@test/fakes/vencord";
 import { envelope } from "@test/helpers/live-relay";
 
 import {
-    ANSWER_TIMEOUT_MS, askAvailability, openServerLink, SERVER_START_ERRORS, type ServerAnswer, serverProblem, serverSendSupported, serverStartError, setServerLinkOpener
+    ANSWER_TIMEOUT_MS, askAvailability, openServerLink, programProblem, SERVER_START_ERRORS, type ServerAnswer, serverProblem, serverSendSupported, serverStartError, setServerLinkOpener
 } from "./availability";
 import { ServerError, type ServerLink, type ServerMotivo, type ServerReply } from "./types";
 
@@ -40,20 +40,31 @@ function link(ask: () => Promise<ServerReply>) {
 const LIVE = "0123456789abcdef";
 const state = (live: string, quem?: string): ServerReply => ({ v: 1, n: 1, op: "estado", live, max: 5, tetoKbps: 20000, quem });
 
-test("pacote normal, mesmo no Windows: sem a opcao na pagina e sem cano", t => {
-    t.mock.getter(navigator, "userAgent", () => "Mozilla/5.0 (Windows NT 10.0)");
-    let opened = 0;
-    setServerLinkOpener(() => {
-        opened++;
-        return null;
+test("pacote normal: o cano so abre no Windows, com a opcao ligada e no endereco publicado", t => {
+    let userAgent = "Mozilla/5.0 (Windows NT 10.0)";
+    t.mock.getter(navigator, "userAgent", () => userAgent);
+    const opened: string[] = [];
+    setServerLinkOpener(address => {
+        opened.push(address.kind);
+        return link(async () => state("")).fake;
     });
     t.after(() => setServerLinkOpener(null));
+    const { endereco } = envelope.servidor;
 
-    assert.equal(serverSendSupported(), false);
-    assert.equal(openServerLink(true, envelope.servidor.endereco), null);
-    assert.equal(opened, 0);
-    assert.equal(settings.def.liveServer.hidden(), true);
-    assert.equal(settings.def.liveServerAddress.hidden(), true);
+    assert.equal(serverSendSupported(), true);
+    assert.equal(openServerLink(false, endereco), null, "desligada, o padrao");
+    assert.equal(openServerLink(true, ""), null);
+    assert.equal(openServerLink(true, "http://127.0.0.1:8787#token"), null, "o tunel e so do build de teste");
+    for (const other of ["Mozilla/5.0 (X11; Linux x86_64)", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"]) {
+        userAgent = other;
+        assert.equal(serverSendSupported(), false, other);
+        assert.equal(openServerLink(true, endereco), null, other);
+    }
+    assert.deepEqual(opened, []);
+
+    userAgent = "Mozilla/5.0 (Windows NT 10.0)";
+    assert.ok(openServerLink(true, endereco));
+    assert.deepEqual(opened, ["relay"]);
 });
 
 describe("askAvailability", () => {
@@ -150,5 +161,33 @@ describe("o que dizer quando nao da", () => {
 
     test("sem resposta, ao comecar: a mesma frase de quando o nucleo desiste", () => {
         assert.equal(serverStartError(new ServerError("semResposta")), SERVER_START_ERRORS.noReply);
+    });
+});
+
+describe("o programa da live nao esta no lugar: a frase diz o que fazer", () => {
+    const DIRECT = " Clique em Transmitir para mandar direto do seu PC.";
+    const OUTDATED = "Há uma versão nova do Telinha. Atualize para transmitir pelo servidor." + DIRECT;
+    const RESTART = "Reinicie o Discord para terminar de atualizar o Telinha e transmitir pelo servidor." + DIRECT;
+    const MISSING = "O programa da live ainda não foi baixado neste PC. Veja sua internet e tente de novo. Se continuar, o antivírus pode ter apagado o arquivo." + DIRECT;
+    const say = (patch: Partial<StillMissing> = {}) => programProblem({ name: "telinha-live.exe", reason: "missing", gaveUp: false, phase: "up-to-date", ...patch });
+
+    test("com uma versao nova, e ela que traz o programa: atualizar, ou reiniciar se ja baixou", () => {
+        for (const patch of [{}, { gaveUp: true }, { reason: "invalid" }] as const) {
+            assert.equal(say({ ...patch, phase: "available" }), OUTDATED);
+            assert.equal(say({ ...patch, phase: "downloading" }), OUTDATED);
+            assert.equal(say({ ...patch, phase: "ready" }), RESTART);
+        }
+    });
+
+    test("sem versao nova (ou sem como saber): ainda nao foi baixado", () => {
+        for (const phase of ["up-to-date", "error", "idle", "checking"] as const) assert.equal(say({ phase }), MISSING, phase);
+    });
+
+    test("mexido, baixado de novo sem resolver e barrado: cada um tem a sua", () => {
+        assert.equal(say({ reason: "invalid" }), SERVER_START_ERRORS.invalid);
+        for (const reason of ["missing", "invalid"] as const) assert.equal(say({ reason, gaveUp: true }), SERVER_START_ERRORS.gaveUp);
+        for (const phase of ["up-to-date", "available", "ready"] as const) {
+            for (const gaveUp of [false, true]) assert.equal(say({ reason: "blocked", gaveUp, phase }), SERVER_START_ERRORS.blocked);
+        }
     });
 });

@@ -5,7 +5,7 @@
  */
 
 // O servidor da live visto pela tela do dono (core/server/owner.ts), de mentira e sem rede: a lista de quem pode transmitir e
-// os canos abertos ate ele. Importe @test/helpers/test-server-build antes: fora do build de teste nenhum cano abre.
+// os canos abertos ate ele. O cano so abre no Windows: chame onWindows() antes.
 
 import { createHash } from "node:crypto";
 

@@ -1,6 +1,6 @@
 # Telinha: servidor no meio (SFU) gratuito? Pesquisa (29/10/2026)
 
-> **Decisão (29/10/2026):** o dono decidiu ficar sem servidor, só P2P. A pesquisa fica como registro. Atenção às contas: elas
+> **Decisão (29/10/2026):** o dono decidiu ficar sem servidor, só P2P. A pesquisa fica como registro. (Depois veio a live pelo servidor, opcional e desligada por padrão, com servidor próprio em `servidor/`, não o desta pesquisa.) Atenção às contas: elas
 > supõem 8 Mbps por espectador, e hoje o teto do Telinha é de 20 Mbps (1080p60 e 2K). Com 20 Mbps cada espectador-hora
 > pesa ~9 GB, então a cota grátis rende 2,5 vezes menos espectador-hora do que está nas tabelas abaixo.
 

@@ -5,23 +5,23 @@
  */
 
 // Testes da atualizacao automatica do lado do renderer (core/update.ts): o agendamento (15 s depois de abrir, a cada 6 h),
-// o acompanhamento do progresso (700 ms), o status guardado e quem assina, o reinicio do Discord, as frases do status e o
-// texto do diagnostico. O loader do add-on (VencordNative.pluginHelpers.TelinhaAddon) e falso (test/fakes/native.ts) e o
+// o acompanhamento do progresso (700 ms), o status guardado e quem assina, o arquivo opcional que falta, o reinicio do Discord,
+// as frases do status e o texto do diagnostico. O loader do add-on (VencordNative.pluginHelpers.TelinhaAddon) e falso (test/fakes/native.ts) e o
 // tempo e o relogio falso. Nao entra no build (nada importa este arquivo).
 // Rodar:  pnpm test:file src/plugins/telinha/core/update.test.ts  (todos: pnpm test:unit)
 
 import "@test/fakes/dom";
 
 import assert from "node:assert/strict";
-import { afterEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, test } from "node:test";
 
 import { flushPromises, useFakeClock } from "@test/fakes/clock";
 import { installNative, type NativeEnv, updateStatus as statusOf } from "@test/fakes/native";
 import { pluginSettings, resetVencordFakes } from "@test/fakes/vencord";
 
 import {
-    type AddonUpdateStatus, checkForUpdateNow, describeUpdate, downloadUpdateNow, explainWaiting, getUpdateStatus, refreshUpdateLog, refreshUpdateStatus, relaunchDiscord,
-    restartLabel, startUpdateChecks, stopUpdateChecks, subscribeUpdates, updateDiagnostics, updatesSupported, type UpdateWaiting
+    type AddonUpdateStatus, checkForUpdateNow, describeUpdate, downloadUpdateNow, explainWaiting, getUpdateStatus, type OptionalMissing, refreshUpdateLog, refreshUpdateStatus, relaunchDiscord,
+    repairOptional, restartLabel, startUpdateChecks, type StillMissing, stopUpdateChecks, subscribeUpdates, updateDiagnostics, updatesSupported, type UpdateWaiting
 } from "./update";
 
 const asStatus = (patch: Parameters<typeof statusOf>[0]) => statusOf(patch) as AddonUpdateStatus;
@@ -284,6 +284,164 @@ describe("com o loader do add-on", () => {
         const status = await downloadUpdateNow();
         assert.ok(status, "devolve o ultimo status conhecido");
         assert.equal(warn.mock.calls[0].arguments[0], "[Telinha] update call failed");
+    });
+});
+
+describe("um arquivo opcional que falta (repairOptional)", () => {
+    const EXE = "telinha-live.exe";
+    /** o que o loader diz de cada arquivo */
+    let missing: OptionalMissing[] | undefined;
+    let phase: string;
+    let check: () => Promise<unknown>;
+    const gone = (patch: Partial<OptionalMissing> = {}): OptionalMissing => ({ name: EXE, reason: "missing", gaveUp: false, ...patch });
+    /** o que repairOptional devolve quando ele continua faltando */
+    const left = (patch: Partial<StillMissing> = {}): StillMissing => ({ ...gone(), phase: "up-to-date", ...patch });
+    const checks = () => addonCalls(native!).filter(c => c.name === "updateCheck").map(c => c.args[0]);
+
+    beforeEach(() => {
+        missing = [gone()];
+        phase = "up-to-date";
+        check = async () => void (missing = []);
+        native = installNative({}, {
+            addon: {
+                updateStatus: async () => ({ ...asStatus({ phase }), optionalMissing: missing }),
+                updateCheck: () => check()
+            }
+        });
+    });
+
+    test("no lugar, outro arquivo faltando, loader antigo ou sem loader: nada a fazer, e nenhuma verificacao", async () => {
+        for (const list of [[], [gone({ name: "outro.exe" })], undefined]) {
+            missing = list;
+            assert.equal(await repairOptional(EXE), null);
+        }
+        assert.deepEqual(checks(), []);
+        native!.restore();
+        native = installNative({}, { addon: null });
+        assert.equal(await repairOptional(EXE), null);
+    });
+
+    test("falta: pede a verificacao que baixa so ele, sem baixar versao nova, e espera; ninguem e avisado de nada", async () => {
+        const before = getUpdateStatus();
+        const seen: unknown[] = [];
+        const off = subscribeUpdates(() => seen.push(1));
+        let release!: () => void;
+        check = () => new Promise<void>(resolve => {
+            release = () => {
+                missing = [];
+                resolve();
+            };
+        });
+        let result: OptionalMissing | null | undefined;
+        void repairOptional(EXE).then(r => void (result = r));
+        await flushPromises();
+        assert.equal(result, undefined, "ainda baixando");
+        assert.deepEqual(checks(), [{ autoDownload: false, manual: true }], "mesmo com a atualizacao automatica ligada");
+        release();
+        await flushPromises();
+        assert.equal(result, null);
+        assert.equal(getUpdateStatus() === before, true);
+        assert.deepEqual(seen, []);
+        off();
+    });
+
+    test("o conserto nao resolveu: o que falta, como o loader diz depois dele", async () => {
+        check = async () => void (missing = [gone({ reason: "invalid", gaveUp: true })]);
+        assert.deepEqual(await repairOptional(EXE), left({ reason: "invalid", gaveUp: true }));
+        assert.equal(checks().length, 1, "sem insistir");
+    });
+
+    test("o loader nao tenta mais sozinho nesta versao: o pedido da pessoa tenta assim mesmo", async () => {
+        missing = [gone({ gaveUp: true })];
+        assert.equal(await repairOptional(EXE), null);
+        assert.equal(checks().length, 1);
+    });
+
+    test("ha uma versao nova: diz em que pe ela esta depois da verificacao, para a tela saber o que pedir", async () => {
+        for (const found of ["available", "ready"] as const) {
+            phase = "idle";
+            check = async () => void (phase = found);
+            assert.deepEqual(await repairOptional(EXE), left({ phase: found }));
+        }
+    });
+
+    test("a verificacao automatica chega com a do conserto andando: roda em seguida, e a versao nova e baixada", async t => {
+        const clock = useFakeClock(t);
+        // como o loader: quem chega com uma andando fica com o resultado dela
+        const asked: { autoDownload: boolean; }[] = [];
+        let running: Promise<void> | null = null;
+        let finish!: () => void;
+        native!.addon!.updateCheck = (o: { autoDownload: boolean; }) => running ??= new Promise<void>((resolve, reject) => {
+            asked.push(o);
+            finish = () => {
+                running = null;
+                if (o.autoDownload) resolve();
+                else reject(new Error("IPC caiu")); // nem uma falha dela segura a automatica
+            };
+        });
+        t.mock.method(console, "warn", () => { });
+        startUpdateChecks();
+        await clock.tickAsync(14_000);
+        void repairOptional(EXE);
+        // a automatica chega aos 15 s; o conserto passa dos 30 s que a tela espera
+        await clock.tickAsync(60_000);
+        assert.deepEqual(asked.map(o => o.autoDownload), [false]);
+        finish();
+        await flushPromises();
+        assert.deepEqual(asked.map(o => o.autoDownload), [false, true]);
+        finish();
+        await flushPromises();
+        assert.deepEqual(asked.length, 2);
+    });
+
+    test("a verificacao nao acaba: desiste em 30 s, e confere mais uma vez", async t => {
+        const clock = useFakeClock(t);
+        const late: (() => void)[] = [];
+        check = () => new Promise<void>(resolve => void late.push(resolve));
+        // a automatica espera por ela: nenhuma fica pendurada para os outros testes
+        t.after(() => late.forEach(resolve => resolve()));
+        for (const fixed of [false, true]) {
+            missing = [gone()];
+            let result: OptionalMissing | null | undefined;
+            void repairOptional(EXE).then(r => void (result = r));
+            await clock.tickAsync(29_900);
+            assert.equal(result, undefined);
+            if (fixed) missing = [];
+            await clock.tickAsync(100);
+            assert.deepEqual(result, fixed ? null : left());
+        }
+    });
+
+    test("uma verificacao ja estava andando: se era a que nao baixa nada, pede outra depois dela", async () => {
+        phase = "checking";
+        let asked = 0;
+        // o loader junta o pedido com a que anda; so a seguinte e a pedida daqui
+        check = async () => {
+            phase = "up-to-date";
+            if (++asked === 2) missing = [];
+        };
+        assert.equal(await repairOptional(EXE), null);
+        assert.equal(asked, 2);
+
+        // a que andava ja consertou
+        phase = "checking";
+        missing = [gone()];
+        asked = 1;
+        assert.equal(await repairOptional(EXE), null);
+        assert.equal(asked, 2);
+    });
+
+    test("erro na pergunta: como se nao houvesse nada a saber; erro depois dela: vale a resposta que veio", async t => {
+        const warn = t.mock.method(console, "warn", () => { });
+        const broken = async () => {
+            throw new Error("IPC caiu");
+        };
+        missing = [gone({ reason: "invalid" })];
+        check = broken;
+        assert.deepEqual(await repairOptional(EXE), left({ reason: "invalid" }), "um arquivo que nao confere nunca passa por bom");
+        native!.addon!.updateStatus = broken;
+        assert.equal(await repairOptional(EXE), null);
+        assert.equal(warn.mock.callCount(), 2);
     });
 });
 
