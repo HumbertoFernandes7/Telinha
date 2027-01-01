@@ -976,7 +976,8 @@ const DENY_TEXT: Record<WatchDeniedReason, string> = {
     timeout: "o pedido de aprovação expirou",
     friendsOnly: "a transmissão é só para amigos e essa pessoa não é sua amiga no Discord",
     notVerified: "a transmissão é só para amigos e essa pessoa não provou a identidade do Discord (não verificado)",
-    nogpu: "sem formato pela placa de vídeo"
+    nogpu: "sem formato pela placa de vídeo",
+    noh265: "a placa de vídeo de lá não abre H.265"
 };
 
 const BLOCK_TEXT: Record<BlockReason, { why: string; until: string; rank: number; }> = {

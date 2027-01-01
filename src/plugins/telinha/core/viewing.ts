@@ -39,7 +39,8 @@ const DENIED_TEXT: Record<ViewDeniedReason, string> = {
     friendsOnly: "Quem transmite escolheu \"Só meus amigos do Discord\": só amigos dessa pessoa no Discord, com a identidade verificada, assistem.",
     notVerified: "Esta transmissão é só para amigos com a identidade do Discord verificada. Autorize o Telinha no Discord (uma vez só) e tente de novo.",
     tooManyAttempts: "Você errou a senha vezes demais. Só dá para tentar de novo quando esta transmissão acabar (ou se o transmissor liberar você).",
-    nogpu: "Quem transmite não conseguiu mandar a live para você pela placa de vídeo, e o Telinha não transmite pelo processador."
+    nogpu: "Quem transmite não conseguiu mandar a live para você pela placa de vídeo, e o Telinha não transmite pelo processador.",
+    noh265: "Esta live vai em H.265, e a sua placa de vídeo não abre esse formato."
 };
 
 /** Senha aceita por transmissor (conexao), so enquanto a transmissao dele durar. */

@@ -119,7 +119,7 @@ export interface IdentityAlert {
 }
 
 /** Por que o transmissor nao manda (ou parou de mandar) a transmissao para voce. */
-export type ViewDeniedReason = "kicked" | "declined" | "timeout" | "duplicate" | "friendsOnly" | "notVerified" | "tooManyAttempts" | "nogpu";
+export type ViewDeniedReason = "kicked" | "declined" | "timeout" | "duplicate" | "friendsOnly" | "notVerified" | "tooManyAttempts" | "nogpu" | "noh265";
 
 export interface CaptureSource {
     id: string;
@@ -149,6 +149,8 @@ export interface StreamOptions {
     access?: AccessMode;
     /** com access "password": a senha desta transmissao (so na memoria; esquecida quando ela acaba) */
     password?: string;
+    /** por onde o video vai; ausente = "direct" (trocando de fonte com a transmissao no ar, o caminho nao muda) */
+    via?: "direct" | "server";
 }
 
 export type ViewerStatus = "connecting" | "waiting-first-frame" | "playing" | "ended" | "error";

@@ -141,6 +141,22 @@
 //      Compatibilidade: as versoes que so conhecem h264High/h265 reconstroem o campo sem o av1 (o parse delas monta o
 //      objeto so com as marcas conhecidas): nunca mandam AV1 e o resto continua valendo. Como espectadoras, nunca
 //      anunciam av1 e recebem o de sempre.
+// 12. Live pelo servidor (depois da v0.4.19, adicionado sem mudar PROTOCOL_VERSION; core/server/): o video vai uma vez
+//    de quem transmite para um servidor, que o repassa; sala, senha, aprovacao, expulsao e som continuam diretos.
+//    - a presenca anuncia `caps.server: 1` em quem SABE RECEBER (Discord de mesa com H.265 na placa), com ou sem a opcao;
+//    - na acao "watch", transmissor → espectador, depois de aprovado e no lugar do video:
+//      { op: "server", live: "<16 hex>", audio }. Repetido com o mesmo `live`, o espectador faz oferta nova;
+//    - acao ACTION_SERVER ("server"), registrada por quem anuncia caps.server e por quem pode
+//      transmitir pelo servidor (chaves de core/server/flags.ts):
+//        espectador → transmissor   { op: "offer", live, n, sdp, idToken? }   n de 1 a 999; uma a cada 800 ms; vale o maior n
+//        transmissor → espectador   { op: "answer", live, n, sdp }
+//                                   { op: "error", live, n, reason, owner?, mbps? }   reason desconhecido = "server"
+//                                   { op: "waiting", live, n, owner }
+//        dono → amigo               { op: "address", address: "TL1-…" }   so de amigo com identidade verificada
+//    - o som vai pela conexao direta, so a faixa de som, com metadado STREAM_KIND_AUDIO;
+//    - motivo "noh265" de "denied": este espectador sabe receber, mas nao abre o H.265 desta live.
+//    Compatibilidade: versoes antigas descartam caps.server, ignoram { op: "server" }, a acao "server" e o stream de
+//    tipo desconhecido; quem transmite pelo servidor as recusa com "nogpu", que elas ja conhecem.
 // ============================================================================
 
 /** Versao do protocolo; vai no handshake (`v`) e na presenca (`v`). */
@@ -179,12 +195,15 @@ export const ACTION_WATCH = "watch";
 export const ACTION_IDENTITY = "identity";
 export const ACTION_CODEC = "codec";
 export const ACTION_DIAG = "diag";
+export const ACTION_SERVER = "server";
 
 /** Marcador da mensagem de handshake (onPeerHandshake). */
 export const HELLO_TYPE = "telinha-hello";
 
 /** Metadado do addStream: `{ kind: STREAM_KIND_SCREEN }`. */
 export const STREAM_KIND_SCREEN = "telinha-screen";
+/** Metadado do addStream so com a faixa de som, na live pelo servidor (passo 12). */
+export const STREAM_KIND_AUDIO = "telinha-audio";
 
 /**
  * Sonda de `caps.h264HwDecode`: navigator.mediaCapabilities.decodingInfo(H264_PROBE).powerEfficient
@@ -256,6 +275,8 @@ export type PresenceCaps = {
     diag?: boolean;
     /** perfis que decodifica na placa de video (passo 11); ausente = so o Baseline de h264HwDecode, ou versao antiga */
     hwDecode?: HwDecodeCaps;
+    /** sabe receber a live pelo servidor (passo 12); ausente = nao sabe, ou versao antiga */
+    server?: 1;
 };
 
 /** Presenca: enviada a cada peer novo ao entrar e a todos em qualquer mudanca. */
@@ -289,14 +310,18 @@ export type WatchMessage =
     | { op: "stop"; };
 
 /** Motivo de uma recusa do transmissor (WatchReplyMessage "denied"). */
-export type WatchDeniedReason = "kicked" | "declined" | "timeout" | "duplicate" | "friendsOnly" | "notVerified" | "tooManyAttempts" | "nogpu";
+export type WatchDeniedReason = "kicked" | "declined" | "timeout" | "duplicate" | "friendsOnly" | "notVerified" | "tooManyAttempts" | "nogpu" | "noh265";
+
+/** "A live vai pelo servidor" (passo 12), no lugar do video. */
+export type ServerWatchReply = { op: "server"; live: string; audio: boolean; };
 
 /** Resposta do transmissor para o espectador, na mesma acao "watch" (ver os passos 5 e 7 no topo). */
 export type WatchReplyMessage =
     | { op: "pending"; }
     | { op: "denied"; reason: WatchDeniedReason; }
     | { op: "password"; nonce: string; attemptsLeft?: number; wrong?: boolean; }
-    | { op: "stuck"; };
+    | { op: "stuck"; }
+    | ServerWatchReply;
 
 /** Tudo o que trafega na acao "watch". */
 export type WatchActionMessage = WatchMessage | WatchReplyMessage;
@@ -333,6 +358,29 @@ export const DIAG_MAX_LINES_PER_SECOND = 30;
 const DIAG_TIME_RE = /^(?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}:\d{2}\.\d{3}$/;
 /** maior `dropped` aceito */
 const MAX_DROPPED_FIELD = 1_000_000;
+
+/** Motivos de { op: "error" } na acao "server" (passo 12). */
+export const SERVER_ERROR_REASONS = ["wait", "full", "codec", "server", "weak", "noProof", "expired", "notAllowed"] as const;
+export type ServerErrorReason = typeof SERVER_ERROR_REASONS[number];
+
+/** Espectador → transmissor, na acao "server". */
+export type ServerOfferMessage = { op: "offer"; live: string; n: number; sdp: string; idToken?: string; };
+
+/** Transmissor (ou o dono do servidor) → espectador, na acao "server". */
+export type ServerViewerMessage =
+    | { op: "answer"; live: string; n: number; sdp: string; }
+    | { op: "error"; live: string; n: number; reason: ServerErrorReason; owner?: string; mbps?: number; }
+    | { op: "waiting"; live: string; n: number; owner: string; }
+    | { op: "address"; address: string; };
+
+export type ServerMessage = ServerOfferMessage | ServerViewerMessage;
+
+export const SERVER_LIVE_ID_RE = /^[0-9a-f]{16}$/;
+export const SERVER_MAX_SDP_CHARS = 16_384;
+const SERVER_MAX_OFFER_N = 999;
+const SERVER_MAX_MBPS = 1000;
+/** so o endereco publicado: o do tunel de teste nunca vem de outra pessoa */
+const SERVER_ADDRESS_RE = /^TL1-[A-Za-z0-9_-]{48}$/;
 
 const SNOWFLAKE_RE = /^\d{1,25}$/;
 const MAX_NAME = 64;
@@ -429,7 +477,10 @@ export function sanitizePresence(data: PresenceMessage): PresenceMessage {
         username: data.username.slice(0, MAX_NAME),
         streaming: data.streaming,
         ...(stream ? { stream } : {}),
-        caps: { h264HwDecode: caps.h264HwDecode === true, ...(caps.diag === true ? { diag: true } : {}), ...(hwDecode ? { hwDecode } : {}) }
+        caps: {
+            h264HwDecode: caps.h264HwDecode === true, ...(caps.diag === true ? { diag: true } : {}), ...(hwDecode ? { hwDecode } : {}),
+            ...(caps.server === 1 ? { server: 1 as const } : {})
+        }
     };
 }
 
@@ -449,7 +500,7 @@ export function parseWatchRequest(data: unknown): WatchMessage | null {
     return typeof proof === "string" && PASSWORD_PROOF_RE.test(proof) ? { op: "start", proof } : { op: "start" };
 }
 
-const DENIED_REASONS: readonly WatchDeniedReason[] = ["kicked", "declined", "timeout", "duplicate", "friendsOnly", "notVerified", "tooManyAttempts", "nogpu"];
+const DENIED_REASONS: readonly WatchDeniedReason[] = ["kicked", "declined", "timeout", "duplicate", "friendsOnly", "notVerified", "tooManyAttempts", "nogpu", "noh265"];
 
 /**
  * Valida a resposta do transmissor; motivo desconhecido (versao futura) vira "declined". { op: "password" } sem
@@ -459,6 +510,10 @@ export function parseWatchReply(data: unknown): WatchReplyMessage | null {
     if (!isObject(data)) return null;
     if (data.op === "pending") return { op: "pending" };
     if (data.op === "stuck") return { op: "stuck" };
+    if (data.op === "server") {
+        const { live, audio } = data;
+        return typeof live === "string" && SERVER_LIVE_ID_RE.test(live) && typeof audio === "boolean" ? { op: "server", live, audio } : null;
+    }
     if (data.op === "password") {
         if (typeof data.nonce !== "string" || !PASSWORD_NONCE_RE.test(data.nonce)) return null;
         const left = data.attemptsLeft;
@@ -504,6 +559,39 @@ export function parseDiagMessage(data: unknown): DiagMessage | null {
     const total = declared + (data.lines.length - lines.length);
     if (!lines.length && !total) return null;
     return { op: "lines", lines, ...(total ? { dropped: total } : {}) };
+}
+
+const isSdpField = (s: unknown): s is string => typeof s === "string" && s.length > 0 && s.length <= SERVER_MAX_SDP_CHARS;
+
+/** Mensagem da acao "server" (passo 12), so com os campos conhecidos. null se malformada ou grande demais. Nunca lanca. */
+export function parseServerMessage(data: unknown): ServerMessage | null {
+    if (!isObject(data)) return null;
+    if (data.op === "address") {
+        const { address } = data;
+        return typeof address === "string" && SERVER_ADDRESS_RE.test(address) ? { op: "address", address } : null;
+    }
+    const { op, live, n } = data;
+    if (typeof live !== "string" || !SERVER_LIVE_ID_RE.test(live)) return null;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > SERVER_MAX_OFFER_N) return null;
+    const owner = typeof data.owner === "string" && SNOWFLAKE_RE.test(data.owner) ? data.owner : undefined;
+    switch (op) {
+        case "offer":
+            return isSdpField(data.sdp) ? { op, live, n, sdp: data.sdp, ...(isIdTokenField(data.idToken) ? { idToken: data.idToken } : {}) } : null;
+        case "answer":
+            return isSdpField(data.sdp) ? { op, live, n, sdp: data.sdp } : null;
+        case "waiting":
+            return owner ? { op, live, n, owner } : null;
+        case "error": {
+            const reason = SERVER_ERROR_REASONS.find(r => r === data.reason) ?? "server";
+            const { mbps } = data;
+            return {
+                op, live, n, reason, ...(owner ? { owner } : {}),
+                ...(typeof mbps === "number" && mbps > 0 && mbps <= SERVER_MAX_MBPS ? { mbps } : {})
+            };
+        }
+        default:
+            return null;
+    }
 }
 
 export function truncateName(name: string) {

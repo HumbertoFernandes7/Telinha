@@ -15,6 +15,7 @@ import { getLocalIdToken } from "./identity";
 import { isIdentityConfigured } from "./identity/config";
 import { isAdmitted } from "./identity/policy";
 import { errorText, logThrottled } from "./log";
+import { canReceiveServerLive } from "./server/wire";
 
 export function me() {
     const user = UserStore.getCurrentUser();
@@ -45,7 +46,11 @@ export function selfPresence(): PresenceMessage {
         // stream.access: quem pode assistir (a v0.1.0 ignora); nunca a senha
         ...(local ? { stream: { ...local.info, access: local.access } } : {}),
         // caps.diag: "Compartilhar diagnóstico" ligado (protocol.ts, passo 9); desligado = a presenca de antes
-        caps: { h264HwDecode: caps.h264HwDecode, ...(settings.store.shareDiagnostics === true ? { diag: true } : {}), ...(hwDecode ? { hwDecode } : {}) }
+        // caps.server: sabe receber a live pelo servidor (protocol.ts, passo 12), com ou sem a opcao
+        caps: {
+            h264HwDecode: caps.h264HwDecode, ...(settings.store.shareDiagnostics === true ? { diag: true } : {}), ...(hwDecode ? { hwDecode } : {}),
+            ...(canReceiveServerLive() ? { server: 1 as const } : {})
+        }
     };
 }
 
