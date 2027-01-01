@@ -19,6 +19,7 @@ import type { PeerIdentity } from "./identity/policy";
 import type { IdentityFailure } from "./identity/verify";
 import { shortId } from "./log";
 import { sourceSizeNote } from "./quality/choice";
+import type { ArrivalTrace } from "./sendTrace";
 import type { ReceiverLog } from "./statsLog";
 import type { PairOverlay, TeredoSide } from "./teredo";
 
@@ -138,6 +139,8 @@ export interface ViewerEntry {
     meter: { bytes: number; frames: number; at: number; } | null;
     /** log de estatisticas do stream atual (core/statsLog.ts): linhas a cada STATS_LOG_MS e o resumo quando ele acaba */
     statsLog?: ReceiverLog;
+    /** quando a imagem do stream atual para de chegar e volta (core/sendTrace.ts, so log) */
+    arrival?: ArrivalTrace;
     /**
      * ultimo pedido de VP9 ao transmissor neste stream (viewing.ts → askForVp9), em multiplos de NO_FRAME_HINT_MS desde que
      * o stream chegou (1 = o de 10 s, 2 = o de 20 s...); 0 ou ausente = nenhum. Zerado a cada stream novo (attachStream).

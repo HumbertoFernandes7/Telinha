@@ -29,6 +29,7 @@ import { connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom,
 import { getLocalCaps } from "./codec";
 import { rt } from "./context";
 import { containPeerConnection } from "./peerConnection";
+import { TRACE_LINE_RE } from "./sendTrace";
 import { STATS_LINE_RE } from "./statsLog";
 import { CODEC_REQUEST_CAPTURE_MS, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
 import { NO_FRAME_HINT_MS } from "./viewing";
@@ -90,7 +91,7 @@ async function asks(v: { peerId: string; }, data: unknown = { codec: "vp9" }) {
     await turns();
 }
 
-const about = (lines: string[], v: TestViewer) => lines.filter(l => l.includes(v.label) && !STATS_LINE_RE.test(l));
+const about = (lines: string[], v: TestViewer) => lines.filter(l => l.includes(v.label) && !STATS_LINE_RE.test(l) && !TRACE_LINE_RE.test(l));
 
 /** O codec fixado no encodings[0] do envio (undefined = o negociado). */
 const sentCodec = (sender: FakeRTCRtpSender) => sender.encoding.codec?.mimeType;

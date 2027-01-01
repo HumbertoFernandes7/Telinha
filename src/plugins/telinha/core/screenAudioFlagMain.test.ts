@@ -53,6 +53,16 @@ describe("o lado main do som da tela pelo Chromium (core/screenAudioFlagMain.ts,
         assert.deepEqual(saved(), { format: 1, wgcTexture: false, av1HwEncode: false, screenAudioInChromiumUserOff: true });
     });
 
+    test("a chave posta a mao para o loader (keepEncoderInstance) continua la quando outra opcao grava; so o true conta", () => {
+        loader();
+        writeFileSync(file, JSON.stringify({ format: 1, keepEncoderInstance: true }));
+        setGpuCaptureMain(true);
+        assert.deepEqual(saved(), { format: 1, wgcTexture: true, av1HwEncode: false, keepEncoderInstance: true });
+        writeFileSync(file, JSON.stringify({ format: 1, keepEncoderInstance: "true" }));
+        setGpuCaptureMain(true);
+        assert.deepEqual(saved(), { format: 1, wgcTexture: true, av1HwEncode: false });
+    });
+
     test("desligar grava screenAudioInChromiumUserOff; ligar de novo apaga a chave", () => {
         loader();
         assert.equal(setScreenAudioFlagMain(false).userOff, true);

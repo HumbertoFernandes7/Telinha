@@ -28,6 +28,7 @@ import { COPY_FLOW_MIN_FRAMES, resetCaptureCopyForTests, setCaptureCopyEnvForTes
 import { getLocalCaps } from "./codec";
 import { rt } from "./context";
 import { isContained } from "./peerConnection";
+import { TRACE_LINE_RE } from "./sendTrace";
 import { H264_STALL_MS, startStreaming, stopStreaming } from "./streaming";
 
 const TEXTURE_ON = { loader: true, build: 26300, supported: true, saved: true, requested: true, applied: true, loaderNote: null, enableFeatures: null, saveError: null };
@@ -152,6 +153,30 @@ describe("cópia na hora parada com o Worker vivo", () => {
         await seconds(rig, 12);
         assert.ok(rt.local!.copy, "a cópia continua");
         assert.equal(rt.local!.copy!.outputFlat(), false);
+    });
+
+    test("a cópia para no meio da live: a linha diz quando a imagem da captura direta saiu (core/sendTrace.ts)", async () => {
+        let written = 0;
+        let flowing = true;
+        fake.stats = { get written() { return flowing ? (written += COPY_FLOW_MIN_FRAMES * 4) : written; } } as never;
+        const v = await starvedViewer();
+        let encoded = 0;
+        v.sender.stats = () => {
+            if (flowing || v.sender.track === captured) encoded += 60;
+            return videoSenderStats({
+                mimeType: "video/H264", encoderImplementation: "MediaFoundationVideoEncodeAccelerator (NVIDIA)", powerEfficientEncoder: true,
+                framesEncoded: encoded, bytesSent: encoded * 2000, sourceFrames: encoded, sourceFps: 60
+            });
+        };
+        await seconds(rig, 3);
+        const since = logMark();
+        flowing = false;
+        for (let i = 0; i < 20 && v.sender.track !== captured; i++) await seconds(rig);
+        assert.equal(v.sender.track, captured);
+        await seconds(rig, 3);
+        const lines = since().filter(l => TRACE_LINE_RE.test(l));
+        assert.equal(lines.length, 1, lines.join("\n"));
+        assert.match(lines[0], /^Imagem p\/ c\d+ \(cs\d+\): nova em até \d+ ms depois da troca \(faixa: cópia na hora → captura direta\): \d+ quadros da captura, \d+ codificados, /);
     });
 
     // por ultimo: conter desliga o H.264 automatico neste processo
