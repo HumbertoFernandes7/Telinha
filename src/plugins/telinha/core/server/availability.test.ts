@@ -148,7 +148,7 @@ describe("o que dizer quando nao da", () => {
 
     const rows: [ServerMotivo[], string][] = [
         [["semResposta", "semLive", "oferta", "naoGravou"], "O servidor não respondeu."],
-        [["naoLiberado"], "Você não está mais liberado neste servidor."],
+        [["naoLiberado"], "Você não está liberado neste servidor."],
         [["semProva", "provaVencida"], "Autorize o Telinha no Discord para usar o servidor."],
         [["semChaves", "relogio", "muitosPedidos", "provaErrada"], "O servidor não conseguiu conferir você agora."],
         [["versao"], "Atualize o Telinha para usar o servidor."]

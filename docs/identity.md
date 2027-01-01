@@ -106,8 +106,8 @@ estado e a verificação é offline.
 - Persistência: `RTCCertificate` é serializável (W3C webrtc-pc; o Chromium grava inclusive a chave
   privada no IndexedDB), então vai no DataStore do Vencord. `generateCertificate` aceita `expires`
   (padrão 30 dias; o Chromium limita a ~1 ano): pedimos 180 dias e trocamos 14 dias antes de vencer
-  (trocar invalida o token, que é refeito). Se a gravação falhar, o certificado vale até fechar o
-  Discord.
+  (trocar invalida o token, que é refeito), nunca com uma call aberta: a sala dela ficaria com o antigo e sem prova,
+  então a troca fica para a próxima entrada (só o já vencido troca assim mesmo). Se a gravação falhar, o certificado vale até fechar o Discord.
 
 ### 4. Modelo de ameaças
 

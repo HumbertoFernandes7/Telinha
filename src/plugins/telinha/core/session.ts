@@ -715,7 +715,8 @@ function onVoiceStateUpdates({ voiceStates }: { voiceStates?: VoiceStateUpdate[]
 }
 
 function onCspViolation(e: SecurityPolicyViolationEvent) {
-    if (!RELAY_URLS.some(url => e.blockedURI?.startsWith(url))) return;
+    // fora da sala, quem abre os relays e so o uso do dia (server/usage.ts), que nunca aparece na tela
+    if (!rt.room || !RELAY_URLS.some(url => e.blockedURI?.startsWith(url))) return;
     logThrottled("csp", "error", `O CSP do Discord bloqueou um relay (${e.blockedURI}). Feche o Discord por completo e abra de novo.`, 60_000);
     setLastError("O Discord precisa ser fechado por completo (inclusive da bandeja) e aberto de novo para o Telinha se conectar.");
 }

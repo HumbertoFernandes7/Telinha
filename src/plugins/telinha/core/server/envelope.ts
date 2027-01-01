@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// O envelope do pedido "ligar", que vai ao servidor da live por relays publicos: so quem tem a chave privada do servidor o le,
+// O envelope dos pedidos "ligar" e "uso", que vao ao servidor da live por relays publicos: so quem tem a chave privada do servidor o le,
 // e so quem fez o pedido le a volta. O servidor faz a mesma conta em Go; os exemplos dos dois lados, com o formato escrito
 // byte a byte, estao em servidor/testdata/envelope.json.
 

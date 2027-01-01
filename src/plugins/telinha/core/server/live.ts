@@ -27,6 +27,7 @@ import { settings } from "@plugins/telinha/settings";
 import type { CaptureSource, PeerId, Quality } from "@plugins/telinha/types";
 
 import { openServerLink, programProblem, SERVER_START_ERRORS, serverSendSupported, serverStartError } from "./availability";
+import { PROJECT_SERVER } from "./flags";
 import { SERVER_KBPS } from "./rates";
 import { LIVE_HELPER, type LiveEvent, ServerError, type ServerLink, type ServerLive, type ServerMotivo, type ServerNotice, type ServerOffer, type ServerReply } from "./types";
 import { setServerHandlers } from "./wire";
@@ -687,5 +688,5 @@ setServerHandlers({ host: (peerId, offer) => rt.local?.server?.onOffer(peerId, o
 export function serverLiveDiagnostics(): string {
     if (!serverSendSupported()) return "";
     const { liveServer, liveServerAddress } = settings.store;
-    return `\nlive pelo servidor: opção ${liveServer ? "ligada" : "desligada"}; endereço preenchido: ${liveServerAddress ? "sim" : "não"}; programa: ${lastProgram}; última leitura: ${lastReading}`;
+    return `\nlive pelo servidor: opção ${liveServer ? "ligada" : "desligada"}; endereço preenchido: ${liveServerAddress ? "sim" : PROJECT_SERVER ? "não (vale o do Telinha)" : "não"}; programa: ${lastProgram}; última leitura: ${lastReading}`;
 }

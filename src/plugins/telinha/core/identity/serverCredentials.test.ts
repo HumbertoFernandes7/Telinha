@@ -5,13 +5,14 @@
  */
 
 // getServerCredentials (core/identity/index.ts): a prova que vai ao servidor da live, com o Discord falso de index.test.ts.
-// Em ordem: o descanso de 30 min da renovacao sem janela e um so por processo.
+// E a que vai no uso do dia, que so muda quem paga por uma renovacao que falhou.
+// Em ordem: o descanso de 30 min da renovacao sem janela passa de um teste para o outro.
 // Rodar:  pnpm test:file src/plugins/telinha/core/identity/serverCredentials.test.ts  (todos: pnpm test:unit)
 
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 
-import { eventually } from "@test/fakes/clock";
+import { eventually, flushPromises } from "@test/fakes/clock";
 import { dataStoreData, makeUser, ME_ID, modals, restCalls, restControl, UserStore } from "@test/fakes/vencord";
 import { installWebRtc, type WebRtcEnv } from "@test/fakes/webrtc";
 import { type FakeDiscord, installFakeDiscord, makeIdToken, makeRsaKey, type ShiftableNow, shiftableNow, type TestKey, tokenResponse } from "@test/helpers/wpa-identity";
@@ -19,7 +20,7 @@ import { type FakeDiscord, installFakeDiscord, makeIdToken, makeRsaKey, type Shi
 import { getLocalCertificate, type LocalCertificate } from "./certificate";
 import { MAX_TOKEN_AGE_MS, OAUTH_REDIRECT_URI } from "./config";
 import { nonceForFingerprint } from "./fingerprint";
-import { authorizeIdentity, forgetIdentity, getLocalIdentityState, getServerCredentials, type LocalIdentityState, subscribeLocalIdentity } from "./index";
+import { authorizeIdentity, forgetIdentity, getLocalIdentityState, getServerCredentials, type LocalIdentityState, renewIdentity, subscribeLocalIdentity } from "./index";
 import { decodeJwt } from "./jwt";
 
 const TOKENS_KEY = "telinha-identity-tokens-v1";
@@ -81,7 +82,7 @@ describe("getServerCredentials", () => {
         store({ expiresAt: Date.now() - MAX_TOKEN_AGE_MS + 24 * 3_600_000 });
         const credentials = (await getServerCredentials())!;
         assert.ok(credentials.certificate === cert.certificate);
-        assert.equal(credentials.idToken, "guardado");
+        assert.deepEqual([credentials.idToken, credentials.fingerprint], ["guardado", cert.fingerprint]);
         assert.equal(getLocalIdentityState().status, "loading", "nem carregado");
         assertQuiet();
     });
@@ -129,6 +130,60 @@ describe("getServerCredentials", () => {
         clock.advance(30 * 60_000);
         discordAnswers(true);
         assert.ok(await getServerCredentials());
+    });
+
+    test("a falha daqui nao conta para a entrada na call: a dela tambem tenta sem janela, e nao abre o modal", async () => {
+        discordAnswers(false);
+        store({ expiresAt: Date.now() - MAX_TOKEN_AGE_MS - 1 });
+        assert.equal(await getServerCredentials(), null);
+        discordAnswers(true);
+        assert.equal(await renewIdentity({ interactive: true }), true);
+        assert.equal(modals.list().length, 0);
+    });
+
+    test("falhou com o relogio do PC adiantado: corrigido, nao descansa ate aquele dia chegar", async () => {
+        const MONTH = 30 * 24 * 3_600_000;
+        clock.advance(MONTH);
+        discordAnswers(false);
+        store({ expiresAt: Date.now() - MAX_TOKEN_AGE_MS - 1 });
+        assert.equal(await getServerCredentials(), null);
+        clock.advance(-MONTH);
+        discordAnswers(true);
+        store({ expiresAt: Date.now() - MAX_TOKEN_AGE_MS - 1 });
+        assert.ok(await getServerCredentials());
+    });
+
+    test("a falha do uso do dia nao conta para a tela do servidor, nem para ele mesmo: os dois perguntam ao Discord de novo", async () => {
+        store({ expiresAt: Date.now() - MAX_TOKEN_AGE_MS - 1 });
+        discordAnswers(false);
+        assert.equal(await getServerCredentials("usage"), null);
+        assert.equal(await getServerCredentials("usage"), null);
+        assert.equal(restCalls.length, 2, "quem espaca o uso e a conferida dele, a cada 30 min");
+        discordAnswers(true);
+        assert.ok(await getServerCredentials());
+        assert.equal(modals.list().length, 0);
+    });
+
+    test("a tela do servidor abre com a renovacao do uso a caminho, e ela falha: a tela ainda tenta a dela", async () => {
+        store({ expiresAt: Date.now() - MAX_TOKEN_AGE_MS - 1 });
+        const offline = Promise.withResolvers<never>();
+        restControl.handler = () => offline.promise;
+        const usage = getServerCredentials("usage");
+        await eventually(() => restCalls.length === 1);
+        const screen = getServerCredentials();
+        for (let i = 0; i < 5; i++) await flushPromises();
+        assert.equal(restCalls.length, 1, "uma de cada vez");
+        discordAnswers(true);
+        offline.reject(new Error("sem internet"));
+        assert.equal(await usage, null);
+        assert.ok(await screen);
+
+        // deu certo: a mesma serve para os dois
+        store({ expiresAt: Date.now() - MAX_TOKEN_AGE_MS - 1 });
+        restCalls.length = 0;
+        const both = await Promise.all([getServerCredentials("usage"), getServerCredentials()]);
+        assert.ok(both.every(Boolean));
+        assert.equal(restCalls.filter(c => c.method === "post").length, 1);
     });
 
     test("desvinculou: nao autoriza de novo escondido", async () => {

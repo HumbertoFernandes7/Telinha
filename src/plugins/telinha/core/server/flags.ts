@@ -31,3 +31,15 @@ export function parseServerAddress(text: string, testBuild = TEST_SERVER): Serve
     if (!tunnel || Number(tunnel[1]) > 65535) return null;
     return { kind: "tunnel", port: Number(tunnel[1]), token: tunnel[2] };
 }
+
+/** so os testes o definem (test/helpers/project-server.ts); no Discord o nome nem existe */
+declare const TELINHA_PROJECT_SERVER: string | undefined;
+
+/**
+ * O endereco do servidor do Telinha ("TL1-…", nao e segredo). Vazio = ele ainda nao existe: nada e mandado a ele
+ * (usage.ts), e quem nao tem endereco salvo continua sem nenhum.
+ */
+export const PROJECT_SERVER: string = typeof TELINHA_PROJECT_SERVER === "undefined" ? "" : TELINHA_PROJECT_SERVER;
+
+/** O endereco que vale: o salvo (liveServerAddress: so o que foi colado ou entregue) ou, sem ele, o do servidor do Telinha. */
+export const serverAddressInUse = (saved: string) => saved.trim() || PROJECT_SERVER;

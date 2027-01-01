@@ -222,6 +222,68 @@ describe("a lista", () => {
         list.close();
     });
 
+    describe("quem usa o Telinha, em partes", () => {
+        const ids = Array.from({ length: 7 }, (_, i) => String(9n * 10n ** 17n + BigInt(i)));
+        const usersOf = (list: ServerList) => list.getState().users.map(p => p.id);
+
+        beforeEach(() => {
+            server.allowed.set(FRIEND_ID, "Ana");
+            server.users = ids.map(id => ({ id, nome: `u${id}`, visto: "2027-01-01" }));
+            server.perPart = 3;
+        });
+
+        test("pede a seguinte pelo ultimo ID ate acabar, e so entao mostra", async () => {
+            const list = openServerList(ADDRESS);
+            const counts: number[] = [];
+            list.subscribe(() => counts.push(list.getState().users.length));
+            await flushPromises();
+            assert.deepEqual(server.asked, ["lista", `lista depois de ${ids[2]}`, `lista depois de ${ids[5]}`]);
+            assert.deepEqual([usersOf(list), counts], [ids, [7]]);
+            assert.deepEqual([...list.getState().marked], [FRIEND_ID]);
+            list.close();
+        });
+
+        test("o canal cai ou o servidor pede calma no meio: a mesma parte vai de novo", async t => {
+            const clock = useFakeClock(t);
+            server.refuseAt(1, "semResposta", "muitosPedidos");
+            const list = await openList();
+            assert.equal(motivo(list), "asking");
+            await clock.tickAsync(1000);
+            assert.deepEqual(server.asked.slice(1), [ids[2], ids[2], ids[2], ids[5]].map(id => `lista depois de ${id}`));
+            assert.deepEqual(usersOf(list), ids);
+            list.close();
+        });
+
+        test("o servidor some no meio: diz que nao respondeu, sem uma lista pela metade", async () => {
+            server.refuseAt(1, "semResposta", "semResposta");
+            const list = await openList();
+            assert.equal(motivo(list), "semResposta");
+            list.reload();
+            await flushPromises();
+            assert.deepEqual([motivo(list), usersOf(list)], ["owner", ids]);
+            list.close();
+        });
+
+        test("um servidor que diz que tem mais e manda nada, ou manda sempre: a lista acaba", async () => {
+            const pessoas = Array.from({ length: 1000 }, (_, i) => ({ id: String(i), nome: "x", visto: "2027-01-01" }));
+            for (const [rest, expected] of [[[], 2], [pessoas, 20]] as const) {
+                let asked = 0;
+                setServerLinkOpener(() => ({
+                    async ask() {
+                        // sem isto, um laco que nao acaba travaria o teste
+                        assert.ok(asked < 100);
+                        return { v: 1, n: 1, op: "lista", liberados: [], pessoas: asked++ ? [...rest] : pessoas, mais: true };
+                    },
+                    onNotice: () => () => { },
+                    close() { }
+                }));
+                const list = await openList();
+                assert.deepEqual([motivo(list), asked], ["owner", expected]);
+                list.close();
+            }
+        });
+    });
+
     for (const refusal of ["soDono", "naoLiberado", "semProva", "provaVencida", "provaErrada", "semChaves", "relogio", "versao", "muitosPedidos", "semResposta"] as const) {
         test(`a lista recusada com ${refusal}: o motivo fica, sem insistir`, async () => {
             server.refuse(refusal);
@@ -256,16 +318,16 @@ describe("a lista", () => {
     });
 
     test("o que fica guardado: a escolha de \"Enviar por\" nao se perde, e so vale enquanto o endereco for o mesmo", async () => {
-        pluginSettings.set("liveServerInfo", { via: "server", visto: "x" });
+        pluginSettings.set("liveServerInfo", { via: "server", respondidos: ["x"] });
         const list = await openList();
-        assert.deepEqual(info(), { via: "server", visto: "x", liberados: { conta: ME_ID, ids: [] } });
+        assert.deepEqual(info(), { via: "server", respondidos: ["x"], liberados: { conta: ME_ID, ids: [] } });
         const release = server.hold();
         list.toggle(person("1"), true);
         pluginSettings.set("liveServerAddress", NEW_ADDRESS);
-        assert.deepEqual(info(), { via: "server", visto: "x" }, "a lista era do outro servidor");
+        assert.deepEqual(info(), { via: "server", respondidos: ["x"] }, "a lista era do outro servidor");
         release();
         await flushPromises();
-        assert.deepEqual(info(), { via: "server", visto: "x" }, "a resposta atrasada nao volta com ela");
+        assert.deepEqual(info(), { via: "server", respondidos: ["x"] }, "a resposta atrasada nao volta com ela");
         list.close();
     });
 
@@ -573,15 +635,16 @@ describe("o endereco, na sala", () => {
             assert.equal(pendingServerInvite(), null);
         });
 
-        test("apagou o endereco a mao: o dele volta a ser aceito, sem repetir o aviso ja respondido", () => {
+        test("apagou o endereco a mao: antes de responder ao aviso, o dele volta; depois, so outro", () => {
             receive();
-            answerServerInvite();
             pluginSettings.set("liveServerAddress", "");
             assert.equal(info().dono, undefined);
             receive();
-            assert.equal(saved(), ADDRESS);
-            assert.equal(pendingServerInvite(), null);
+            assert.equal(pendingServerInvite()?.id, FRIEND_ID);
+            answerServerInvite();
             pluginSettings.set("liveServerAddress", "");
+            receive();
+            assert.equal(saved(), "");
             receive(NEW_ADDRESS);
             assert.equal(pendingServerInvite()?.id, FRIEND_ID, "outro endereco: avisa");
         });

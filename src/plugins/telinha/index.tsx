@@ -25,6 +25,7 @@ import { openChannelLink, setRendezvous } from "./core/server/channel";
 import { openTunnelLink } from "./core/server/link";
 import { serverLiveDiagnostics } from "./core/server/live";
 import { meetByRelays } from "./core/server/relays";
+import { startUsageReports, stopUsageReports } from "./core/server/usage";
 import { peerIdentityDiagnostics } from "./core/session";
 import { stuckEncoderDiagnostics } from "./core/stuckEncoder";
 import { refreshUpdateLog, refreshUpdateStatus, startUpdateChecks, stopUpdateChecks, updateDiagnostics } from "./core/update";
@@ -156,6 +157,7 @@ export default definePlugin({
         startSounds();
         startUpdateNotices();
         startUpdateChecks();
+        startUsageReports();
         // "Captura pela placa de vídeo": o arquivo que o loader le na proxima partida volta a bater com a opcao
         void startCaptureBoost();
         // AV1 fixado: o core/codec.ts fica sabendo se o WebRtcAV1HWEncode ligou nesta partida, e o arquivo volta a bater
@@ -165,6 +167,7 @@ export default definePlugin({
     },
 
     stop() {
+        stopUsageReports();
         stopUpdateChecks();
         stopUpdateNotices();
         stopNotices();
