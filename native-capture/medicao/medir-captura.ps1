@@ -10,6 +10,7 @@
 #   dda       igual ao nv12, com DXGI (ddagrab) no lugar da WGC; monitor em -SaidaDda
 #   telinha1  so mede: deixe a live do Telinha no ar com 1 amigo
 #   telinha2  so mede: idem, com 2 amigos
+#   servidor1, servidor2   so mede: a live do Telinha pelo servidor no ar, com 1 ou 2 amigos
 #
 # Parar no meio: Ctrl+C (o ffmpeg e o typeperf abertos aqui sao encerrados).
 
@@ -27,7 +28,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture
-$validos = 'nada','captura','nv12','bgra','dda','telinha1','telinha2'
+$validos = 'nada','captura','nv12','bgra','dda','telinha1','telinha2','servidor1','servidor2'
 $lista = @($Casos -split '[,; ]+' | Where-Object { $_ })
 foreach ($c in $lista) { if ($validos -notcontains $c) { throw "caso desconhecido: $c (use: $($validos -join ', '))" } }
 if ($Segundos -lt 60) { throw 'use -Segundos 60 ou mais: o log do LoL tem uma linha a cada 10 s' }
@@ -69,7 +70,13 @@ function Get-Foto {
     foreach ($p in (Get-Process Discord* -ErrorAction SilentlyContinue)) {
         try { $disc += $p.TotalProcessorTime.TotalSeconds } catch { }
     }
+    $live = 0.0
+    foreach ($p in (Get-Process telinha-live -ErrorAction SilentlyContinue)) {
+        try { $live += $p.TotalProcessorTime.TotalSeconds } catch { }
+    }
+    $envio = (Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface | Measure-Object BytesSentPersec -Sum).Sum
     return @{
+        Live = $live; Envio = [double]$envio
         Ocioso = [double]$cpu.PercentProcessorTime; Tempo = [double]$cpu.Timestamp_Sys100NS
         Dwm = [double]$dwm.PercentProcessorTime; DwmTempo = [double]$dwm.Timestamp_Sys100NS
         Discord = $disc; Hora = Get-Date
@@ -164,6 +171,8 @@ function Invoke-Caso([string]$caso, [int]$ordem) {
     $cpuPc = 100 * (1 - ($foto2.Ocioso - $foto1.Ocioso) / ($foto2.Tempo - $foto1.Tempo))
     $cpuDwm = 100 * ($foto2.Dwm - $foto1.Dwm) / ($foto2.DwmTempo - $foto1.DwmTempo) / $nucleos
     $cpuDisc = 100 * ($foto2.Discord - $foto1.Discord) / $dt / $nucleos
+    $cpuLive = 100 * ($foto2.Live - $foto1.Live) / $dt / $nucleos
+    $envio = ($foto2.Envio - $foto1.Envio) * 8 / $dt / 1e6
     $cpuFf = 0.0
     if ($ff) { $cpuFf = 100 * $ff.TotalProcessorTime.TotalSeconds / $Segundos / $nucleos }
 
@@ -171,12 +180,13 @@ function Invoke-Caso([string]$caso, [int]$ordem) {
         dwm = @(Get-Process dwm -ErrorAction SilentlyContinue | ForEach-Object Id)
         discord = @(Get-Process Discord* -ErrorAction SilentlyContinue | ForEach-Object Id)
         jogo = @(Get-Process 'League of Legends' -ErrorAction SilentlyContinue | ForEach-Object Id)
+        programa = @(Get-Process telinha-live -ErrorAction SilentlyContinue | ForEach-Object Id)
         ffmpeg = @(if ($ff) { $ff.Id })
     }
     $placa = Get-UsoPlaca "$base-placa.csv" $grupos
     $placaTxt = (@($placa.Keys | Sort-Object | Where-Object { $placa[$_] -ge 0.05 } | ForEach-Object { "$_=$($placa[$_].ToString($inv))" }) -join '; ')
 
-    Write-Host ('  processador do PC todo {0:N1}% | ffmpeg {1:N2}% | dwm {2:N2}% | Discord {3:N2}% | memoria do ffmpeg {4:N0} MB' -f $cpuPc, $cpuFf, $cpuDwm, $cpuDisc, $mem)
+    Write-Host ('  processador do PC todo {0:N1}% | ffmpeg {1:N2}% | dwm {2:N2}% | Discord {3:N2}% | programa da live {5:N2}% | memoria do ffmpeg {4:N0} MB | envio {6:N1} Mbps' -f $cpuPc, $cpuFf, $cpuDwm, $cpuDisc, $mem, $cpuLive, $envio)
     Write-Host "  placa (%): $placaTxt"
     if ($ff) {
         $so = Select-String -Path "$base-ffmpeg.log" -Pattern 'Stream #0:0.*Video: .*d3d11' -Quiet
@@ -186,7 +196,8 @@ function Invoke-Caso([string]$caso, [int]$ordem) {
     [pscustomobject]@{
         caso = $caso; inicio = $foto1.Hora.ToString('o'); fim = $foto2.Hora.ToString('o')
         cpu_pc = $cpuPc.ToString('F2', $inv); cpu_ffmpeg = $cpuFf.ToString('F3', $inv); cpu_dwm = $cpuDwm.ToString('F3', $inv)
-        cpu_discord = $cpuDisc.ToString('F3', $inv); mem_ffmpeg_mb = $mem.ToString('F0', $inv); placa = $placaTxt
+        cpu_discord = $cpuDisc.ToString('F3', $inv); cpu_programa = $cpuLive.ToString('F3', $inv); envio_mbps = $envio.ToString('F1', $inv)
+        mem_ffmpeg_mb = $mem.ToString('F0', $inv); placa = $placaTxt
         fonte = $Fonte; preset = $Preset; arquivos = $base
     } | Export-Csv -Path $linhaDoTempo -Append -NoTypeInformation -Encoding UTF8
 }
