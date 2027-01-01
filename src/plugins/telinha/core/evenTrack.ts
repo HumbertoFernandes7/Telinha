@@ -121,8 +121,55 @@ export function resetEvenTrackForTests() {
     lastReport = null;
 }
 
-/** Liga a peca sobre `source` (a faixa de video da captura). null = indisponivel (ja logou uma linha; ver o topo). Nunca lanca. */
-export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyEnv = browserEnv()): Promise<EvenTrack | null> {
+/**
+ * Quanto o firstFrameSize espera o 1o quadro. Medido em 31/12 com a placa livre: no maximo 125 ms em 93 leituras, com a tela
+ * mexendo ou parada. A folga e para o PC carregado e para o quadro que o refreshHolder pede a cada 1 s.
+ */
+export const FIRST_FRAME_MS = 1500;
+
+/**
+ * O tamanho REAL dos quadros da captura que acabou de abrir, pelo 1o deles: ate alguem consumir a faixa, o getSettings()
+ * devolve o tamanho PEDIDO (medido em 31/12, Chromium 152: 1280x720 com os quadros em 1275x720). Le UM quadro de um clone; a
+ * faixa original nao e tocada, e em todo caminho o quadro fecha, a leitura e cancelada e o clone para. null = sem a API, erro,
+ * a captura acabou ou nada em FIRST_FRAME_MS: quem chama fica com o getSettings(). Nunca lanca.
+ */
+export async function firstFrameSize(source: MediaStreamTrack, env: CaptureCopyEnv = browserEnv()): Promise<FrameSize | null> {
+    if (typeof env.MediaStreamTrackProcessor !== "function") return null;
+    let clone: MediaStreamTrack | null = null;
+    let reader: ReadableStreamDefaultReader<VideoFrame> | null = null;
+    let holder: ReturnType<typeof refreshHolder> = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        clone = source.clone();
+        reader = new env.MediaStreamTrackProcessor({ track: clone, maxBufferSize: 1 }).readable.getReader();
+        holder = refreshHolder(env, clone);
+        // um quadro que chegue junto com o fim do prazo tambem passa por aqui e fecha
+        const first = reader.read().then(({ value: frame }) => {
+            if (!frame) throw new Error("a captura acabou");
+            const size = { width: frame.displayWidth, height: frame.displayHeight };
+            frame.close();
+            return size;
+        });
+        const late = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`nenhum quadro em ${FIRST_FRAME_MS / 1000} s`)), FIRST_FRAME_MS);
+        });
+        return await Promise.race([first, late]);
+    } catch (e) {
+        log.info(`Captura pela placa: não deu para conferir o tamanho da tela pelo primeiro quadro (${errorMessage(e)})`);
+        return null;
+    } finally {
+        clearTimeout(timer);
+        reader?.cancel().catch(() => { });
+        holder?.close();
+        clone?.stop();
+    }
+}
+
+/**
+ * Liga a peca sobre `source` (a faixa de video da captura). `height`: a altura real dela, se ja conhecida (firstFrameSize).
+ * null = indisponivel (ja logou uma linha; ver o topo). Nunca lanca.
+ */
+export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyEnv = browserEnv(), height?: number): Promise<EvenTrack | null> {
     const unavailable = (why: string) => {
         lastReport = { stats: null, failed: null, unavailable: why };
         log.warn(`Captura pela placa: não deu para ligar o acerto do tamanho dos quadros (${why})`);
@@ -144,7 +191,7 @@ export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyE
         release();
     };
 
-    const multiple = frameMultiple(source.getSettings().height ?? 0);
+    const multiple = frameMultiple(height ?? source.getSettings().height ?? 0);
     let generator: (MediaStreamTrack & { writable: WritableStream; }) | null = null;
     try {
         await nextMessage(worker, ["hello"], COPY_START_TIMEOUT_MS);

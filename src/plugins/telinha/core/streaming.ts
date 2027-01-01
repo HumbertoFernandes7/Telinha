@@ -37,7 +37,7 @@ import {
     whyNoGpuSendHere, whyNoHwOnlyHere
 } from "./codec";
 import { blockOf, captureTrackOf, getPc, type LocalCapture, peerLabel, publish, rt, setLastError } from "./context";
-import { type EvenTrack, startEvenTrack } from "./evenTrack";
+import { type EvenTrack, firstFrameSize, startEvenTrack } from "./evenTrack";
 import { DUAL_GPU_BAR_SUFFIX } from "./gpuAdapters";
 import { discordHwAccelSetting } from "./hwAccel";
 import { isIdentityConfigured } from "./identity/config";
@@ -568,9 +568,12 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         // o codec da placa (sendPlanFor), entao so transmite com o VP9 escolhido na mao (onlyVp9)
         let onlyVp9 = false;
         if (texture) {
-            const size = video.getSettings();
+            // tela: o limite da qualidade pode deixa-la impar (1360x768 em 720p = 1275x720), e o getSettings() agora ainda diz
+            // o tamanho pedido (1280x720). Vale o do 1o quadro; sem ele, o getSettings() (e o checkCaptureSize, de rede)
+            const real = kind === "screen" ? await firstFrameSize(video) : null;
+            const size = real ?? video.getSettings();
             if (kind === "window" || oddSize(size.width, size.height)) {
-                even = await startEvenTrack(video);
+                even = await startEvenTrack(video, undefined, real?.height);
                 onlyVp9 = !even && gpuOnlyList() && kind === "screen";
             }
         }

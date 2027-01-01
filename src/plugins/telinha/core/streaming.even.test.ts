@@ -33,7 +33,7 @@ import { refreshGpuCapture, resetCaptureBoostForTests } from "./captureBoost";
 import { resetCaptureCopyForTests, setCaptureCopyEnvForTests, setCopyOnArrivalForTests } from "./captureCopy";
 import { getLocalCaps, setH264HwStuck, setH265ProbeOk } from "./codec";
 import { captureTrackOf, rt } from "./context";
-import { type EvenTrackStats, resetEvenTrackForTests } from "./evenTrack";
+import { type EvenTrackStats, FIRST_FRAME_MS, resetEvenTrackForTests } from "./evenTrack";
 import { isContained } from "./peerConnection";
 import { paddedSide, scaledSize } from "./quality/levels";
 import { setGpuOnlyListForTests } from "./sdp";
@@ -234,6 +234,104 @@ describe("acerto do tamanho: quando liga", () => {
             same(videoOf(rt.local!.stream)[0], fake.generators[0], "a faixa corrigida");
         });
     }
+
+    // logo depois do getDisplayMedia o getSettings() diz o tamanho PEDIDO pela qualidade; o real so aparece no 1o quadro (e no
+    // getSettings() depois que alguem consome a faixa: aqui, o resizeCapture)
+    const H265 = { v: 1, h264High: true, h265: true };
+    /** Nada da leitura do 1o quadro ficou para tras: o leitor cancelado, os quadros fechados, o clone e a conexao dele parados. */
+    function assertReadClosed(frames: number) {
+        assert.equal(fake.readers.length, 1, "uma leitura por captura");
+        const [r] = fake.readers;
+        assert.ok(r.track !== latest().track, "le um clone, nunca a faixa original");
+        assert.deepEqual([r.frames.length, r.frames.every(f => f.closed), r.cancelled, r.track.readyState], [frames, true, true, "ended"]);
+        assert.ok(fake.holders[0].tracks[0] === r.track && fake.holders[0].closed, "a conexao que pede o quadro com a tela parada");
+    }
+
+    for (const [asked, real, multiple] of [
+        [[1280, 720], [1275, 720], 12], [[1280, 720], [405, 720], 12], [[2560, 1440], [2560, 1067], 12], [[2560, 1440], [2229, 1440], 8]
+    ] as const) {
+        test(`tela pedida em ${asked.join("x")} que chega em ${real.join("x")}: liga (múltiplo de ${multiple}, pela altura real) e a live não para`, async () => {
+            fake.firstFrame = { width: real[0], height: real[1] };
+            await start(asked[0], asked[1], screenOptions());
+            const v = await watcher(`real${real[0]}`, H265);
+            assert.deepEqual([sendPlanFor(v.peerId)?.codec, sendPlanFor(v.peerId)?.gpuOnly], ["h265", true]);
+            resizeCapture(real[0], real[1]);
+            await seconds(rig, 3);
+            assert.ok(rt.local?.viewers.has(v.peerId), "a live continua");
+            assert.equal(getState().lastError, null);
+            same(videoOf(rt.local!.stream)[0], fake.generators[0], "a faixa corrigida");
+            assert.equal(rt.local!.even!.multiple, multiple);
+            assertNeverOriginal();
+            assertReadClosed(1);
+        });
+    }
+
+    for (const [asked, real] of [[[1280, 720], [1280, 720]], [[1920, 1080], [608, 1080]], [[1281, 720], [1280, 720]]] as const) {
+        test(`tela pedida em ${asked.join("x")} que chega em ${real.join("x")} (par): nada liga, a captura vai direto; o 1º envio sai sem redução`, async () => {
+            fake.firstFrame = { width: real[0], height: real[1] };
+            await start(asked[0], asked[1], screenOptions());
+            assertReadClosed(1);
+            assert.deepEqual([fake.workers.length, fake.generators.length, fake.processors.length], [0, 0, 1], "nada no caminho dos quadros");
+            assert.ok(!rt.local!.even);
+            same(rt.local!.stream, latest().stream, "o mesmo stream do getDisplayMedia");
+            // antes do tick, com o tamanho pedido ainda no getSettings: sem reducao, o par chega par ao encoder
+            const v = await watcher(`par${real[0]}`, H265);
+            assert.equal(v.sender.encoding.scaleResolutionDownBy, 1);
+            resizeCapture(real[0], real[1]);
+            await seconds(rig, 2);
+            assert.ok(rt.local?.viewers.has(v.peerId));
+        });
+    }
+
+    test("tela: sem quadro até o prazo, com erro ou sem a API, vale o getSettings, como antes; nada fica para trás", async () => {
+        const NO_FRAME = "Captura pela placa: não deu para conferir o tamanho da tela pelo primeiro quadro";
+        for (const [firstFrame, why] of [["never", `nenhum quadro em ${FIRST_FRAME_MS / 1000} s`], ["error", "fake read failed"], ["ended", "a captura acabou"]] as const) {
+            for (const [width, height, on] of [[1280, 720, false], [1275, 720, true]] as const) {
+                fake = Object.assign(fakeCopyEnv(), { script: fake.script });
+                setCaptureCopyEnvForTests(fake.env);
+                fake.firstFrame = firstFrame;
+                const since = logMark();
+                const pending = start(width, height, screenOptions());
+                for (let i = 0; i < 50 && !fake.readers.length; i++) await turns(1);
+                if (firstFrame === "never") {
+                    await rig.clock.tickAsync(FIRST_FRAME_MS - 1);
+                    assert.ok(!rt.local, "ainda esperando");
+                    await rig.clock.tickAsync(1);
+                }
+                await pending;
+                assertReadClosed(0);
+                assert.ok(since().includes(`${NO_FRAME} (${why})`), since().join("\n"));
+                assert.equal(!!rt.local!.even, on, `${firstFrame} ${width}x${height}`);
+                stopStreaming();
+            }
+        }
+        setCaptureCopyEnvForTests({ ...fake.env, MediaStreamTrackProcessor: undefined });
+        await start(1280, 720, screenOptions());
+        assert.ok(rt.local && !rt.local.even);
+    });
+
+    test("tela: sair do canal enquanto espera o 1º quadro: tudo para, o clone também, e nada vai ao ar", async () => {
+        fake.firstFrame = "never";
+        const pending = start(1280, 720, screenOptions());
+        pending.catch(() => { });
+        for (let i = 0; i < 50 && !fake.readers.length; i++) await turns(1);
+        assert.equal(fake.readers[0].track.readyState, "live");
+        await leaveCall(rig);
+        fake.readers[0].push(1275, 720);
+        await assert.rejects(pending, /Você saiu do canal de voz enquanto a transmissão começava\./);
+        assert.ok(!rt.local);
+        assertReadClosed(1);
+        assert.equal(latest().track.readyState, "ended");
+        assert.equal(fake.generators[0].readyState, "ended", "a peça que ligou nesse meio tempo também");
+        await enterCall(rig);
+    });
+
+    test("a janela não lê o 1º quadro: liga direto, com a altura do getSettings", async () => {
+        fake.firstFrame = { width: 1275, height: 720 };
+        await start(2560, 1440);
+        assert.equal(fake.readers.length, 0);
+        assert.equal(rt.local!.even!.multiple, 8);
+    });
 
     test("sem a captura por textura: a janela ímpar vai direto (o Chromium já entrega tamanho par)", async () => {
         await textureCapture(false);

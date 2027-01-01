@@ -85,7 +85,8 @@ describe("cópia na hora na transmissão", () => {
         const local = rt.local!;
         const generator = fake.generators[0];
         assert.ok(generator, "o gerador da cópia foi criado");
-        assert.equal(fake.processors[0].track, captured, "o processador lê a faixa do getDisplayMedia");
+        // (o primeiro processador e o da leitura do 1o quadro da tela, num clone: evenTrack.ts → firstFrameSize)
+        assert.ok(fake.processors[1].track === captured as unknown as MediaStreamTrack, "o processador lê a faixa do getDisplayMedia");
         assert.deepEqual(local.stream.getVideoTracks(), [generator], "o que vai para os envios é a cópia");
         assert.equal(captureTrackOf(local), captured, "a faixa original fica guardada para o resto");
         assert.equal(captured!.contentHint, "motion");
@@ -188,7 +189,7 @@ describe("cópia na hora na transmissão", () => {
         const since = logMark();
         await startStreaming(screenOptions());
         assert.equal(fake.workers.length, 0, "nenhum Worker de cópia");
-        assert.equal(fake.processors.length, 0);
+        assert.equal(fake.processors.length, 1, "só a leitura do 1º quadro da tela");
         assert.equal(rt.local!.copy, null);
         assert.deepEqual(rt.local!.stream.getVideoTracks(), [captured]);
         assert.equal(captured!.contentHint, "motion");
