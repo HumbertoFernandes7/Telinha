@@ -9,8 +9,9 @@ import (
 	"time"
 )
 
-// Quanto o "ligar" pode gastar. O endereço do servidor não é segredo: quem só tem ele não pode ocupar o processador daqui,
-// nem impedir quem está na lista de ligar. Por isso nenhuma cota é de uma pessoa: o ID dela é público, e qualquer um a gastaria.
+// Quanto o "ligar" e o "uso" podem gastar. O endereço do servidor não é segredo: quem só tem ele não pode ocupar o processador
+// daqui, nem impedir quem está na lista de ligar. Por isso nenhuma cota é de uma pessoa: o ID dela é público, e qualquer um a
+// gastaria.
 
 // balde deixa passar `cabe` de uma vez, e depois mais um a cada `cada`.
 type balde struct {

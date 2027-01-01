@@ -50,6 +50,8 @@ type respostaMsg struct {
 	Dono      string     `json:"dono"`
 	Endereco  string     `json:"endereco"`
 	Liberados []liberado `json:"liberados"`
+	Pessoas   []pessoa   `json:"pessoas"`
+	Mais      bool       `json:"mais"`
 }
 
 func mensagemCrua(t *testing.T, url, token, tipo, corpo string) (int, []byte) {

@@ -600,6 +600,41 @@ func TestAtaqueCopiaNaFrente(t *testing.T) {
 	}
 }
 
+// Cópias das provas de outras pessoas enchem a espera. Passados 3 s, a Ana, que não tem nada com isso, toma o lugar da mais velha.
+func TestAtaqueCopiasDeOutros(t *testing.T) {
+	t.Parallel()
+	for _, copiados := range [][]string{{idBia, "444444444444444444"}, {idBia, "444444444444444444", "555555555555555555"}} {
+		b := comAcesso(t)
+		c := novoCliente(t, idAna)
+		of := ofertaCompleta(t, c.ponta(t, nomeCanal).pc)
+		var provas, copias []string
+		for _, id := range copiados {
+			if _, err := b.p.lista.libera(id, "x", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			outro := novoCliente(t, id)
+			_, copia := b.copiaDe(outro)
+			provas, copias = append(provas, b.nova(outro)), append(copias, copia)
+		}
+		for volta := range 3 {
+			for range maxRecentesPorConta {
+				for i := range copiados {
+					b.ligar(provas[i], copias[i])
+				}
+			}
+			if n := b.canais(); n != maxEsperando {
+				t.Fatalf("cópias de %d pessoas, volta %d: ocupam %d lugares, e o teste quer a espera cheia", len(copiados), volta+1, n)
+			}
+			b.anda(tempoDeAbrir)
+			if r := b.ligar(b.nova(c), of); r.Op != "ligou" {
+				t.Errorf("cópias de %d pessoas, volta %d: a Ana ouve %q %q", len(copiados), volta+1, r.Op, r.Motivo)
+			}
+			b.p.fechaOs(func(*canal) bool { return true })
+			b.anda(10 * time.Second) // todos vêm pelo mesmo relay, e a cota dele se refaz
+		}
+	}
+}
+
 // O pedido passa nos relays à vista de todos, e as cópias da prova vêm logo atrás: a Ana abre o canal na primeira tentativa.
 func TestAtaqueCopiaLogoAtras(t *testing.T) {
 	t.Parallel()
@@ -1282,6 +1317,24 @@ func TestCanalLugares(t *testing.T) {
 	if r := b.ligar(b.nova(ana), ofertaCompleta(t, ana.ponta(t, nomeCanal).pc)); r.Motivo != "muitosPedidos" {
 		t.Errorf("quem chega com a casa cheia ouve %q %q", r.Op, r.Motivo)
 	}
+
+	// com a espera cheia, sai o mais parado de qualquer conta, se já passou de 3 s
+	b.p.fechaOs(func(*canal) bool { return true })
+	velho := reserva(true, id(0))
+	b.anda(time.Millisecond)
+	for _, n := range []int{1, 1, 1, 1, 2, 3, 3} {
+		reserva(true, id(n))
+	}
+	reserva(false, id(4))
+	b.anda(tempoDeAbrir - time.Millisecond)
+	reserva(false, id(1)) // já tem os 4 dela
+	confere("todos recentes, ou o limite da conta", 8, nil)
+	reserva(true, id(3)) // os 2 dela são recentes: sai o de outra conta
+	confere("o mais parado de outra conta", 8, velho)
+	reserva(false, id(4))
+	b.anda(time.Millisecond)
+	reserva(true, id(4))
+	confere("3 s depois dos outros", 8, nil)
 }
 
 // Uma pessoa só não ocupa os 12: o quinto canal dela fecha outro, e nunca o de quem está com a live no ar.
@@ -1551,10 +1604,10 @@ func TestLigarGuardaAsUltimas(t *testing.T) {
 	b.p.mu.Lock()
 	defer b.p.mu.Unlock()
 	for i := range maxGuardadas + 10 {
-		b.p.guarda([32]byte{byte(i), byte(i >> 8)}, &guardada{})
+		b.p.guardadas.guarda([32]byte{byte(i), byte(i >> 8)}, &guardada{})
 	}
-	if len(b.p.guardadas) != maxGuardadas || len(b.p.ordem) != maxGuardadas || b.p.guardadas[[32]byte{9}] != nil || b.p.guardadas[[32]byte{10}] == nil {
-		t.Errorf("%d guardadas, %d na ordem", len(b.p.guardadas), len(b.p.ordem))
+	if g := b.p.guardadas; len(g.de) != maxGuardadas || len(g.ordem) != maxGuardadas || g.de[[32]byte{9}] != nil || g.de[[32]byte{10}] == nil {
+		t.Errorf("%d guardadas, %d na ordem", len(g.de), len(g.ordem))
 	}
 }
 

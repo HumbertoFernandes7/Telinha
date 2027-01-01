@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rsa"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -736,6 +737,37 @@ func TestRelayBytesDemaisComLive(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Passou do limite no meio de um ping, e não lê a resposta: a escrita que falha em seguida não esconde o motivo, e o relay fica de
+// fora os 5 min. Na segunda vez também, porque o lugar de fora (com 2 relays, só há um) foi devolvido.
+func TestRelayPingDemaisSemLer(t *testing.T) {
+	t.Parallel()
+	ruim, bom := &relayFalso{}, &relayFalso{}
+	ruim.trata = func(r *relayFalso, c *aberta, m []byte) {
+		r.normal(c, m)
+		time.Sleep(time.Minute) // e não lê mais nada
+	}
+	ping := binary.BigEndian.AppendUint64([]byte{0x80 | websocket.PingFrame, 127}, 2*maxBytesRelay)
+	ping = append(ping, make([]byte, 2*maxBytesRelay)...)
+	naPraca(t, []*relayFalso{ruim, bom}, func(t *testing.T, p *praca) {
+		p.poeLive(&live{})
+		for volta := range 2 {
+			_, c := ruim.conexoes()
+			_, _ = c.cru.Write(ping)
+			time.Sleep(pausaRelay) // conta desde que a resposta não saiu, uns segundos depois do ping
+			synctest.Wait()
+			if n := len(ruim.tentativas()); n != volta+1 {
+				t.Fatalf("volta %d: o servidor ligou %d vezes, e uma foi antes dos 5 min", volta+1, n)
+			}
+			p.atende(t, "o outro", bom)
+			time.Sleep(prazoEscrita + time.Second)
+			synctest.Wait()
+			if n := len(ruim.tentativas()); n != volta+2 {
+				t.Fatalf("volta %d: 5 min depois, o servidor ligou %d vezes", volta+1, n)
+			}
+		}
+	})
 }
 
 // Um estranho que viu o tópico passar escreve nos 8 relays de uma vez, e eles só repassam. Saem 4, e os outros ficam sem ser

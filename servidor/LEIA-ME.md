@@ -79,15 +79,17 @@ Um JSON de até 32 KB: `{"v":1,"n":7,"op":"iniciar",…}`. A resposta repete o `
 Operações: `estado`, `iniciar`, `entrar`, `tirar`, `encerrar`. Sem mensagem de quem transmite por 15 s, a live acaba.
 
 - **Pelo canal** (`telinha-live`, um canal de dados WebRTC): ao abrir, o servidor manda um `oi`; os avisos vêm na hora. Só o
-  dono pode `lista`, `liberar`, `remover` e `trocarEndereco`. `entrar`, `tirar` e `encerrar` dizem em `live` de qual falam: se
-  não é a que está no ar, a resposta é `semLive`. Cada pessoa tem até 4 canais abertos (o quinto fecha o mais parado), e quem
-  não lê o que recebe perde o canal.
+  dono pode `lista`, `liberar`, `remover` e `trocarEndereco`. Quem usa o Telinha vem em partes: com `"mais":true` na resposta, a
+  seguinte é `{"op":"lista","depois":"<último ID>"}`. `entrar`, `tirar` e `encerrar` dizem em `live` de qual falam: se não é a que
+  está no ar, a resposta é `semLive`. Cada pessoa tem até 4 canais abertos (o quinto fecha o mais parado), e quem não lê o que
+  recebe perde o canal.
 - **No modo de teste:** `POST /mensagem`, com o token e `Content-Type: application/json`. A resposta vem com 200 mesmo no
   `erro`, e traz em `avisos` o que aconteceu desde a anterior.
 
 O canal abre com um pedido só, o `ligar`, que passa pelos relays cifrado para este servidor: leva a prova de quem é e a oferta
-da conexão, e volta a resposta ou o motivo. Mais nada passa por lá. Quem pede repete o pedido, e ouve a mesma resposta no máximo
-4 vezes.
+da conexão, e volta a resposta ou o motivo. Fora ele, por lá só passa o `uso`, de [quem usa o Telinha](#quem-usa-o-telinha). Quem
+pede repete o pedido, e ouve a mesma resposta no máximo 4 vezes. Até 8 pedidos esperam o canal abrir. Com os lugares tomados, quem
+chega fica com o de quem já espera há 3 s, e se todos forem mais novos que isso ouve `muitosPedidos`.
 
 ## Quem pode usar
 
@@ -100,11 +102,12 @@ isso, e basta um no ar. Eles só servem para ligar: se todos caírem, a live e q
 conecta ou cai.
 
 O endereço (`TL1-…`) não é segredo, porque quem não está na lista não usa. Mas um estranho que o tenha pode mandar pedidos
-falsos. O limite de pedidos é de cada relay, e nunca de uma pessoa: o ID dela é público, e qualquer um gastaria a vez dela. Para
-calar alguém ele precisa encher todos os relays sem parar. Com a live no ar, um relay que traga mais de 1000 mensagens ou 2 MB
-em 10 s fica de fora por 5 min. Saem no máximo 4 ao mesmo tempo (ou a metade, com menos de 8); os outros esperam os 10 s
-acabarem. Se o log disser que há pedidos sem resposta e ninguém conseguir ligar, troque o endereço (`endereco -novo`) e passe o
-novo a quem está na lista.
+falsos. O limite de pedidos é de cada relay, e nunca de uma pessoa: o ID dela é público, e qualquer um gastaria a vez dela.
+Para calar alguém ele precisa encher todos os relays sem parar. As provas são conferidas uma de cada vez, com uma folga para o
+vídeo entre elas: no meio de uma enxurrada, ligar demora cerca de 1 s a mais. Com a live no ar, um relay que traga mais de 1000
+mensagens ou 2 MB em 10 s fica de fora por 5 min. Saem no máximo 4 ao mesmo tempo (ou a metade, com menos de 8); os outros
+esperam os 10 s acabarem. Se o log disser que há pedidos sem resposta e ninguém conseguir ligar, troque o endereço
+(`endereco -novo`) e passe o novo a quem está na lista.
 
 Os comandos mexem nos arquivos de `/var/lib/telinha-servidor` (outra pasta: `-dados <pasta>`, logo depois do nome do comando).
 Com o servidor ligado, o que eles mudam passa a valer em uns 2 s: quem sai perde a live e o canal, e trocar o endereço não
@@ -113,7 +116,7 @@ derruba quem já está no canal.
 ```sh
 telinha-servidor prepara -dono <ID>      # uma vez só: cria a chave e a lista, e mostra o endereço
 telinha-servidor endereco [-novo]        # mostra o endereço, ou troca por outro
-telinha-servidor lista
+telinha-servidor lista                   # e também quem usa o Telinha
 telinha-servidor liberar <ID> <nome>
 telinha-servidor remover <ID>
 telinha-servidor dono <ID>               # passa o servidor para outra pessoa
@@ -125,6 +128,25 @@ seguiria com a lista velha. A pasta é só dele (`chmod 700`); se ela ainda não
 
 `acesso.json` pode ser editado à mão. Com um erro nele o servidor não liga; já ligado, continua com a última lista boa e
 os comandos recusam mudar até ele ser consertado.
+
+## Quem usa o Telinha
+
+Para o dono escolher quem liberar sem ter de procurar em todos os amigos, o servidor anota quem usa o Telinha. Uma vez por dia o
+Telinha de quem autorizou o aplicativo no Discord manda um `uso`, cifrado como o `ligar` e com a mesma prova de quem é. Ele vale
+para todo mundo, e anotar não libera ninguém. Cada pessoa é atendida até 5 vezes por dia; depois disso ouve `muitosPedidos`.
+
+- **O que fica guardado**, em `pessoas.json`: o ID do Discord, o nome de usuário e o dia do último uso (no horário de Brasília). Não
+  fica o endereço de internet, a hora, a call, a live, a versão nem os amigos. O log não diz ID nem nome.
+- **Por quanto tempo:** sem prazo, e ninguém sai sozinho. Cabem 20.000, só para o disco não encher: cheio, quem é novo não entra,
+  e o log diz isso uma vez por dia.
+- **Quem vê:** só o dono, na configuração do Telinha e no comando `lista`.
+- **Apagar alguém:** desligue o servidor, tire a pessoa do arquivo (e a vírgula que sobrar antes do `]`) e ligue de novo. Com ele
+  ligado, quem usasse o Telinha enquanto você edita sumiria junto. Se a pessoa usar o Telinha de novo, ela volta.
+
+O nome é o que o Telinha da pessoa disse: confira o ID antes de liberar alguém pelo terminal. Com `pessoas.json` estragado o
+servidor liga do mesmo jeito: recomeça a lista vazia e guarda o arquivo como `pessoas.json.ruim` (o seguinte, `.ruim2`, e assim
+por diante). O histórico está ali. Para recuperar, desligue o servidor, conserte o `.ruim` e junte as pessoas dele às do
+`pessoas.json` atual, cada ID uma vez só. Pôr um no lugar do outro apagaria quem entrou depois.
 
 ## Provar o caminho, sem o Discord
 

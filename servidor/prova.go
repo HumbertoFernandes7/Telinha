@@ -28,6 +28,7 @@ const (
 	folgaRelogio   = 5 * time.Minute
 	carencia       = 7 * 24 * time.Hour // depois do exp, que é de ~60 min
 	maxToken       = 8192
+	respiro        = 5 * time.Millisecond
 )
 
 var (
@@ -101,6 +102,20 @@ type conferente struct {
 	pode   func(id string) bool              // a lista, na hora da pergunta
 	chaves func(kid string) []*rsa.PublicKey // vazio: o Discord não tem essa chave, ou não respondeu
 	agora  func() time.Time
+	vez    chan struct{} // de fazer a conta RSA. Canal, e não Mutex: o relógio do synctest anda com gente esperando nele
+}
+
+func novoConferente(pode func(string) bool, chaves func(string) []*rsa.PublicKey, agora func() time.Time) *conferente {
+	return &conferente{pode: pode, chaves: chaves, agora: agora, vez: make(chan struct{}, 1)}
+}
+
+// assinou faz uma conta RSA de cada vez no servidor inteiro, e respira antes de dar a vez. Com a chave do Discord (4096 bits) ela
+// leva uns 2 ms no G5S, no mesmo núcleo que repassa a imagem: uma rajada de provas falsas, sem isto, pararia o vídeo.
+func (c *conferente) assinou(k *rsa.PublicKey, resumo, assinatura []byte) bool {
+	c.vez <- struct{}{}
+	defer func() { <-c.vez }()
+	defer time.Sleep(respiro)
+	return rsa.VerifyPKCS1v15(k, crypto.SHA256, resumo, assinatura) == nil
 }
 
 // confere devolve o ID de quem apresentou a prova, se ela vale nesta conexão e a pessoa está na lista. Aprova o mesmo que
@@ -147,12 +162,10 @@ func (c *conferente) confere(token, quem, impressao string) (string, error) {
 		return "", errSemChaves
 	}
 	assinado := sha256.Sum256([]byte(p[0] + "." + p[1]))
-	if !slices.ContainsFunc(chaves, func(k *rsa.PublicKey) bool {
-		return rsa.VerifyPKCS1v15(k, crypto.SHA256, assinado[:], assinatura) == nil
-	}) {
+	if !slices.ContainsFunc(chaves, func(k *rsa.PublicKey) bool { return c.assinou(k, assinado[:], assinatura) }) {
 		return "", errAssinatura
 	}
-	if !c.pode(id) { // perguntada aqui no fim: buscar a chave pode levar segundos, e o dono pode ter tirado a pessoa
+	if !c.pode(id) { // perguntada aqui no fim: a chave e a vez podem levar segundos, e o dono pode ter tirado a pessoa
 		return "", errNaoLiberado
 	}
 	return id, nil

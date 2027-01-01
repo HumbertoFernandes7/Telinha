@@ -15,7 +15,9 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -72,10 +74,9 @@ func (d discordFalso) prova(id, imp string, mais campos) string {
 
 // com devolve um conferente em que só `liberados` estão na lista e só estas chaves existem.
 func com(liberados []string, discords ...discordFalso) *conferente {
-	return &conferente{
-		agora: time.Now,
-		pode:  func(id string) bool { return slices.Contains(liberados, id) },
-		chaves: func(kid string) (r []*rsa.PublicKey) {
+	return novoConferente(
+		func(id string) bool { return slices.Contains(liberados, id) },
+		func(kid string) (r []*rsa.PublicKey) {
 			for _, d := range discords {
 				if kid == "" || kid == d.kid {
 					r = append(r, d.jwk().rsa())
@@ -83,7 +84,8 @@ func com(liberados []string, discords ...discordFalso) *conferente {
 			}
 			return r
 		},
-	}
+		time.Now,
+	)
 }
 
 func quer(t *testing.T, oque string, veio, quer error) {
@@ -116,7 +118,7 @@ func TestProvas(t *testing.T) {
 			t.Fatal(err)
 		}
 		chaves.tentou = chaves.agora() // ninguém busca nada na rede
-		conf := &conferente{pode: func(string) bool { return true }, chaves: chaves.para, agora: chaves.agora}
+		conf := novoConferente(func(string) bool { return true }, chaves.para, chaves.agora)
 		id, err := conf.confere(c.Token, c.Quem, c.Impressao)
 		if m := ""; err != nil {
 			if m = motivoDoErro(err); m != c.Motivo || id != "" {
@@ -201,6 +203,45 @@ func TestProvaRemovidaNoMeio(t *testing.T) {
 	c.chaves = func(kid string) []*rsa.PublicKey { dentro = false; return busca(kid) }
 	_, err := c.confere(d.prova(idAna, impAna, nil), "", impAna)
 	quer(t, "removida durante a conta", err, errNaoLiberado)
+}
+
+// Uma rajada de provas falsas não pode tomar o núcleo do vídeo: nunca duas contas RSA ao mesmo tempo, e uma pausa depois de cada
+// uma, antes de dar a vez. O relógio é o do synctest: as contas não gastam nada, e sobram as pausas.
+func TestProvaUmaContaPorVez(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, outro := discordFalso{chaveDiscord(), "k1"}, novoDiscord(t, "k2")
+		c := com([]string{idAna}, outro, d)
+		boa, falsa := d.prova(idAna, impAna, nil), discordFalso{novoDiscord(t, "").k, ""}.prova(idAna, impAna, nil)
+
+		todas, chave := c.chaves, *outro.jwk().rsa()
+		c.chaves = func(string) []*rsa.PublicKey { return []*rsa.PublicKey{&chave} }
+		veio := make(chan error, 1)
+		c.vez <- struct{}{} // alguém está fazendo a conta dele
+		go func() { _, err := c.confere(boa, "", impAna); veio <- err }()
+		synctest.Wait()
+		chave = *d.jwk().rsa() // a certa só chega agora: quem não esperou a vez já recusou a prova
+		<-c.vez
+		quer(t, "quem esperou a vez", <-veio, nil)
+
+		c.chaves = todas
+		inicio := time.Now()
+		var fim sync.WaitGroup
+		for range 3 {
+			fim.Go(func() {
+				_, err := c.confere(falsa, "", impAna)
+				quer(t, "a falsa, sem etiqueta", err, errAssinatura)
+			})
+		}
+		fim.Go(func() {
+			_, err := c.confere(boa, "", impAna)
+			quer(t, "a boa no meio das falsas", err, nil)
+		})
+		fim.Wait()
+		// sem etiqueta, são duas contas por prova: uma com cada chave
+		if d := time.Since(inicio); d != 7*respiro {
+			t.Errorf("7 contas levaram %v, esperava %v", d, 7*respiro)
+		}
+	})
 }
 
 func TestImpressaoUnica(t *testing.T) {

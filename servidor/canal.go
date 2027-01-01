@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdh"
 	"encoding/json"
@@ -56,13 +57,16 @@ type portaria struct {
 	quem  assinante // de quem são as respostas, para os relays
 	agora func() time.Time
 
+	pessoas *pessoas // quem usa o Telinha
+
 	fechadura atomic.Pointer[fechadura] // troca com o servidor no ar
 	disco     sync.Mutex                // um de cada vez lendo ou trocando o arquivo da chave
 
-	mu        sync.Mutex // avisa a toma com servidor.mu na mão: nunca o contrário
-	canais    map[*canal]bool
-	guardadas map[[32]byte]*guardada // por chave de uso único
-	ordem     [][32]byte             // da mais velha para a mais nova
+	mu     sync.Mutex // avisa a toma com servidor.mu na mão: nunca o contrário
+	canais map[*canal]bool
+	// O "uso" tem a memória dele: muitos, que quase não custam a quem manda, tirariam daqui o "ligar" já respondido, e uma cópia
+	// velha dele voltaria a valer.
+	guardadas, usos memoria
 }
 
 // canal é uma conexão desde que foi admitida, antes mesmo de abrir: assim quem sai da lista no meio do caminho também cai.
@@ -81,6 +85,24 @@ type guardada struct {
 	envios   int
 }
 
+// memoria são os últimos pedidos já abertos, por chave de uso único.
+type memoria struct {
+	de    map[[32]byte]*guardada
+	ordem [][32]byte // da mais velha para a mais nova
+}
+
+func novaMemoria() memoria { return memoria{de: map[[32]byte]*guardada{}} }
+
+// guarda é chamada com portaria.mu tomado.
+func (m *memoria) guarda(uso [32]byte, g *guardada) {
+	if len(m.ordem) == maxGuardadas {
+		delete(m.de, m.ordem[0])
+		m.ordem = m.ordem[1:]
+	}
+	m.de[uso] = g
+	m.ordem = append(m.ordem, uso)
+}
+
 func abrePortaria(s *servidor, pasta string, agora func() time.Time) (*portaria, error) {
 	l, err := abrePreparada(pasta)
 	if err != nil {
@@ -88,13 +110,14 @@ func abrePortaria(s *servidor, pasta string, agora func() time.Time) (*portaria,
 	}
 	p := &portaria{
 		s: s, pasta: pasta, lista: l, agora: agora, cotas: novasCotas(), quem: novoAssinante(),
-		canais: map[*canal]bool{}, guardadas: map[[32]byte]*guardada{},
-		prova: &conferente{pode: l.pode, chaves: abreChaves(pasta, agora).para, agora: agora},
+		canais: map[*canal]bool{}, guardadas: novaMemoria(), usos: novaMemoria(),
+		prova: novoConferente(l.pode, abreChaves(pasta, agora).para, agora),
 	}
 	if err = p.releChave(); err != nil {
 		return nil, err
 	}
 	l.mudou = p.corta
+	p.pessoas = abrePessoas(pasta, agora)
 	return p, nil
 }
 
@@ -222,8 +245,8 @@ func (c *canal) manda(p *portaria, m campos) {
 	_ = c.dados.SendText(string(b)) // falhou: o canal está fechando, e quem ligou abre outro
 }
 
-// liga atende um pedido "ligar" como ele veio do relay, e devolve a mensagem a publicar neles. nil: silêncio. Pode demorar (a
-// chave do Discord é buscada na hora), e pode ser chamada por vários relays ao mesmo tempo.
+// liga atende um pedido, "ligar" ou "uso", como ele veio do relay, e devolve a mensagem a publicar neles. nil: silêncio. Pode
+// demorar (a chave do Discord é buscada na hora), e pode ser chamada por vários relays ao mesmo tempo.
 func (p *portaria) liga(relay, fio string) []byte {
 	f := p.fechadura.Load()
 	b, uso, ok := f.filtra(fio)
@@ -232,7 +255,7 @@ func (p *portaria) liga(relay, fio string) []byte {
 	}
 	agora := p.agora()
 	p.mu.Lock()
-	if g := p.guardadas[uso]; g != nil {
+	if g := cmp.Or(p.guardadas.de[uso], p.usos.de[uso]); g != nil {
 		defer p.mu.Unlock()
 		if g.resposta == nil || g.envios == maxEnvios || agora.Sub(g.em) < entreEnvios {
 			return nil
@@ -251,7 +274,11 @@ func (p *portaria) liga(relay, fio string) []byte {
 		return nil
 	}
 	g := &guardada{}
-	p.guarda(uso, g)
+	if ehUso(claro) {
+		p.usos.guarda(uso, g)
+	} else {
+		p.guardadas.guarda(uso, g)
+	}
 	p.mu.Unlock()
 
 	r := p.recebe(claro)
@@ -267,18 +294,11 @@ func (p *portaria) liga(relay, fio string) []byte {
 	return resposta
 }
 
-// guarda é chamada com p.mu tomado.
-func (p *portaria) guarda(uso [32]byte, g *guardada) {
-	if len(p.ordem) == maxGuardadas {
-		delete(p.guardadas, p.ordem[0])
-		p.ordem = p.ordem[1:]
-	}
-	p.guardadas[uso] = g
-	p.ordem = append(p.ordem, uso)
-}
-
 // recebe faz do pedido aberto a resposta; nil é silêncio.
 func (p *portaria) recebe(claro []byte) campos {
+	if ehUso(claro) { // o outro pedido que vem pelos relays (pessoas.go)
+		return p.recebeUso(claro)
+	}
 	resposta, err := p.admite(claro)
 	if err == nil {
 		log.Print("ligar aceito")
@@ -330,11 +350,10 @@ func (p *portaria) reserva(t titular) (*canal, error) {
 	l := p.s.noAr() // antes de p.mu
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	esperando := 0
-	var dela []*canal
+	var dela, todos []*canal // os que ainda esperam
 	for c := range p.canais {
 		if c.dados == nil {
-			esperando++
+			todos = append(todos, c)
 			if c.conta == t.conta {
 				dela = append(dela, c)
 			}
@@ -342,18 +361,29 @@ func (p *portaria) reserva(t titular) (*canal, error) {
 	}
 	// com a casa cheia entram o dono, que é quem pode tirar os outros, e quem perdeu o canal com a live no ar
 	passa := p.lista.ehDono(t.conta) || l != nil && l.titular == t
+	// Recusar deixaria a pessoa de fora enquanto alguém repetisse cópias de provas, da dela ou das de outros. Mas quem acabou de
+	// chegar não sai: pode ser ela, ainda fechando a conexão, e as cópias vêm logo atrás.
+	parado := func(l []*canal) *canal {
+		if len(l) > 0 {
+			if c := slices.MinFunc(l, maisParado); p.agora().Sub(c.usado) >= tempoDeAbrir {
+				return c
+			}
+		}
+		return nil
+	}
+	var sai *canal
 	if len(dela) >= maxEsperandoPorConta {
-		// Recusar deixaria a pessoa de fora enquanto alguém repetisse uma cópia da prova dela. Mas quem acabou de chegar não
-		// sai: pode ser ela, ainda fechando a conexão, e as cópias vêm logo atrás.
-		if velho := slices.MinFunc(dela, maisParado); p.agora().Sub(velho.usado) >= tempoDeAbrir {
-			p.solta(velho)
-			passa = true
-		} else if len(dela) >= maxRecentesPorConta {
+		if sai = parado(dela); sai == nil && len(dela) >= maxRecentesPorConta {
 			return nil, errMuitos
 		}
 	}
-	if !passa && (esperando >= maxEsperando || len(p.canais) >= maxCanais) {
-		return nil, errMuitos
+	if sai == nil && !passa && (len(todos) >= maxEsperando || len(p.canais) >= maxCanais) {
+		if sai = parado(todos); sai == nil {
+			return nil, errMuitos
+		}
+	}
+	if sai != nil {
+		p.solta(sai)
 	}
 	pc, err := p.s.conexaoDeCanal()
 	if err != nil {
@@ -505,7 +535,16 @@ func (p *portaria) atende(c *canal, q pedido, agora time.Time) (campos, error) {
 func (p *portaria) comanda(q pedido, agora time.Time) (campos, error) {
 	switch q.Op {
 	case "lista":
-		return campos{"op": "lista", "liberados": p.lista.lista().Liberados}, nil
+		if q.Depois != "" && !reID.MatchString(q.Depois) {
+			return nil, errOferta
+		}
+		l := p.lista.lista()
+		ps, mais := p.quemUsa(l, q.Depois)
+		r := campos{"op": "lista", "liberados": l.Liberados, "pessoas": ps}
+		if mais {
+			r["mais"] = true
+		}
+		return r, nil
 	case "trocarEndereco":
 		k, err := p.trocaChave()
 		if err != nil {

@@ -21,7 +21,7 @@ const pastaDados = "/var/lib/telinha-servidor"
 const ajudaComandos = `comandos do dono, no aparelho do servidor:
   telinha-servidor prepara -dono <ID>        cria a chave e a lista, e mostra o endereço
   telinha-servidor endereco [-novo]          mostra o endereço, ou troca por outro
-  telinha-servidor lista                     quem pode usar
+  telinha-servidor lista                     quem pode usar, e quem usa o Telinha
   telinha-servidor liberar <ID> <nome>
   telinha-servidor remover <ID>
   telinha-servidor dono <ID>                 passa o servidor para outra pessoa
@@ -87,7 +87,8 @@ func comando(args []string, saida io.Writer, usuario int) error {
 		}
 		return mostraEndereco(saida, k, err)
 	case "lista":
-		texto = escreveLista(l.lista())
+		a := l.lista()
+		texto = escreveLista(a) + escrevePessoas(*pasta, a.Dono, time.Now())
 	case "liberar":
 		texto = "já estava na lista"
 		if mudou, err = l.libera(resto[0], strings.Join(resto[1:], " "), time.Now()); mudou {

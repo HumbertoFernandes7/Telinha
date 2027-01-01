@@ -299,7 +299,11 @@ func (k *carteiro) conversa(ctx context.Context, u *url.URL, chegou *volume) (ab
 		defer fio.Close() // não deu para escrever: acorda a leitura
 		k.fala(c, fila, fim)
 	}()
-	return true, k.escuta(c, u)
+	err = k.escuta(c, u)
+	if v.fim != nil { // a resposta ao ping falha logo depois, e o erro dela esconderia este
+		err = v.fim
+	}
+	return true, err
 }
 
 // mandaPing: o pacote não faz isso sozinho. A resposta ele engole, e quem a percebe é o vivo.

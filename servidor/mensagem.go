@@ -51,6 +51,7 @@ type pedido struct {
 	Oferta  string   `json:"oferta"`
 	ID      string   `json:"id"`
 	Nome    string   `json:"nome"`
+	Depois  string   `json:"depois"`
 }
 
 type campos = map[string]any
