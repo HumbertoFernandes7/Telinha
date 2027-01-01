@@ -137,12 +137,15 @@ func main() {
 	if os.Getenv("GOMAXPROCS") == "" {
 		runtime.GOMAXPROCS(1)
 	}
-	c, err := leConfig(os.Args[1:], os.Getenv)
+	var c config
+	var err error
+	if args := os.Args[1:]; ehComando(args) {
+		err = comando(args, os.Stdout, os.Getuid())
+	} else if c, err = leConfig(args, os.Getenv); err == nil {
+		err = roda(c)
+	}
 	if errors.Is(err, flag.ErrHelp) {
 		return
-	}
-	if err == nil {
-		err = roda(c)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "erro:", err)

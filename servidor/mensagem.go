@@ -122,6 +122,8 @@ func motivoDoErro(err error) string {
 	}{
 		{errOcupado, "ocupado"}, {errSemLive, "semLive"}, {errLotado, "cheio"}, {errSemBanda, "semBanda"},
 		{errCodec, "codec"}, {errSemVideo, "codec"}, {errOferta, "oferta"}, {errVersao, "versao"}, {errMuitos, "muitosPedidos"},
+		{errSemProva, "semProva"}, {errProvaErrada, "provaErrada"}, {errProvaVencida, "provaVencida"}, {errRelogio, "relogio"},
+		{errSemChaves, "semChaves"}, {errNaoLiberado, "naoLiberado"}, {errNaoGravou, "naoGravou"},
 	} {
 		if errors.Is(err, m.err) {
 			return m.motivo

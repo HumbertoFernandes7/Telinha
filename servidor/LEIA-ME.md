@@ -50,10 +50,31 @@ node teste/ponte.mjs servidor.log ssh -T usuario@192.168.0.110 "./telinha-servid
 | `-prazo-conectar` | 15s | quanto uma oferta pode demorar a conectar, só com `-modo-teste` (resposta copiada à mão: `180s`) |
 
 O teto de quem transmite é o total, menos uns 10% de cabeçalhos, dividido por quem assiste (3 = 13,6 Mbps, 4 = 10,2). Se
-ficaria abaixo de 8 Mbps, o próximo é recusado. O token também pode vir em `TELINHA_TOKEN`; ele nunca aparece no log.
+ficaria abaixo de 8 Mbps, o próximo é recusado. Ele também desce com a perda (ver Internet ruim). O token também pode vir em `TELINHA_TOKEN`; ele nunca aparece no log.
 
 Com `-stun`, a resposta leva também o endereço público, pela mesma porta UDP: nada se abre no roteador. Não resolve
 roteador com NAT simétrico. Quem está de fora precisa de um STUN do lado dele, e a combinação ainda não chega lá fora.
+
+## Internet ruim
+
+Tudo em `banda.go`, conferido uma vez por segundo:
+
+- **Perda de um amigo, ou de até metade deles:** os outros não sentem. O que volta para ele fica em 25% do vídeo dele, e os
+  pedidos de quadro completo, em 3 e depois um a cada 5 s. Com mais de 15% de perda por 10 s, e os outros bem, ele sai
+  (`internetFraca`).
+- **Perda de mais da metade, do único amigo, ou de quem transmite até aqui:** acima de 10%, o teto desce 20% a cada 2 s, até
+  3 Mbps. Ninguém sai. Com menos de 2% por 3 s, volta 5% por segundo; entre 2% e 10%, 5% a cada 10 s.
+- **Internet no limite:** se o corte vem até 6 s depois de uma subida, e de novo perto do mesmo teto (8%), a subida para lá
+  espera o dobro: 20 s, 40, até 160, e depois um degrau a cada 10 s. Longe dele, o ritmo normal: um soluço de Wi-Fi corta em
+  qualquer teto, e não pode segurar a live embaixo. A espera volta ao começo com 6 s no teto cheio, 5 min sem corte, um corte
+  em outro teto, ou quando alguém sai da live.
+- **Tela parada, menu, saguão:** a perda só é medida a cada 200 pacotes; até lá o teto não mexe e ninguém sai pelo que já
+  passou. E o teto só sobe no segundo em que a entrada usou pelo menos metade dele.
+- **Quem transmite ignora o teto:** acima de 1,5 vez ele, na média de 3 s, a live acaba (`semBanda`).
+
+O log diz cada descida do teto, com o motivo, e quem saiu. No `/estado`: `teto_mbps` abaixo de `teto_sem_perda_mbps` é corte
+por perda; `perda_entrada_pct` é a de quem transmite; em cada amigo, `perda_pct`, `reenvio_mbps`, `reenvio_negado` e
+`quadro_negado`. O `saida_mbps` da live soma os reenvios.
 
 ## Ligado junto com o aparelho
 
@@ -77,6 +98,28 @@ Estado: `systemctl status telinha-servidor` e `journalctl -u telinha-servidor`.
 `n`, vem com 200 mesmo quando `op` é `erro`, e traz em `avisos` o que aconteceu desde a anterior. Sem mensagem por 15 s,
 a live de um `iniciar` acaba.
 
+## Quem pode usar
+
+Ainda não vale para as lives: por enquanto só os comandos existem. O servidor vai saber quem é a pessoa pela prova
+assinada do Discord, e só aceitar quem está nesta lista. Os comandos mexem nos arquivos de `/var/lib/telinha-servidor`
+(outra pasta: `-dados <pasta>`, logo depois do nome do comando):
+
+```sh
+telinha-servidor prepara -dono <ID>      # uma vez só: cria a chave e a lista, e mostra o endereço
+telinha-servidor endereco [-novo]        # mostra o endereço, ou troca por outro
+telinha-servidor lista
+telinha-servidor liberar <ID> <nome>
+telinha-servidor remover <ID>
+telinha-servidor dono <ID>               # passa o servidor para outra pessoa
+```
+
+`<ID>` é o do Discord. Rode com o usuário do servidor, nunca como root: o servidor não conseguiria ler o arquivo novo e
+seguiria com a lista velha. A pasta é só dele (`chmod 700`); se ela ainda não existe, crie antes com
+`sudo install -d -m 700 -o <usuário> /var/lib/telinha-servidor`.
+
+`acesso.json` pode ser editado à mão. Com um erro nele o servidor não liga; já ligado, continua com a última lista boa e
+os comandos recusam mudar até ele ser consertado.
+
 ## Provar o caminho, sem o Discord
 
 1. No aparelho, o servidor com `-modo-teste -prazo-conectar 180s -stun stun.l.google.com:19302`. No PC, o túnel.
@@ -96,7 +139,7 @@ Ao reiniciar o codificador, continue a sequência ou refaça a conexão.
   assiste. Libere o microfone: ele não é transmitido. Sem ele faltam os dados da placa, e o Chrome esconde o endereço do
   PC: a conexão só fecha se o firewall do aparelho deixar entrar a porta 8788, e o do G5S não deixa.
   Para não digitar: `http://localhost:8787/#token=...&modo=assistir&n=3`.
-- **Automáticos:** `go test ./...` (~30 s; `-short` pula os dois mais lentos). Não pegam incompatibilidade com o navegador.
+- **Automáticos:** `go test ./...` (~1 min; `-short` pula os mais lentos). Não pegam incompatibilidade com o navegador.
 - **Carga sem navegador (Linux):** compile `./carga` do mesmo jeito e, com o servidor no ar:
   `TELINHA_TOKEN="$(cat token)" ./carga -ip 192.168.0.110 -pid "$(pidof telinha-servidor)" -espectadores 3 -mbps 15`.
   No mesmo aparelho, isso mede o processador, não o Wi-Fi.
@@ -104,8 +147,8 @@ Ao reiniciar o codificador, continue a sequência ou refaça a conexão.
 
 ## Desinstalar
 
-Ligado à mão: pare com Ctrl+C e apague o programa e o arquivo `token`; ele não grava mais nada. Como serviço:
-`sudo sh instalar.sh remover`.
+Ligado à mão: pare com Ctrl+C e apague o programa, o arquivo `token` e a pasta `/var/lib/telinha-servidor`; ele não grava
+mais nada. Como serviço: `sudo sh instalar.sh remover`.
 
 ## Licenças
 

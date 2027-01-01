@@ -1023,7 +1023,10 @@ func novoAmigo(t *testing.T, url string) *amigo {
 		t.Fatal(err)
 	}
 	a := &amigo{pacotes: map[int64]*rtp.Packet{}, resumos: map[uint32][32]byte{}}
-	a.pc = par(t, []ajuste{func(_ *webrtc.SettingEngine, r *interceptor.Registry) { r.Add(cobra) }}, "AV1", "H265r")
+	// O programa de mentira devolve centenas de pacotes de uma vez, e o de verdade espalha: com o buffer de fabrica uma parte
+	// se perderia aqui mesmo, e o reenvio tem limite.
+	_, folgado := novoCaboRuim(t)
+	a.pc = par(t, []ajuste{folgado, func(_ *webrtc.SettingEngine, r *interceptor.Registry) { r.Add(cobra) }}, "AV1", "H265r")
 	if _, err := a.pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
 		t.Fatal(err)
 	}

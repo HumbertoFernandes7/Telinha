@@ -96,6 +96,9 @@ func par(t *testing.T, muda []ajuste, codecs ...string) *webrtc.PeerConnection {
 	aj.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	aj.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
 	aj.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	// Como o Chrome (conferido nele). Com os 64 do Pion, o pacote que volta tarde para o servidor so entraria aqui pelo RTX, que
+	// tem limite.
+	aj.SetSRTPReplayProtectionWindow(1024)
 	reg := &interceptor.Registry{}
 	for _, f := range muda {
 		f(&aj, reg)
@@ -377,17 +380,19 @@ func TestRepassa(t *testing.T) {
 }
 
 func TestPLILimitado(t *testing.T) {
-	_, url := sobe(t, nil)
+	s, url := sobe(t, nil)
 	x := transmite(t, url, "H265", 5*time.Millisecond)
+	s.mu.Lock()
+	l := s.live
+	s.mu.Unlock()
 	a, _, _ := assiste(t, url, "H265r", "opus")
 	b, _, _ := assiste(t, url, "H265r", "opus")
 	espera(t, "vídeo nos dois", 10*time.Second, func() bool { return min(a.video.Load(), b.video.Load()) > 10 })
 
 	antes := x.plis.Load()
 	inicio := time.Now()
-	for time.Since(inicio) < 2500*time.Millisecond { // os dois insistem ao mesmo tempo, como dois navegadores sem imagem
-		a.manda(t, &rtcp.PictureLossIndication{MediaSSRC: a.ssrc.Load()})
-		b.manda(t, &rtcp.PictureLossIndication{MediaSSRC: b.ssrc.Load()})
+	for time.Since(inicio) < 2500*time.Millisecond { // todo mundo pedindo ao mesmo tempo; o limite de cada um vem antes (podeQuadro)
+		l.pedeQuadroCompleto()
 		time.Sleep(20 * time.Millisecond)
 	}
 	ultimo := x.plis.Load()
