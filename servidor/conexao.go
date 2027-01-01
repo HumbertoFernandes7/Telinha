@@ -120,6 +120,12 @@ func (s *servidor) novaConexao(entrada bool, video formato, audio *formato) (*we
 	// microfone, e o Chrome passa a dar o IP.
 	aj.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	aj.SetICETimeouts(semContato, semContato, 2*time.Second)
+	// Com a resposta copiada a mao (-prazo-conectar), o amigo demora a comecar. O Pion desistiria em 10 s, e pararia de
+	// testar o endereco dele depois de 7 tentativas: sao esses pacotes que mantem o firewall daqui aberto para a volta.
+	if prazo := s.cfg.prazo(); !entrada && prazo > prazoConectar {
+		aj.SetICETimeouts(semContato, prazo, 2*time.Second)
+		aj.SetICEMaxBindingRequests(uint16(min(prazo/(200*time.Millisecond), 65535))) // o Pion testa a cada 200 ms
+	}
 	// AES de 128 bits primeiro: o Cortex-A53 faz em hardware, e cada pacote é cifrado de novo para cada espectador
 	aj.SetSRTPProtectionProfiles(dtls.SRTP_AEAD_AES_128_GCM, dtls.SRTP_AES128_CM_HMAC_SHA1_80)
 
@@ -127,11 +133,15 @@ func (s *servidor) novaConexao(entrada bool, video formato, audio *formato) (*we
 		NewPeerConnection(webrtc.Configuration{})
 }
 
-// responde aplica a oferta e devolve a resposta já com os endereços do servidor (sem trickle: é uma ida e uma volta).
-func (s *servidor) responde(pc *webrtc.PeerConnection, oferta string) (string, error) {
+func aplica(pc *webrtc.PeerConnection, oferta string) error {
 	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: oferta}); err != nil {
-		return "", fmt.Errorf("%w: %w", errOferta, err)
+		return fmt.Errorf("%w: %w", errOferta, err)
 	}
+	return nil
+}
+
+// responde devolve a resposta à oferta aplicada, já com os endereços do servidor (sem trickle: é uma ida e uma volta).
+func (s *servidor) responde(pc *webrtc.PeerConnection) (string, error) {
 	pronto := webrtc.GatheringCompletePromise(pc)
 	resposta, err := pc.CreateAnswer(nil)
 	if err != nil {

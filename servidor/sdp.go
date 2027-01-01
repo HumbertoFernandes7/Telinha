@@ -26,6 +26,9 @@ var (
 // Endereços numa oferta: cada um vira pacotes que o servidor manda.
 const maxCandidatos = 64
 
+// Na oferta de um amigo que entra pelas mensagens.
+const maxCandidatosAmigo = 24
+
 // formato é um codec da oferta, com os parâmetros exatamente como vieram.
 type formato struct {
 	nome    string // como na oferta: H265, H264, AV1, opus
@@ -60,6 +63,36 @@ func (f formato) parametro(chave, padrao string) string {
 		}
 	}
 	return padrao
+}
+
+// nivel e o level-id do H.265; ausente, vale 93 (RFC 7798).
+func (f formato) nivel() int {
+	n, _ := strconv.Atoi(f.parametro("level-id", "93"))
+	return n
+}
+
+// nivelPara e o menor level-id que decodifica um video deste tamanho; 0 = nenhum dos que usamos.
+func nivelPara(largura, altura, fps int) int {
+	area := largura * altura
+	for _, n := range []struct{ id, area, porSegundo int }{
+		{93, 983_040, 33_177_600},
+		{120, 2_228_224, 66_846_720},
+		{123, 2_228_224, 133_693_440},
+		{150, 8_912_896, 267_386_880},
+		{153, 8_912_896, 534_773_760},
+	} {
+		if area <= n.area && area*fps <= n.porSegundo {
+			return n.id
+		}
+	}
+	return 0
+}
+
+// impressao e a do certificado de quem ofertou, para saber se duas ofertas sao do mesmo PC.
+func impressao(oferta string) string {
+	_, resto, _ := strings.Cut(oferta, "a=fingerprint:")
+	linha, _, _ := strings.Cut(resto, "\n")
+	return strings.ToLower(strings.TrimSpace(linha))
 }
 
 // mesmoFormato diz se quem aceita `b` consegue decodificar um vídeo em `a`. O nível fica de fora de propósito: cada lado

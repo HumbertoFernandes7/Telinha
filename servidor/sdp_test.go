@@ -221,12 +221,16 @@ func TestConfig(t *testing.T) {
 	for _, args := range [][]string{
 		{}, {"-ip", "0.0.0.0"}, {"-ip", "::"}, {"-ip", "casa"},
 		{"-ip", "192.168.0.110", "-http", ":8787"}, {"-ip", "192.168.0.110", "-http", "0.0.0.0:8787"}, {"-ip", "192.168.0.110", "-http", "[::]:8787"},
+		{"-ip", "192.168.0.110", "-http", "-"},
 		{"-ip", "192.168.0.110", "-stun", "stun.exemplo.com"}, {"-ip", "192.168.0.110", "-stun", ":3478"},
 		{"-ip", "192.168.0.110", "-total-mbps", "1"}, {"-ip", "192.168.0.110", "-total-mbps", "8.5"}, {"-ip", "192.168.0.110", "-max-espectadores", "0"},
 	} {
 		if _, err := leConfig(args, env(tokenTeste)); err == nil {
 			t.Errorf("devia recusar %v", args)
 		}
+	}
+	if _, err := leConfig(append(ok, "-modo-teste", "-http", "-"), env(tokenTeste)); err != nil {
+		t.Error(err)
 	}
 	if _, err := leConfig(ok, env("curto")); err == nil || strings.Contains(err.Error(), "curto") {
 		t.Errorf("token curto: %v", err)

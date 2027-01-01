@@ -49,7 +49,7 @@ var (
 
 func sobe(t *testing.T, muda func(*config)) (*servidor, string) {
 	t.Helper()
-	c := config{ip: net.IPv4(127, 0, 0, 1).To4(), token: sha256.Sum256([]byte(tokenTeste)), maxEspectadores: 5, totalMbps: 45, liveMbps: 20}
+	c := config{ip: net.IPv4(127, 0, 0, 1).To4(), token: sha256.Sum256([]byte(tokenTeste)), maxEspectadores: 5, totalMbps: 45, liveMbps: 20, modoTeste: true}
 	if muda != nil {
 		muda(&c)
 	}

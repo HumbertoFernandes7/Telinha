@@ -21,9 +21,18 @@ var pagina []byte
 // Uma oferta do Chrome com todos os codecs tem uns 10 KB.
 const maxOferta = 128 << 10
 
-// rotas: a página não pede token (não tem segredo nenhum nela); todo o resto pede.
+// rotas: a página não pede token (não tem segredo nenhum nela); todo o resto pede. Fora do modo de teste sobra o /estado.
 func (s *servidor) rotas() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("GET /estado", s.comToken(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(s.estado())
+	}))
+	if !s.cfg.modoTeste {
+		return m
+	}
+	m.HandleFunc("POST /mensagem", s.comToken(s.mensagem))
 	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		h := w.Header()
 		h.Set("Content-Type", "text/html; charset=utf-8")
@@ -39,11 +48,6 @@ func (s *servidor) rotas() http.Handler {
 	}))
 	m.HandleFunc("DELETE /whep/{id}", s.comToken(func(w http.ResponseWriter, r *http.Request) {
 		responde404(w, !s.paraEspectador(r.PathValue("id")))
-	}))
-	m.HandleFunc("GET /estado", s.comToken(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(s.estado())
 	}))
 	return m
 }

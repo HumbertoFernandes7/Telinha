@@ -32,6 +32,16 @@ type config struct {
 	maxEspectadores int
 	totalMbps       float64
 	liveMbps        float64
+	modoTeste       bool          // liga o POST /mensagem, o WHIP, o WHEP e a pagina
+	prazoConectar   time.Duration // 0: o padrao
+}
+
+// prazo e quanto quem mandou a oferta tem para conectar.
+func (c config) prazo() time.Duration {
+	if c.prazoConectar == 0 {
+		return prazoConectar
+	}
+	return c.prazoConectar
 }
 
 func leConfig(args []string, ambiente func(string) string) (config, error) {
@@ -40,12 +50,14 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 	f := flag.NewFlagSet("telinha-servidor", flag.ContinueOnError)
 	f.StringVar(&ip, "ip", "", "endereço deste aparelho na rede de casa, por onde o vídeo passa (obrigatório)")
 	f.IntVar(&c.portaVideo, "porta-video", 8788, "porta UDP do vídeo")
-	f.StringVar(&c.http, "http", "127.0.0.1:8787", "endereço da combinação (WHIP/WHEP) e da página de teste")
+	f.StringVar(&c.http, "http", "127.0.0.1:8787", "endereço da combinação (WHIP/WHEP) e da página de teste; com -modo-teste, - usa a entrada e a saída do programa, sem abrir porta (ver linha.go)")
 	f.StringVar(&arquivo, "token-arquivo", "", "arquivo com o token (ou a variável TELINHA_TOKEN)")
 	f.IntVar(&c.maxEspectadores, "max-espectadores", 5, "quantos podem assistir ao mesmo tempo")
 	f.Float64Var(&c.totalMbps, "total-mbps", 45, "quanto o aparelho envia no total, somando todos")
 	f.Float64Var(&c.liveMbps, "live-mbps", 20, "teto da live, com folga de gente")
 	f.StringVar(&c.stun, "stun", "", "servidor STUN (endereço:porta), para quem assiste de fora de casa; vazio desliga")
+	f.BoolVar(&c.modoTeste, "modo-teste", false, "liga as mensagens por POST, o WHIP, o WHEP e a página (só em 127.0.0.1)")
+	f.DurationVar(&c.prazoConectar, "prazo-conectar", prazoConectar, "quanto uma oferta pode demorar a conectar (só com -modo-teste)")
 	if err := f.Parse(args); err != nil {
 		return c, err
 	}
@@ -53,9 +65,20 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 	if c.ip = net.ParseIP(ip).To4(); c.ip == nil || c.ip.IsUnspecified() {
 		return c, errors.New("-ip: informe o IPv4 deste aparelho na rede de casa (ex.: 192.168.0.110), não 0.0.0.0")
 	}
-	maquina, _, err := net.SplitHostPort(c.http)
-	if h := net.ParseIP(maquina); err != nil || h == nil || h.IsUnspecified() {
-		return c, errors.New("-http: informe um IP e uma porta (ex.: 127.0.0.1:8787), não todas as interfaces")
+	var err error
+	if c.http != semPorta {
+		maquina, _, falha := net.SplitHostPort(c.http)
+		if h := net.ParseIP(maquina); falha != nil || h == nil || h.IsUnspecified() {
+			return c, errors.New("-http: informe um IP e uma porta (ex.: 127.0.0.1:8787), não todas as interfaces")
+		}
+		if c.modoTeste && maquina != "127.0.0.1" {
+			return c, errors.New("-modo-teste: o -http tem de ser 127.0.0.1 ou -")
+		}
+	} else if !c.modoTeste {
+		return c, errors.New("-http -: só com -modo-teste")
+	}
+	if c.prazoConectar <= 0 || !c.modoTeste && c.prazoConectar != prazoConectar {
+		return c, errors.New("-prazo-conectar: só com -modo-teste, e maior que zero")
 	}
 	if c.stun != "" {
 		if h, p, err := net.SplitHostPort(c.stun); err != nil || h == "" || p == "" {
@@ -128,8 +151,18 @@ func roda(c config) error {
 	sinal, solta := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer solta()
 	caiu := make(chan error, 1)
-	go func() { caiu <- web.ListenAndServe() }()
-	log.Printf("página e combinação em http://%s, vídeo em %s:%d/udp", c.http, c.ip, c.portaVideo)
+	go func() {
+		if c.http == semPorta {
+			caiu <- atendeLinhas(os.Stdin, os.Stdout, web.Handler, prazoSemLinha)
+		} else {
+			caiu <- web.ListenAndServe()
+		}
+	}()
+	if c.modoTeste {
+		log.Printf("modo de teste: mensagens em %s, vídeo em %s:%d/udp", c.http, c.ip, c.portaVideo)
+	} else {
+		log.Printf("sem -modo-teste ninguém combina uma live: só o /estado em http://%s", c.http)
+	}
 
 	select {
 	case err = <-caiu:

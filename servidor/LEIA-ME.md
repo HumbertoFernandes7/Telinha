@@ -19,8 +19,10 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../
 
 ```sh
 (umask 077; head -c 24 /dev/urandom | base64 > token)          # uma vez só
-./telinha-servidor -ip 192.168.0.110 -token-arquivo token
+./telinha-servidor -ip 192.168.0.110 -token-arquivo token -modo-teste
 ```
+
+Sem `-modo-teste` só o `/estado` responde: as mensagens, o WHIP, o WHEP e a página não existem.
 
 `-ip` é o endereço do aparelho na rede de casa e a única porta de vídeo abre só nele (8788/udp). A combinação fica em
 `127.0.0.1:8787`, que só o próprio aparelho alcança. Para usar do PC, abra um túnel e deixe a janela aberta:
@@ -29,19 +31,43 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../
 ssh -N -L 8787:127.0.0.1:8787 usuario@192.168.0.110
 ```
 
+Se o aparelho não deixa abrir túnel (`AllowTcpForwarding no`), a ponte leva os pedidos pela própria sessão de ssh, sem porta
+nenhuma aberta nele; fechou a ponte, o servidor desliga:
+
+```
+node teste/ponte.mjs servidor.log ssh -T usuario@192.168.0.110 "./telinha-servidor -ip 192.168.0.110 -token-arquivo token -modo-teste -http -"
+```
+
 | Opção | Padrão | |
 |---|---|---|
 | `-max-espectadores` | 5 | quantos assistem ao mesmo tempo |
 | `-total-mbps` | 45 | quanto o aparelho envia, somando todos |
 | `-live-mbps` | 20 | teto da live |
 | `-stun` | vazio | servidor STUN (`endereço:porta`), para quem assiste de fora de casa |
-| `-http`, `-porta-video` | `127.0.0.1:8787`, 8788 | `0.0.0.0` é recusado |
+| `-http`, `-porta-video` | `127.0.0.1:8787`, 8788 | `0.0.0.0` é recusado; `-` (só com `-modo-teste`) fala pela entrada e saída do programa |
+| `-modo-teste` | desligado | liga as mensagens, o WHIP, o WHEP e a página; exige `-http` em `127.0.0.1` ou `-` |
+| `-prazo-conectar` | 15s | quanto uma oferta pode demorar a conectar, só com `-modo-teste` (resposta copiada à mão: `180s`) |
 
 O teto de quem transmite é o total, menos uns 10% de cabeçalhos, dividido por quem assiste (3 = 13,6 Mbps, 4 = 10,2). Se
 ficaria abaixo de 8 Mbps, o próximo é recusado. O token também pode vir em `TELINHA_TOKEN`; ele nunca aparece no log.
 
 Com `-stun`, a resposta leva também o endereço público, pela mesma porta UDP: nada se abre no roteador. Não resolve
 roteador com NAT simétrico. Quem está de fora precisa de um STUN do lado dele, e a combinação ainda não chega lá fora.
+
+## Mensagens (modo de teste)
+
+`POST /mensagem`, com o token e `Content-Type: application/json`, até 32 KB:
+`{"v":1,"n":7,"op":"iniciar",…}`. Operações: `estado`, `iniciar`, `entrar`, `tirar`, `encerrar`. A resposta repete o
+`n`, vem com 200 mesmo quando `op` é `erro`, e traz em `avisos` o que aconteceu desde a anterior. Sem mensagem por 15 s,
+a live de um `iniciar` acaba.
+
+## Provar o caminho, sem o Discord
+
+1. No aparelho, o servidor com `-modo-teste -prazo-conectar 180s -stun stun.l.google.com:19302`. No PC, o túnel.
+2. No PC: `node teste\caminho.mjs --token-arquivo token --video video.h265`. Ele abre o `prova.exe`
+   (`native-capture\build.cmd --test`), que manda o vídeo gravado sem usar a placa. Para capturar de verdade:
+   `--programa ..\native-capture\bin\telinha-live.exe --fonte window:<HWND>`.
+3. Quem assiste abre `teste/assistir.html` do disco, manda a oferta, e cola a resposta que o `caminho.mjs` mostrar.
 
 ## Para quem for escrever o transmissor
 
@@ -50,7 +76,7 @@ Ao reiniciar o codificador, continue a sequência ou refaça a conexão.
 
 ## Testar
 
-- **Página:** com o túnel aberto, `http://localhost:8787` no Chrome ou no Edge. Uma aba transmite a tela de teste, outra
+- **Página:** com o servidor em `-modo-teste` e o túnel aberto, `http://localhost:8787` no Chrome ou no Edge. Uma aba transmite a tela de teste, outra
   assiste. Libere o microfone: ele não é transmitido. Sem ele faltam os dados da placa, e o Chrome esconde o endereço do
   PC: a conexão só fecha se o firewall do aparelho deixar entrar a porta 8788, e o do G5S não deixa.
   Para não digitar: `http://localhost:8787/#token=...&modo=assistir&n=3`.
