@@ -28,7 +28,7 @@ import { isContained } from "./peerConnection";
 import { scaledSize } from "./quality/levels";
 import { setGpuOnlyListForTests } from "./sdp";
 import { H264_STALL_MS, MUTED_MS, onCodecRequest, RENEGOTIATE_MS, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
-import { h265ProbeRecord, highProbeRecord, resetHwOnlySendFailuresForTests, stuckRecord } from "./stuckEncoder";
+import { h265ProbeRecord, highProbeRecord, resetHwOnlySendFailuresForTests, stuckInThisSession, stuckRecord } from "./stuckEncoder";
 
 const NVENC_HEVC = "MediaFoundationVideoEncodeAccelerator (NVIDIA HEVC Encoder MFT)";
 const NVENC = "MediaFoundationVideoEncodeAccelerator (NVIDIA H.264 Encoder MFT)";
@@ -543,18 +543,26 @@ describe("o encoder nem abriu, sem outro envio saindo", () => {
         assert.equal(next.contained(), false);
     });
 
-    test("2ª vez (outra falha, não a mesma): a placa travou, como sempre: desliga e grava", async () => {
+    test("2ª vez (outra falha, não a mesma): o H.265 fica desligado e gravado, mas a placa não: o próximo vai em H.264", async () => {
         await unopened("primeira");
         await seconds(rig, STALL_S);
         assert.equal(getLocalCaps().h265ProbeOk, true);
         await seconds(rig, 16);
         const v = await unopened("segunda");
         assert.equal(sendPlanFor(v.peerId)?.codec, "h265");
+        const since = logMark();
         await seconds(rig, STALL_S);
         await turns();
         assert.equal(v.contained(), true);
         assert.deepEqual([getLocalCaps().h265ProbeOk, h265ProbeRecord()?.verdict, h265ProbeRecord()?.source], [false, "broken", "stream"]);
-        assert.equal(getLocalCaps().h264HwEncode, false, "nesta sessão, nada mais pela placa");
+        assert.deepEqual([getLocalCaps().h264HwEncode, stuckInThisSession(), stuckRecord()], [true, false, null], "a placa continua valendo");
+        const line = since().find(l => l.startsWith(`O encoder H.265 para ${v.label} não codificou nenhum quadro em 8 s`))!;
+        assert.match(line, /; é a 2ª falha do H\.265 nesta sessão: .*: o encoder não abriu \(a placa de vídeo pode só estar ocupada\)\. .* A placa não fica marcada como travada\.$/);
+        const next = await watcher("terceira");
+        await seconds(rig, 3);
+        assert.equal(sendPlanFor(next.peerId)?.codec, "h264");
+        assert.ok(rt.local!.viewers.has(next.peerId));
+        assert.equal(next.contained(), false);
     });
 
     test("com a lista curta desligada: travou já na 1ª, como na 0.4.18", async () => {

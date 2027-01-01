@@ -289,32 +289,48 @@ describe("acerto do tamanho: quando liga", () => {
     const noGenerator = () => setCaptureCopyEnvForTests({ ...fake.env, MediaStreamTrackGenerator: undefined });
     const NO_LINE = "Captura pela placa: não deu para ligar o acerto do tamanho dos quadros (sem MediaStreamTrackProcessor/Generator)";
 
-    for (const [what, width, height, opts] of [["janela, mesmo par", 1280, 720, windowOptions()], ["janela ímpar", 1219, 800, windowOptions()], ["tela ímpar", 1274, 819, screenOptions()]] as const) {
-        test(`não ligou (null), ${what}: a transmissão nem começa e a captura para; a mensagem diz o que fazer`, async () => {
+    test("não ligou (null), tela ímpar: a transmissão nem começa e a captura para; a mensagem diz o que fazer", async () => {
+        noGenerator();
+        const since = logMark();
+        await assert.rejects(start(1274, 819, screenOptions()), { message: EVEN_MISSING_TEXT });
+        assert.ok(!rt.local);
+        assert.equal(latest().track.readyState, "ended", "a captura para");
+        assert.ok(since().includes(NO_LINE));
+    });
+
+    for (const [what, width] of [["par", 1280], ["ímpar", 1219]] as const) {
+        test(`não ligou (null), janela ${what} (ex.: PC carregado, o Worker passou do prazo): transmite como na 0.4.18, pela placa e com a lista inteira; ficar ímpar no meio não para a live`, async () => {
             noGenerator();
             const since = logMark();
-            await assert.rejects(start(width, height, opts), { message: EVEN_MISSING_TEXT });
-            assert.ok(!rt.local);
-            assert.equal(latest().track.readyState, "ended", "a captura para");
+            await start(width, 800);
             assert.ok(since().includes(NO_LINE));
+            same(rt.local!.stream, latest().stream, "o mesmo stream do getDisplayMedia");
+            const v = await watcher(`semacerto${width}`, { v: 1, h264High: true, h265: true });
+            assert.deepEqual([sendPlanFor(v.peerId)?.codec, sendPlanFor(v.peerId)?.gpuOnly], ["h265", undefined], "a lista inteira");
+            resizeCapture(1221, 803);
+            await seconds(rig, 2);
+            assert.ok(rt.local?.viewers.has(v.peerId), "a live continua");
+            const late = await watcher(`semacertodepois${width}`, { v: 1, h264High: true, h265: true });
+            assert.equal(sendPlanFor(late.peerId)?.codec, "h265", "quem entra depois também vai pela placa");
+            assert.equal(getState().lastError, null);
         });
     }
 
-    test("não ligou numa troca de fonte: a transmissão que estava no ar continua", async () => {
+    test("não ligou numa troca de fonte (para uma tela ímpar): a transmissão que estava no ar continua", async () => {
         await start(1219, 800);
         const { local } = rt;
         noGenerator();
-        await assert.rejects(start(1274, 819, windowOptions({ source: { id: "window:99:0", name: "Outro", kind: "window" } })), { message: EVEN_MISSING_TEXT });
+        await assert.rejects(start(1274, 819, screenOptions()), { message: EVEN_MISSING_TEXT });
         same(rt.local, local, "a de antes");
         assert.equal(fake.generators[0].readyState, "live");
         assert.equal(latest().track.readyState, "ended", "a captura nova para");
     });
 
-    test("não ligou com o VP9 escolhido na mão: a captura vai direto, em VP9; de volta à placa no meio, quem pede fica de fora com o motivo", async () => {
+    test("não ligou numa tela ímpar com o VP9 escolhido na mão: a captura vai direto, em VP9; de volta à placa no meio, quem pede fica de fora com o motivo", async () => {
         noGenerator();
         pluginSettings.set("codec", "vp9");
         try {
-            await start(1219, 800);
+            await start(1219, 800, screenOptions());
             same(rt.local!.stream, latest().stream, "o mesmo stream do getDisplayMedia");
             const v = await watcher("navp9");
             same(v.sender.track, latest().track, "o envio usa a captura");
@@ -350,11 +366,12 @@ describe("acerto do tamanho: quando liga", () => {
         }
     });
 
-    test("tela par que fica ímpar no meio: para com a mensagem da captura (o H.265 sozinho na lista não aguenta); sem ninguém pela placa, segue", async () => {
+    test("tela par que fica ímpar no meio: para com a mensagem da captura (o H.265 sozinho na lista não aguenta); sem ninguém em H.265, segue", async () => {
         await start(1920, 1080, screenOptions());
         // por funcao: o TypeScript guardaria o null do assert de cima
         const live = () => rt.local;
-        await watcher("viraimpar");
+        const h265 = await watcher("viraimpar", { v: 1, h264High: true, h265: true });
+        assert.equal(sendPlanFor(h265.peerId)?.codec, "h265");
         resizeCapture(1366, 768);
         await seconds(rig, 1);
         assert.ok(live(), "par: nada");
@@ -370,6 +387,16 @@ describe("acerto do tamanho: quando liga", () => {
         await seconds(rig, 1);
         assert.ok(live(), "ninguém assistindo");
         assert.equal(live()!.onlyVp9, true, "mas ninguém entra pela placa nesta captura");
+        stopStreaming();
+
+        // so com gente em H.264 (ele aguenta o impar, pelo OpenH264 de passagem), a live continua, como na 0.4.18
+        await start(1920, 1080, screenOptions());
+        const h264 = await watcher("viraimparh264");
+        assert.equal(sendPlanFor(h264.peerId)?.codec, "h264");
+        resizeCapture(1365, 768);
+        await seconds(rig, 2);
+        assert.ok(live()?.viewers.has(h264.peerId), "em H.264 a live continua");
+        assert.equal(getState().lastError, null);
         stopStreaming();
 
         pluginSettings.set("codec", "vp9");

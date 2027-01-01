@@ -325,7 +325,7 @@ const encodingOf = (level: QualityLevel, { width, height, multiple }: CaptureSiz
  * gpuOnly (a lista so com o codec decidido, sdp.ts → gpuOnlyList): pela decisao DESTE envio, nao pela configuracao de agora.
  * O VP9 na mao nunca. O que decide se ela vale na captura (shortListFor) e de onde pode vir um tamanho impar:
  * - da propria CAPTURA: com H.265 sozinho na lista, derruba o Discord. Uma janela com o acerto (local.even) nunca manda um;
- *   sem ele (a captura sem textura) pode mandar, entao ela fica com a lista inteira, como na 0.4.18;
+ *   sem ele (a captura sem textura, ou ele nao ligou) pode mandar, entao ela fica com a lista inteira, como na 0.4.18;
  * - da nossa REDUCAO, com a captura par: a tela inteira, quando muda de resolucao com a escala de antes ainda valendo
  *   (1920x1080 ÷1,5 → 1366x768 = 911x512). Nao derruba (medido em 31/12, Chromium 152): o encoder recusa, nada sai, e o
  *   H.265 volta sozinho em ~300 ms quando o tamanho volta a par, no proximo tick (checkCaptureSize). Com o VP9 na lista ele
@@ -410,7 +410,7 @@ async function chromiumScreenAudio(native: TelinhaNative): Promise<{ available: 
 
 /** O acerto do tamanho dos quadros morreu no meio da live (core/evenTrack.ts → onFail). */
 const EVEN_FAILED_TEXT = "A transmissão parou por um problema na captura. É só transmitir de novo.";
-/** O acerto do tamanho nao ligou, e sem ele um quadro impar poderia chegar a placa: a transmissao nem comeca. */
+/** O acerto do tamanho nao ligou numa tela impar, e sem ele um quadro impar chegaria a placa: a transmissao nem comeca. */
 export const EVEN_MISSING_TEXT = "Não deu para preparar a captura. Tente transmitir de novo. Se continuar, escolha VP9 em \"Formato de vídeo\".";
 
 const CHROMIUM_AUDIO_CUT_TEXT = "O som da tela foi desligado por segurança: o Discord não isolou o próprio som. Reabra o Discord.";
@@ -563,14 +563,15 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         const texture = textureCaptureActive();
         // com a textura, a janela chega no tamanho exato dela, e o encoder H.265 da placa nao aceita impar: os envios usam a
         // faixa completada com preto (core/evenTrack.ts), seja qual for o codec (quem entra depois pode ir em outro). Tela de
-        // tamanho par: nada, a captura direto. null (nao ligou, ja logou): a faixa original pode trazer um quadro impar e a
-        // lista so tem o codec da placa (sendPlanFor), entao so transmite com o VP9 escolhido na mao (onlyVp9)
+        // tamanho par: nada, a captura direto. null (nao ligou, ja logou; com o PC carregado o Worker pode passar do prazo):
+        // a janela vai na faixa original com a lista inteira (shortListFor), como na 0.4.18; numa tela impar a lista so tem
+        // o codec da placa (sendPlanFor), entao so transmite com o VP9 escolhido na mao (onlyVp9)
         let onlyVp9 = false;
         if (texture) {
             const size = video.getSettings();
             if (kind === "window" || oddSize(size.width, size.height)) {
                 even = await startEvenTrack(video);
-                onlyVp9 = !even && gpuOnlyList();
+                onlyVp9 = !even && gpuOnlyList() && kind === "screen";
             }
         }
         if (onlyVp9 && !vp9ByHand()) {
@@ -790,10 +791,11 @@ function checkCaptureSize(ex: CaptureExtras) {
     if (now.width === before.width && now.height === before.height) return;
     ex.size = now;
     ex.resizedAt = performance.now();
-    // uma tela que era par (sem o acerto) ficou impar no meio: nao deve acontecer, mas a lista so com H.265 nao aguenta
-    if (gpuOnlyList() && !local.even && !local.onlyVp9 && oddSize(now.width, now.height) && textureCaptureActive()) {
+    // uma tela que era par (sem o acerto) ficou impar no meio: nao deve acontecer, mas a lista so com H.265 (ou AV1) nao
+    // aguenta. So com gente em H.264, segue (ele vai pelo OpenH264 de passagem, como na 0.4.18). Janela sem o acerto: nada
+    if (shortListFor(local) && !local.even && !local.onlyVp9 && oddSize(now.width, now.height) && textureCaptureActive()) {
         local.onlyVp9 = true;
-        if ([...local.viewers].some(peerId => isGpuDecision(sends.get(peerId)?.decision ?? { codec: "vp9", reason: "" }))) {
+        if ([...local.viewers].some(peerId => isHwOnlyCodec(sends.get(peerId)?.decision.codec ?? "vp9"))) {
             log.warn(`A captura passou para ${now.width}x${now.height} (ímpar) e a placa de vídeo só aceita tamanho par`);
             stopStreaming("a captura ficou com tamanho ímpar");
             setLastError(EVEN_FAILED_TEXT);
@@ -2091,14 +2093,12 @@ function checkStall(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
             return;
         }
         // o encoder H.265/AV1 nem abriu: sem nenhum quadro E sem nome (medido em 31/12: os 39 envios recusados pela placa cheia
-        // vieram sem encoderImplementation; os 1122 que abriram, com ele). Pode ser so a placa ocupada por outro programa: a 1a
-        // vez conta uma falha, como a troca sozinha para o VP9 contava. Com nome, a placa abriu o encoder e ele parou: travou
+        // vieram sem encoderImplementation; os 1122 que abriram, com ele). Pode ser so a placa ocupada por outro programa: conta
+        // uma falha, como a troca sozinha para o VP9 contava (a 2a desliga e grava so este codec: noteHwOnlySendFailure), e a
+        // placa nao fica marcada: os proximos ainda vao em H.264. Com nome, a placa abriu o encoder e ele parou: travou
         if (hwOnly && encoded === 0 && !enc.implementation) {
-            const outcome = noteHwOnlySendFailure(hwOnly, what);
-            if (outcome === "first") {
-                containStuck(peerId, local, send, `${why}; ${hwOnlyFailureText(name, outcome, null)}`, "unopened");
-                return;
-            }
+            containStuck(peerId, local, send, `${why}; ${hwOnlyFailureText(name, noteHwOnlySendFailure(hwOnly, what), null)}`, "unopened");
+            return;
         }
     }
     containStuck(peerId, local, send, why);
@@ -2182,8 +2182,8 @@ function checkForeign(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc
 /**
  * Por que um envio foi contido (containStuck): "stuck" = a placa travou com o codec dele (fica marcado neste PC); nos outros
  * nada do codec fica marcado: "unknown" = o encoder nunca foi identificado (checkForeign, checkStall com foreign); "full" =
- * nao comecou com outro pela placa andando (otherSendHealthy); "unopened" = nao abriu, 1a vez (checkStall); "muted" = parou
- * no meio (checkMuted).
+ * nao comecou com outro pela placa andando (otherSendHealthy); "unopened" = nao abriu (checkStall, que conta a falha do
+ * codec: a 2a desliga so ele); "muted" = parou no meio (checkMuted).
  */
 type ContainReason = "stuck" | "unknown" | "full" | "unopened" | "muted";
 
