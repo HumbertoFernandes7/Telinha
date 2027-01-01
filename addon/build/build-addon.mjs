@@ -2,10 +2,15 @@
  * Builds the Telinha add-on payload for the OFFICIAL Vencord (contract: addon/PAYLOAD.md), then smoke-tests it.
  *
  *   pnpm build:addon            (= node addon/build/build-addon.mjs)
- *   options: --out <dir>            default dist/addon
+ *   options: --out <dir>            default dist/addon (test build: dist/addon-test)
  *            --helper <exe>         default native-audio/bin/telinha-audio.exe, else dist/telinha-audio.exe
+ *            --live-helper <exe>    test build only; default native-capture/bin/telinha-live.exe, else dist/telinha-live.exe
  *            --vencord-dist <dir>   official Vencord build for the smoke (default .vencord/dist, made by `pnpm bootstrap`)
  *            --skip-smoke
+ *
+ * TELINHA_TEST_SERVER=1 (`pnpm build:addon:test`, never in CI): test build of the live through the server. It turns on
+ * the TELINHA_TEST_SERVER define in both bundles and packs telinha-live.exe. It needs TELINHA_VERSION above the last
+ * release (else the updater replaces it with the normal package); its zip is Telinha-addon-test-<commit>.zip.
  *
  * Output: <out>/payload/ (the files of %APPDATA%\Telinha\addon\), <out>/Telinha-addon-<commit>.zip (+ .sha256).
  * Version (version.json, banner, VERSION define): TELINHA_VERSION when set (CI sets the release's, scripts/release.mjs
@@ -30,10 +35,14 @@ import { fileURLToPath } from "url";
 import vm from "vm";
 
 import { requirePinnedCheckout, VENCORD_DIR, VENCORD_DIST } from "../../scripts/vencord.mjs";
+import { foreignInputs } from "./foreign-inputs.mjs";
+import { checkLiveCall, outputNames, testVersionProblem } from "./test-server.mjs";
 
 const PLUGIN_DIR = "src/plugins/telinha";
 const PLUGIN_NAME = "Telinha";
 const HELPER = "telinha-audio.exe";
+const LIVE_HELPER = "telinha-live.exe";
+const TEST_SERVER = process.env.TELINHA_TEST_SERVER === "1";
 const LOADER_FILES = ["main.js", "payload.js", "preload.js", "register.js", "stub-template.js", "updater.js"];
 // Vencord's JSX inject (VencordCreateElement -> Vencord.Webpack.Common.React.createElement), used from the pinned checkout
 const REACT_INJECT = ".vencord/scripts/build/inject/react.mjs";
@@ -66,7 +75,9 @@ const pkgVersion = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")).
 const ADDON_VERSION = process.env.TELINHA_VERSION?.trim() || pkgVersion;
 if (require("../loader/updater.js").plainVersion(ADDON_VERSION) !== ADDON_VERSION)
     die(`version ${JSON.stringify(ADDON_VERSION)} (${process.env.TELINHA_VERSION?.trim() ? "TELINHA_VERSION" : "package.json"}) is not a semantic version like 0.2.6`);
-const outRoot = resolve(REPO, arg("--out", "dist/addon"));
+const versionProblem = TEST_SERVER && testVersionProblem(process.env.TELINHA_VERSION?.trim(), (git("tag", "--list", "v*") ?? "").split("\n"));
+if (versionProblem) die(versionProblem);
+const outRoot = resolve(REPO, arg("--out", outputNames(TEST_SERVER).dir));
 const payloadDir = join(outRoot, "payload");
 
 const helperCandidates = arg("--helper") ? [resolve(arg("--helper"))] : [join(REPO, "native-audio", "bin", HELPER), join(REPO, "dist", HELPER)];
@@ -75,6 +86,13 @@ if (!helperSrc) die(`${HELPER} not found (looked in ${helperCandidates.join(", "
 const otherHelper = helperCandidates.find(p => p !== helperSrc && existsSync(p));
 if (otherHelper && sha256(readFileSync(otherHelper)) !== sha256(readFileSync(helperSrc)))
     console.warn(`[build:addon] warning: ${otherHelper} differs from ${helperSrc}; using the latter`);
+
+let liveSrc;
+if (TEST_SERVER) {
+    const candidates = arg("--live-helper") ? [resolve(arg("--live-helper"))] : [join(REPO, "native-capture", "bin", LIVE_HELPER), join(REPO, "dist", LIVE_HELPER)];
+    liveSrc = candidates.find(existsSync);
+    if (!liveSrc) die(`${LIVE_HELPER} not found (looked in ${candidates.join(", ")}). Build it with: native-capture\\build.cmd, or pass --live-helper <exe>`);
+}
 
 const shortHead = git("rev-parse", "--short=8", "HEAD") ?? "nogit";
 const dirty = !!git("status", "--porcelain");
@@ -151,7 +169,8 @@ document.head ? add() : document.addEventListener("DOMContentLoaded", add, { onc
 const defines = {
     IS_DEV: "false", IS_REPORTER: "false", IS_ANTI_CRASH_TEST: "false", IS_STANDALONE: "true", IS_UPDATER_DISABLED: "false",
     IS_WEB: "false", IS_EXTENSION: "false", IS_USERSCRIPT: "false", IS_DISCORD_DESKTOP: "true", IS_VESKTOP: "false",
-    VERSION: JSON.stringify(`telinha-addon-${ADDON_VERSION}`), BUILD_TIMESTAMP: String(Date.parse(builtAt))
+    VERSION: JSON.stringify(`telinha-addon-${ADDON_VERSION}`), BUILD_TIMESTAMP: String(Date.parse(builtAt)),
+    TELINHA_TEST_SERVER: String(TEST_SERVER)
 };
 
 /** OptionType / StartAt in the shim must equal Vencord's src/utils/types.ts (const enums are inlined by Vencord's build). */
@@ -215,10 +234,8 @@ try {
 }
 
 // No Vencord source may end up inside the add-on (it must use the user's official Vencord at runtime)
-const repoInputs = meta => Object.keys(meta.inputs).map(i => i.replaceAll("\\", "/")).filter(i => !i.startsWith("node_modules/") && !i.includes(":"));
-const foreign = [...repoInputs(renderer.metafile), ...repoInputs(main.metafile)]
-    .filter(i => !i.startsWith(PLUGIN_DIR + "/") && i !== REACT_INJECT && i !== "telinha-addon-entry.ts");
-if (foreign.length) die(`Vencord sources would be bundled into the add-on: ${[...new Set(foreign)].join(", ")}`);
+const foreign = foreignInputs(REPO, PLUGIN_DIR, REACT_INJECT, [...Object.keys(renderer.metafile.inputs), ...Object.keys(main.metafile.inputs)]);
+if (foreign.length) die(`Vencord sources would be bundled into the add-on: ${foreign.join(", ")}`);
 
 const rendererJs = renderer.outputFiles[0].text;
 const mainJs = main.outputFiles[0].text;
@@ -226,6 +243,7 @@ writeFileSync(join(payloadDir, "telinha.renderer.js"), rendererJs);
 writeFileSync(join(payloadDir, "telinha.main.js"), mainJs);
 for (const f of LOADER_FILES) copyFileSync(join(ADDON, "loader", f), join(payloadDir, f));
 copyFileSync(helperSrc, join(payloadDir, HELPER));
+if (liveSrc) copyFileSync(liveSrc, join(payloadDir, LIVE_HELPER));
 
 const manifest = {
     format: 1,
@@ -250,7 +268,7 @@ const version = {
 };
 writeFileSync(join(payloadDir, "version.json"), JSON.stringify(version, null, 4) + "\n");
 
-const zipName = `Telinha-addon-${commit}.zip`;
+const zipName = outputNames(TEST_SERVER, commit).zip;
 const mtime = new Date(builtAt);
 const zipEntries = Object.fromEntries([...Object.keys(files), "version.json"].map(n => [n, [readFileSync(join(payloadDir, n)), { mtime, level: n.endsWith(".exe") ? 6 : 9 }]]));
 const zip = Buffer.from(zipSync(zipEntries));
@@ -261,6 +279,7 @@ writeFileSync(join(outRoot, zipName + ".sha256"), `${zipHash}  ${zipName}\n`);
 const shims = { renderer: [...used.renderer].sort(), main: [...used.main].sort() };
 console.log(`built Telinha add-on ${ADDON_VERSION} (${commit}), Vencord base ${vencordBaseCommit}`);
 console.log(`  renderer ${(rendererJs.length / 1024).toFixed(0)} KiB, natives ${(mainJs.length / 1024).toFixed(0)} KiB, helper ${relative(REPO, helperSrc)}`);
+if (liveSrc) console.log(`  TEST BUILD (TELINHA_TEST_SERVER): ${LIVE_HELPER} from ${relative(REPO, liveSrc)}`);
 console.log(`  Vencord internals used through window.Vencord: ${shims.renderer.join(", ")}`);
 console.log(`  payload: ${payloadDir}`);
 for (const [n, f] of Object.entries(files)) console.log(`    ${n.padEnd(22)} ${String(f.size).padStart(8)}  ${f.sha256}`);
@@ -359,6 +378,10 @@ if (process.platform === "win32" && natives.screenAudioStatus) {
     const st = await natives.screenAudioStatus({});
     check("helper looked up in TELINHA_HELPER_DIR (empty dir -> 'não foi instalado', nothing spawned)", st?.available === false && /não foi instalado/.test(st.reason), st);
 }
+// The live through the server: exe and tunnel only in the test build
+check(`${LIVE_HELPER} ${TEST_SERVER ? "is" : "is not"} in the payload`, (LIVE_HELPER in files) === TEST_SERVER && existsSync(join(payloadDir, LIVE_HELPER)) === TEST_SERVER);
+const live = await checkLiveCall(natives, TEST_SERVER);
+check(live.label, live.ok, live.extra);
 rmSync(emptyHelperDir, { recursive: true, force: true });
 delete process.env.TELINHA_HELPER_DIR;
 // Auto-update: what an installed loader does with this zip once it is published (updater.js, PAYLOAD.md section 8)
