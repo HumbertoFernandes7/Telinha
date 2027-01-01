@@ -378,6 +378,34 @@ interface DescriptionInit {
     sdp?: string;
 }
 
+/** A data channel, already open. What the other side does: `receive` (a message arrives) and `close`. */
+export class FakeRTCDataChannel extends BaseEventTarget {
+    readyState: RTCDataChannelState = "open";
+    /** runs on every send() */
+    sendImpl: ((data: string) => void) | null = null;
+    onmessage: ((ev: { data: unknown; }) => void) | null = null;
+    onclose: ((ev: Event) => void) | null = null;
+
+    constructor(readonly label: string, readonly init: RTCDataChannelInit | undefined) {
+        super();
+    }
+
+    send(data: string) {
+        if (this.readyState !== "open") throw new DOMException("RTCDataChannel.readyState is not 'open'", "InvalidStateError");
+        this.sendImpl?.(data);
+    }
+
+    /** Test helper: a message arrives. */
+    receive(data: unknown) {
+        this.onmessage?.({ data });
+    }
+
+    close() {
+        this.readyState = "closed";
+        this.onclose?.(new BaseEvent("close"));
+    }
+}
+
 export class FakeRTCPeerConnection extends BaseEventTarget {
     /** every connection created since installWebRtc(), oldest first (subclasses included) */
     static instances: FakeRTCPeerConnection[] = [];
@@ -402,6 +430,7 @@ export class FakeRTCPeerConnection extends BaseEventTarget {
     currentRemoteDescription: DescriptionInit | null = null;
     sctp: { transport: FakeDtlsTransport; } | null = { transport: new FakeDtlsTransport() };
     readonly transceivers: FakeRTCRtpTransceiver[] = [];
+    readonly dataChannels: FakeRTCDataChannel[] = [];
     stats: StatsSource = [];
     /** addIceCandidate calls as received (the remote candidates applied), oldest first */
     readonly remoteCandidates: (RTCIceCandidateInit | null | undefined)[] = [];
@@ -500,11 +529,14 @@ export class FakeRTCPeerConnection extends BaseEventTarget {
         this.dispatchEvent(Object.assign(new BaseEvent("icecandidate"), { candidate }));
     }
 
-    createDataChannel(label: string) {
-        return Object.assign(new BaseEventTarget(), { label, readyState: "open", send() { }, close() { } });
+    createDataChannel(label: string, init?: RTCDataChannelInit) {
+        const channel = new FakeRTCDataChannel(label, init);
+        this.dataChannels.push(channel);
+        return channel;
     }
 
     close() {
+        for (const channel of this.dataChannels) if (channel.readyState === "open") channel.close();
         this.setConnectionState("closed");
         this.signalingState = "closed";
     }

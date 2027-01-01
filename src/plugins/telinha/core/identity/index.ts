@@ -12,6 +12,7 @@
 //              prova vale ate MAX_TOKEN_AGE_MS depois do `exp`; ver docs/identity.md). A renovacao faz direto os
 //              pedidos HTTP do modal (directAuthorize.ts), sem janela; so se o Discord nao deixar, abre o modal.
 // Lado remoto: verifyRemoteIdentity({ pc, idToken, claimedUserId }) no onPeerJoin / acao "identity".
+// Servidor da live: getServerCredentials() em cada conexao com ele (core/server/channel.ts).
 //
 // Sem Client ID (isIdentityConfigured() false) nada disso faz efeito: estado "disabled", sem certificado
 // proprio, sem token, sem rede (comportamento da v0.1.0).
@@ -334,6 +335,14 @@ export function authorizeIdentity({ silent = false, via = "modal" }: { silent?: 
     return run;
 }
 
+/** A renovacao sem janela, que depois de falhar descansa DIRECT_RETRY_MS. */
+async function renewDirect(): Promise<boolean> {
+    if (inflightAuth || Date.now() - lastDirectFailure < DIRECT_RETRY_MS) return false;
+    if (await authorizeIdentity({ silent: true, via: "direct" })) return true;
+    lastDirectFailure = Date.now();
+    return false;
+}
+
 /**
  * Renova o token proprio se ja esta velho (tokenNeedsRenewal): primeiro direto pelo Discord, sem janela (os mesmos
  * pedidos do modal, ver directAuthorize.ts); se nao der e `interactive`, reabre o modal com prompt "none".
@@ -347,13 +356,26 @@ export async function renewIdentity({ interactive = false }: { interactive?: boo
     const stored = userId ? await loadStored(userId) : null;
     if (!stored) return false; // nunca autorizou: so pelo botao
     if (inflightAuth) return false; // ja ha um modal aberto: nao tenta nada nem conta como falha da direta
-    if (Date.now() - lastDirectFailure >= DIRECT_RETRY_MS) {
-        if (await authorizeIdentity({ silent: true, via: "direct" })) return true;
-        lastDirectFailure = Date.now();
-    }
+    if (await renewDirect()) return true;
     if (!interactive || Date.now() - lastInteractiveRenew < INTERACTIVE_RENEW_INTERVAL_MS) return false;
     lastInteractiveRenew = Date.now();
     return authorizeIdentity({ silent: true });
+}
+
+/**
+ * A prova de quem somos para o servidor da live: o certificado guardado e o id_token amarrado a ELE. Se o token venceu ou e de
+ * outro certificado, renova sem janela; null = nao deu, e so o botao "Autorizar" resolve (quem nunca autorizou nesta conta e
+ * PC, ou desvinculou, nao e autorizado por aqui). Nao chama o prepareIdentity(): ele troca o token e o estado da sala no ar.
+ */
+export async function getServerCredentials(): Promise<{ certificate: RTCCertificate; idToken: string; } | null> {
+    const userId = myId();
+    let stored = userId ? await loadStored(userId) : null;
+    if (!stored) return null;
+    const { certificate, fingerprint } = await getLocalCertificate();
+    if (stored.fingerprint !== fingerprint || tokenAcceptedUntil(stored.expiresAt) <= Date.now()) {
+        stored = await renewDirect() ? await loadStored(userId) : null;
+    }
+    return stored && { certificate, idToken: stored.idToken };
 }
 
 /** Esquece o token desta conta ("Desvincular"; o certificado continua). Quem ja verificou continua ate reconectar. */

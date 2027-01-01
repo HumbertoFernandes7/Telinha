@@ -23,7 +23,7 @@ file but shared by the tests inside it: stop what you start (`stopSession()`, `s
   `electron`. Type checking still uses `tsconfig.json`, so tests are checked against the real Vencord types (cast a
   fake with `as unknown as RTCRtpSender` where the plugin wants the real type).
 - `test/setup.ts` is preloaded in every test process: JSX globals (`VencordCreateElement` = React's), an empty
-  `VencordNative`, `.css` imports as empty modules, **no network** (`fetch` rejects), and the core's
+  `VencordNative`, `.css` imports as empty modules, **no network** (`fetch` rejects, `new WebSocket` throws), and the core's
   `[Telinha] ...` console lines (every call whose first argument starts with `[Telinha]`) silenced (read the core's with
   `getEventLog()` from `store.ts`; `TELINHA_TEST_ECHO=1` prints them).
 - Tests import the controls from `@test/...` (the same module instances the plugin gets).
@@ -42,6 +42,7 @@ file but shared by the tests inside it: stop what you start (`stopSession()`, `s
 | `@test/fakes/dom` | happy-dom globals; `media` (`played`, `playImpl`, `setFrame`), `canvas2d` (`pixels`), `layout.setSize`, `resizeObservers.resize`, `fullscreen`, `resetMedia()`. |
 | `@test/fakes/render` | testing-library/react (`render`, `screen`, `fireEvent`, `act`, `waitFor`, `within`...), loads the DOM, unmounts after each test; `settle()` lets the core's microtask-published state land inside `act`. Import testing-library **only from here**. |
 | `@test/fakes/fetch` | `installFetch(handler)` + `jsonResponse()`; everything else is blocked. |
+| `@test/fakes/relays` | `installRelays()`: the global `WebSocket` talks to 8 fake Nostr relays (`at(i).connect` / `receive` make one bad, `onEvent`, `sockets` with what each one got in `sent`); without it `new WebSocket` throws. `FakeLiveRelay.serve(relays)` (`@test/helpers/live-relay`) is the live server behind them. |
 | `@test/fakes/childProcess` | `mockSpawn(t, onSpawn)` → `FakeChildProcess` (`writeStdout`, `exit`, `fail`) for the main-process code. |
 | `@test/fakes/electron` | `desktopCapturer` (`sources`, `getSourcesImpl`), `FakeSession.requestDisplayMedia()`, `ipcEvent()`, `app.getGPUInfo` (`gpuInfo`, `getGPUInfoImpl`), `screen.getAllDisplays` (`displays`, `getAllDisplaysImpl`). |
 | `@test/fakes/captureCopy` | `fakeCopyEnv()`: the browser side of `core/captureCopy.ts` (a scriptable Worker with `addEventListener`, `MediaStreamTrackProcessor`/`MediaStreamTrackGenerator`); the copy is off in the product (`COPY_ON_ARRIVAL`), this is for its own tests. |

@@ -12,12 +12,13 @@ import { describe, test } from "node:test";
 
 import { errorText, log, maskPrivate } from "@plugins/telinha/core/log";
 import { getEventLog } from "@plugins/telinha/store";
+import { envelope } from "@test/helpers/live-relay";
 
 import { parseServerAddress, SERVER_SEND_RELEASED, TEST_SERVER } from "./flags";
 import { SERVER_KBPS } from "./rates";
 import { ServerError } from "./types";
 
-const ADDRESS = "TL1-" + "Ab_-".repeat(12);
+const ADDRESS = envelope.servidor.endereco;
 const TOKEN = "tok.EN-123_456+/=";
 const TUNNEL = `http://127.0.0.1:8787#${TOKEN}`;
 
@@ -26,7 +27,11 @@ describe("chaves e endereco", () => {
         assert.equal(TEST_SERVER, false);
         assert.equal(SERVER_SEND_RELEASED, false);
         assert.equal(parseServerAddress(TUNNEL), null);
-        assert.deepEqual(parseServerAddress(` ${ADDRESS}\n`), { kind: "relay", address: ADDRESS });
+        assert.deepEqual(parseServerAddress(` ${ADDRESS}\n`), { kind: "relay", key: new Uint8Array(Buffer.from(envelope.servidor.publica, "hex")) });
+    });
+
+    test("letra trocada no endereco: nao vale, nem no build de teste", () => {
+        for (const { nome, texto } of envelope.enderecosRuins) assert.deepEqual([parseServerAddress(texto), parseServerAddress(texto, true)], [null, null], nome);
     });
 
     test("build de teste: o tunel so em 127.0.0.1, com porta e token", () => {

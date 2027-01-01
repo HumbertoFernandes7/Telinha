@@ -13,11 +13,10 @@ import { getNative } from "@plugins/telinha/core/nativeApi";
 import type { ServerAddress } from "./flags";
 import { ServerError, type ServerLink, type ServerNotice, type ServerReply } from "./types";
 
-const ANSWER_MS = 3000;
-/** "entrar" monta a conexao do amigo no servidor */
-const JOIN_MS = 8000;
+/** Quanto se espera a resposta de um pedido; "entrar" monta a conexao do amigo no servidor. */
+export const answerMs = (op: string) => op === "entrar" ? 8000 : 3000;
 
-/** null = endereco que este build nao sabe usar (o publicado fala pelos relays). */
+/** null = o endereco nao e de um tunel (o publicado e do channel.ts). */
 export function openTunnelLink(address: ServerAddress): ServerLink | null {
     if (address.kind !== "tunnel") return null;
     const { port, token } = address;
@@ -46,7 +45,7 @@ export function openTunnelLink(address: ServerAddress): ServerLink | null {
     };
 
     return {
-        async ask(op, fields = {}, timeoutMs = op === "entrar" ? JOIN_MS : ANSWER_MS) {
+        async ask(op, fields = {}, timeoutMs = answerMs(op)) {
             if (closed) throw new ServerError("semResposta");
             let timer: ReturnType<typeof setTimeout> | undefined;
             const late = new Promise<never>((_, reject) => {

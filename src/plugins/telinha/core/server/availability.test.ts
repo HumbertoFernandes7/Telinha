@@ -15,6 +15,7 @@ import { describe, test } from "node:test";
 
 import { settings } from "@plugins/telinha/settings";
 import { useFakeClock } from "@test/fakes/clock";
+import { envelope } from "@test/helpers/live-relay";
 
 import { ANSWER_TIMEOUT_MS, askAvailability, openServerLink, serverSendSupported, setServerLinkOpener } from "./availability";
 import { ServerError, type ServerLink, type ServerReply } from "./types";
@@ -45,7 +46,7 @@ test("pacote normal, mesmo no Windows: sem a opcao na pagina e sem cano", t => {
     t.after(() => setServerLinkOpener(null));
 
     assert.equal(serverSendSupported(), false);
-    assert.equal(openServerLink(true, `TL1-${"a".repeat(48)}`), null);
+    assert.equal(openServerLink(true, envelope.servidor.endereco), null);
     assert.equal(opened, 0);
     assert.equal(settings.def.liveServer.hidden(), true);
     assert.equal(settings.def.liveServerAddress.hidden(), true);

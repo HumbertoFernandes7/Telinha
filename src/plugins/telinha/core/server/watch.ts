@@ -69,7 +69,8 @@ async function certificates(): Promise<RTCCertificate[]> {
     }
 }
 
-function gathered(pc: RTCPeerConnection): Promise<void> {
+/** Os enderecos desta ponta ja chegaram, ou GATHER_MS passou. */
+export function gathered(pc: RTCPeerConnection): Promise<void> {
     return new Promise(resolve => {
         const timer = setTimeout(resolve, GATHER_MS);
         const check = () => {
@@ -82,14 +83,14 @@ function gathered(pc: RTCPeerConnection): Promise<void> {
     });
 }
 
-/** A oferta so com os enderecos que o servidor usa (UDP em IPv4 ou .local), e quantos ficaram de cada tipo. */
-export function trimOffer(sdp: string): { sdp: string; real: number; local: number; } {
+/** A oferta so com os enderecos que o servidor usa (UDP em IPv4 ou .local), ate `max`, e quantos ficaram de cada tipo. */
+export function trimOffer(sdp: string, max = MAX_CANDIDATES): { sdp: string; real: number; local: number; } {
     let real = 0;
     let local = 0;
     const lines = sdp.split("\r\n").filter(line => {
         if (!line.startsWith("a=candidate:")) return true;
         const [, , transport = "", , address = ""] = line.split(" ");
-        if (transport.toLowerCase() !== "udp" || address.includes(":") || real + local >= MAX_CANDIDATES) return false;
+        if (transport.toLowerCase() !== "udp" || address.includes(":") || real + local >= max) return false;
         if (address.endsWith(".local")) local++;
         else real++;
         return true;

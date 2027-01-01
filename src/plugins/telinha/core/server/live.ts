@@ -211,6 +211,10 @@ class ProgramLive implements ServerLive {
         const { resolution, fps } = splitQuality(quality);
         this.assertAlive();
         const timers = [setTimeout(() => this.fail(this.routes === null ? new StartError(SERVER_START_ERRORS.failed, "program") : new StartError(SERVER_START_ERRORS.noReply)), START_MS)];
+        // o canal abre junto com o programa. E o "iniciar" so sai com ele aberto: o que ficasse na fila chegaria depois de a live
+        // ser parada, e derrubaria a seguinte
+        const reached = this.down === null ? this.link.ask("estado") : null;
+        reached?.catch(e => this.fail(e));
         try {
             this.running = true;
             const started = await this.orFail(this.native.startLive({ source: source.id, maxHeight: resolution, fps, kbps: SERVER_KBPS[quality] }));
@@ -227,7 +231,7 @@ class ProgramLive implements ServerLive {
             log.info(`Programa da live: ${lastProgram}`);
 
             // outro PC pode ter entrado enquanto o programa abria, e o "iniciar" derrubaria a live dele
-            if (this.down !== null) await this.orFail(this.vacate());
+            await this.orFail<unknown>(reached ?? this.vacate());
             const session = await this.orFail(this.register(ready, routes));
             const sent = await this.orFail(this.native.sendLive(id, {
                 cmd: "connect", sid: session.sid, up: session.sobe, down: session.desce, upsalt: session.salSobe, downsalt: session.salDesce, routes: session.rotas.join(",")
@@ -375,7 +379,7 @@ class ProgramLive implements ServerLive {
     private async vacate() {
         const reply = await this.link.ask("estado");
         if (reply.op !== "estado") throw new ServerError("semResposta");
-        if (reply.live === this.live) await this.link.ask("encerrar");
+        if (reply.live === this.live) await this.link.ask("encerrar", { live: this.live });
         this.hosted = Promise.resolve(false);
         if (reply.live && reply.live !== this.live) throw new StartError("o servidor está com outra live", "taken");
     }
@@ -553,7 +557,7 @@ class ProgramLive implements ServerLive {
             const reply = await this.link.ask("estado");
             if (reply.op !== "estado" || reply.live !== this.live) return;
         }
-        await this.link.ask("encerrar");
+        await this.link.ask("encerrar", { live: this.live });
     }
 
     private closeProgram() {
@@ -625,7 +629,7 @@ class ProgramLive implements ServerLive {
     /** Sem resposta, o sinal de vida pede de novo: um expulso nao pode continuar vendo. */
     private async take(peerId: PeerId) {
         try {
-            await this.link.ask("tirar", { amigo: peerId });
+            await this.link.ask("tirar", { live: this.live, amigo: peerId });
         } catch (e) {
             if (e instanceof ServerError && e.motivo === "semResposta") return;
         }
@@ -641,7 +645,7 @@ class ProgramLive implements ServerLive {
         let answer: ServerViewerMessage;
         let reason: ServerErrorReason | null = null;
         try {
-            const reply = await this.link.ask("entrar", { amigo: peerId, quem: rt.peers.get(peerId)?.hello?.discordUserId, oferta: sdp });
+            const reply = await this.link.ask("entrar", { live, amigo: peerId, quem: rt.peers.get(peerId)?.hello?.discordUserId, oferta: sdp });
             if (reply.op !== "entrou") throw new ServerError("semResposta");
             answer = { op: "answer", live, n, sdp: reply.resposta };
         } catch (e) {

@@ -44,8 +44,8 @@ describe("cano pelo tunel de teste", () => {
 
     afterEach(() => native.restore());
 
-    test("endereco do servidor publicado (relays): este build ainda nao fala com ele", () => {
-        assert.equal(openTunnelLink({ kind: "relay", address: "TL1-" + "a".repeat(48) }), null);
+    test("endereco do servidor publicado (relays): nao e deste cano", () => {
+        assert.equal(openTunnelLink({ kind: "relay", key: new Uint8Array(32) }), null);
     });
 
     test("o pedido leva v, n crescente, op e os campos; a resposta volta inteira", async () => {

@@ -1,0 +1,264 @@
+{
+  "leiaMe": [
+    "Exemplos da cifra do pedido \"ligar\" (a live pelo servidor), lidos pelos testes do plugin (TypeScript) e do servidor (Go).",
+    "Chaves só de teste, feitas para este arquivo. Saiu do protótipo em Go, que abriu cada exemplo bom e recusou cada ruim.",
+    "privada, usoUnico (a chave PRIVADA X25519 de uso único), nonce, filtro, publica e tópicos: em hexadecimal. fio: base64url sem =.",
+    "claro: o texto exato que foi cifrado, em UTF-8. Repetir o pedido com a mesma usoUnico e o mesmo nonce dá o mesmo fio, letra por letra.",
+    "endereco = TL1- ‖ base64url(publica 32 ‖ SHA-256(\"telinha-live-1|endereco\" ‖ publica)[0..3])",
+    "fio do pedido = base64url(01 ‖ filtro 8 ‖ chave pública de uso único 32 ‖ nonce 12 ‖ cifrado ‖ tag 16); dado associado = os 41 bytes antes do nonce",
+    "fio da volta = base64url(nonce 12 ‖ cifrado ‖ tag 16); dado associado = \"telinha-live-1|\" ‖ topicoVolta",
+    "HKDF-SHA256, info = \"telinha-live-1|\" ‖ uso. Do segredo X25519, sal = pública de uso único ‖ publica: pedido (32), resposta (32), volta (20 = topicoVolta). Da publica, sem sal: topico (20), filtro (32).",
+    "filtro = HMAC-SHA256(filtro de 32, pública de uso único)[0..7]. Cifra: AES-256-GCM.",
+    "enderecosRuins, pedidosRuins e voltasRuins têm de ser recusados, sem exceção. As voltasRuins são para quem fez aquele pedido."
+  ],
+  "servidor": {
+    "endereco": "TL1-TIGoIWaFmPdrnuOEXy3gHQF597e4o1jkznspM-QBaSMtNXvX",
+    "privada": "bea3bb50850b378b99cc8c3ea899d25067c70ecc31092d446b96176455a4a4f8",
+    "publica": "4c81a821668598f76b9ee3845f2de01d0179f7b7b8a358e4ce7b2933e4016923",
+    "topico": "d5f6730bf0b86f0358a04c4610696c04a90b0759"
+  },
+  "enderecosRuins": [
+    {
+      "nome": "primeira letra da chave trocada",
+      "texto": "TL1-AIGoIWaFmPdrnuOEXy3gHQF597e4o1jkznspM-QBaSMtNXvX"
+    },
+    {
+      "nome": "letra do meio trocada",
+      "texto": "TL1-TIGoIWaFmPdrnuOEXy3gHAF597e4o1jkznspM-QBaSMtNXvX"
+    },
+    {
+      "nome": "última letra da chave trocada",
+      "texto": "TL1-TIGoIWaFmPdrnuOEXy3gHQF597e4o1jkznspM-QBaSAtNXvX"
+    },
+    {
+      "nome": "letra da conferência trocada",
+      "texto": "TL1-TIGoIWaFmPdrnuOEXy3gHQF597e4o1jkznspM-QBaSMtNXvA"
+    },
+    {
+      "nome": "conferência de outro servidor",
+      "texto": "TL1-TIGoIWaFmPdrnuOEXy3gHQF597e4o1jkznspM-QBaSO9KOPt"
+    },
+    {
+      "nome": "uma letra a menos",
+      "texto": "TL1-TIGoIWaFmPdrnuOEXy3gHQF597e4o1jkznspM-QBaSMtNXv"
+    },
+    {
+      "nome": "uma letra a mais",
+      "texto": "TL1-TIGoIWaFmPdrnuOEXy3gHQF597e4o1jkznspM-QBaSMtNXvXA"
+    },
+    {
+      "nome": "tl1 minúsculo",
+      "texto": "tl1-TIGoIWaFmPdrnuOEXy3gHQF597e4o1jkznspM-QBaSMtNXvX"
+    },
+    {
+      "nome": "sem o TL1-",
+      "texto": "TIGoIWaFmPdrnuOEXy3gHQF597e4o1jkznspM-QBaSMtNXvX"
+    },
+    {
+      "nome": "+ no lugar de uma letra",
+      "texto": "TL1-TIGoIW+FmPdrnuOEXy3gHQF597e4o1jkznspM-QBaSMtNXvX"
+    },
+    {
+      "nome": "vazio",
+      "texto": ""
+    }
+  ],
+  "pedidos": [
+    {
+      "nome": "ligar",
+      "usoUnico": "a288cd3079a8b9b9b57fb11b06c09a5a655491825efada2281567602f971ddd6",
+      "nonce": "8944a147c7e3cc3639754cae",
+      "claro": "{\"v\":1,\"op\":\"ligar\",\"prova\":\"cabecalho.corpo.assinatura-de-mentira\",\"oferta\":\"v=0\\r\\no=- 4611731400430051336 2 IN IP4 127.0.0.1\\r\\ns=-\\r\\nt=0 0\\r\\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\\r\\nc=IN IP4 0.0.0.0\\r\\na=candidate:1 1 udp 2122260223 192.0.2.10 50000 typ host\\r\\na=sctp-port:5000\\r\\n\"}",
+      "filtro": "2923bf95cc62f797",
+      "fio": "ASkjv5XMYveX_bTKQvbpZ1iHzcV3ChKMMRQpidbU-vixgqBsCPzb80WJRKFHx-PMNjl1TK7m1iP5ksKFvAY6Y4tvK-7bHAwrx6vlX28N8BZgiJOTE7XYHHfFG3o_B5_DS8GsHxv5_Tp03CjtLK5-MU-kZWtocdrzjaPLVmuexLf55VbfQcVm22NLEgxvkIvik99cBZ8ykTNhAYQgKG0GlnGGZHuJ6Ncg6Ae5QraZc30SRHAIcHBBnqGmfOdJiosXTrHCAGeHr6bTLfKIsyY51ivWnEeuku5tScWvv1fmG662k1vf9nFHvnpnpSmuVCtIbBykWQ021AQCKCud9hxdk2LIxlqbOSCkso7VEOOjNv1FHhbikMm6QWGqz-NGzfr8N8Zxo4o3_oppIia9xYhh6EB3eIzXNY644mBBJqR3bvpF-8UcxUBMkhL9DfUN5vf0WykBsFUlgWlG50RPhBOrnBcCfL7YfK5x68nC_oSGVAuALw",
+      "topicoVolta": "d54521b65f51a95312ab61450c13a98426d56755",
+      "voltas": [
+        {
+          "nome": "ligou",
+          "nonce": "0bd7c7b685ab7163bdff3e83",
+          "claro": "{\"v\":1,\"op\":\"ligou\",\"resposta\":\"v=0\\r\\ns=-\\r\\nt=0 0\\r\\n\"}",
+          "fio": "C9fHtoWrcWO9_z6DywEiQZe144otqQOjyIOQfW0iQSYWAtLOQ3fLIRRXngT57eFgdb1Z6Ujlb_bZYXoFtZIIjkt9-e2OTAHTZnzK5FxIG86jmVVrEw"
+        },
+        {
+          "nome": "erro",
+          "nonce": "d27b18cd3fb8be5f56155aff",
+          "claro": "{\"v\":1,\"op\":\"erro\",\"motivo\":\"naoLiberado\"}",
+          "fio": "0nsYzT-4vl9WFVr_kWYpXMqZsAac1OuF0kKZ09FaClXqRkw3X7CcLgaa_sFvPVH_jDGx3abvdap4QC2BymYTqg3LKfkjwQ"
+        }
+      ],
+      "voltasRuins": [
+        {
+          "nome": "a resposta de outro pedido",
+          "fio": "kjKicGGhxXSFvQL3ginu292VqNY23G6vJ6xOneu4Eo9f1Q8cGSQEcnLUOkaT3TX1HnNh60NvZTb1MrD5iR58L5pi9SxZFYcJqB9BfT86QtK8VqsY3Q"
+        },
+        {
+          "nome": "chave certa, tópico de outro",
+          "fio": "Ocgl3cCrUlsWhnPcHmL0Joe3ZFPZ3mvJowriTPoWolRe6X1xYPaR5P6EKerEMYto9PKGBgwKxvq9iE0leCaoGazSV88YYmQ2y-ksX0NPmg8g-49epA"
+        },
+        {
+          "nome": "chave certa, sem dado associado",
+          "fio": "Ocgl3cCrUlsWhnPcHmL0Joe3ZFPZ3mvJowriTPoWolRe6X1xYPaR5P6EKerEMYto9PKGBgwKxvq9iE0leCaoGazSV88YDzu54TPRX0Ptm4vgS8ltpg"
+        },
+        {
+          "nome": "nonce mexido",
+          "fio": "CtfHtoWrcWO9_z6DywEiQZe144otqQOjyIOQfW0iQSYWAtLOQ3fLIRRXngT57eFgdb1Z6Ujlb_bZYXoFtZIIjkt9-e2OTAHTZnzK5FxIG86jmVVrEw"
+        },
+        {
+          "nome": "texto mexido",
+          "fio": "C9fHtoWrcWO9_z6DywEiQZe144osqQOjyIOQfW0iQSYWAtLOQ3fLIRRXngT57eFgdb1Z6Ujlb_bZYXoFtZIIjkt9-e2OTAHTZnzK5FxIG86jmVVrEw"
+        },
+        {
+          "nome": "tag mexida",
+          "fio": "C9fHtoWrcWO9_z6DywEiQZe144otqQOjyIOQfW0iQSYWAtLOQ3fLIRRXngT57eFgdb1Z6Ujlb_bZYXoFtZIIjkt9-e2OTAHTZnzK5FxIG86jmVVrEg"
+        },
+        {
+          "nome": "cortada",
+          "fio": "C9fHtoWrcWO9_z6DywEiQZe144otqQOjyIOQfW0iQSYWAtLOQ3fLIRRXngT57eFgdb1Z6Ujlb_bZYXoFtZIIjkt9-e2OTAHTZnzK5FxIG86jmVVr"
+        },
+        {
+          "nome": "só o nonce",
+          "fio": "C9fHtoWrcWO9_z6D"
+        },
+        {
+          "nome": "menor que o nonce",
+          "fio": "C9fHtoU"
+        },
+        {
+          "nome": "vazia",
+          "fio": ""
+        },
+        {
+          "nome": "letra fora do base64url",
+          "fio": "+9fHtoWrcWO9_z6DywEiQZe144otqQOjyIOQfW0iQSYWAtLOQ3fLIRRXngT57eFgdb1Z6Ujlb_bZYXoFtZIIjkt9-e2OTAHTZnzK5FxIG86jmVVrEw"
+        }
+      ]
+    },
+    {
+      "nome": "acentos e letras que cada linguagem escreve de um jeito",
+      "usoUnico": "dbcf21c65eabe74f5953fe3278df3b3566c3391551527b0be7db63fa5477d802",
+      "nonce": "40c515eaa347e094d38ad687",
+      "claro": "{\"v\":1,\"op\":\"ligar\",\"prova\":\"ação <b> & \u2028 😀\",\"oferta\":\"\"}",
+      "filtro": "c19b149f57da6580",
+      "fio": "AcGbFJ9X2mWA6IHPQF3ZaHAeuMyJmTSo2WjEmU3OdrJ44jt6y-sM3S5AxRXqo0fglNOK1odjO5FDRDVHDqcXt9b9XGsSQUWhKZKeZf1VFIxhOom9_HwpIr8sMWQSy2V5QUz4MPtSZNKenJX4Ilh5yPl1FniemkOEvzP5A9QKJ7HsPQj4vQ",
+      "topicoVolta": "e880750029d0dc347a1c49e20e7dedcfccaae85b",
+      "voltas": [
+        {
+          "nome": "ligou",
+          "nonce": "9232a27061a1c57485bd02f7",
+          "claro": "{\"v\":1,\"op\":\"ligou\",\"resposta\":\"v=0\\r\\ns=-\\r\\nt=0 0\\r\\n\"}",
+          "fio": "kjKicGGhxXSFvQL3ginu292VqNY23G6vJ6xOneu4Eo9f1Q8cGSQEcnLUOkaT3TX1HnNh60NvZTb1MrD5iR58L5pi9SxZFYcJqB9BfT86QtK8VqsY3Q"
+        },
+        {
+          "nome": "erro",
+          "nonce": "c93a84b54ee08139f538a1e5",
+          "claro": "{\"v\":1,\"op\":\"erro\",\"motivo\":\"naoLiberado\"}",
+          "fio": "yTqEtU7ggTn1OKHlnYHZwYRv72aDu_cJZg8arvknwsQoNSjAPHxeAxdYeq8ubuLxo-27tyh-Ok4Ssc3m1bU-VH0uRL3p4A"
+        }
+      ],
+      "voltasRuins": [
+        {
+          "nome": "a resposta de outro pedido",
+          "fio": "C9fHtoWrcWO9_z6DywEiQZe144otqQOjyIOQfW0iQSYWAtLOQ3fLIRRXngT57eFgdb1Z6Ujlb_bZYXoFtZIIjkt9-e2OTAHTZnzK5FxIG86jmVVrEw"
+        },
+        {
+          "nome": "chave certa, tópico de outro",
+          "fio": "RD7f7qcEW3pwyUQX9OFIkgX6pogZnms3UfEqmPXeFEknJjZPH0FqSC27rLAMZXYOpdTVq8k6cUNeBdmwpnCMeJXCr665fKJ_OqFY-F11tDvAahKlhA"
+        },
+        {
+          "nome": "chave certa, sem dado associado",
+          "fio": "RD7f7qcEW3pwyUQX9OFIkgX6pogZnms3UfEqmPXeFEknJjZPH0FqSC27rLAMZXYOpdTVq8k6cUNeBdmwpnCMeJXCr66520DJU5q-0XX4ezMyt7zmjQ"
+        },
+        {
+          "nome": "nonce mexido",
+          "fio": "kzKicGGhxXSFvQL3ginu292VqNY23G6vJ6xOneu4Eo9f1Q8cGSQEcnLUOkaT3TX1HnNh60NvZTb1MrD5iR58L5pi9SxZFYcJqB9BfT86QtK8VqsY3Q"
+        },
+        {
+          "nome": "texto mexido",
+          "fio": "kjKicGGhxXSFvQL3ginu292VqNY33G6vJ6xOneu4Eo9f1Q8cGSQEcnLUOkaT3TX1HnNh60NvZTb1MrD5iR58L5pi9SxZFYcJqB9BfT86QtK8VqsY3Q"
+        },
+        {
+          "nome": "tag mexida",
+          "fio": "kjKicGGhxXSFvQL3ginu292VqNY23G6vJ6xOneu4Eo9f1Q8cGSQEcnLUOkaT3TX1HnNh60NvZTb1MrD5iR58L5pi9SxZFYcJqB9BfT86QtK8VqsY3A"
+        },
+        {
+          "nome": "cortada",
+          "fio": "kjKicGGhxXSFvQL3ginu292VqNY23G6vJ6xOneu4Eo9f1Q8cGSQEcnLUOkaT3TX1HnNh60NvZTb1MrD5iR58L5pi9SxZFYcJqB9BfT86QtK8VqsY"
+        },
+        {
+          "nome": "só o nonce",
+          "fio": "kjKicGGhxXSFvQL3"
+        },
+        {
+          "nome": "menor que o nonce",
+          "fio": "kjKicGE"
+        },
+        {
+          "nome": "vazia",
+          "fio": ""
+        },
+        {
+          "nome": "letra fora do base64url",
+          "fio": "+jKicGGhxXSFvQL3ginu292VqNY23G6vJ6xOneu4Eo9f1Q8cGSQEcnLUOkaT3TX1HnNh60NvZTb1MrD5iR58L5pi9SxZFYcJqB9BfT86QtK8VqsY3Q"
+        }
+      ]
+    }
+  ],
+  "pedidosRuins": [
+    {
+      "nome": "primeiro byte 2",
+      "fio": "Aikjv5XMYveX_bTKQvbpZ1iHzcV3ChKMMRQpidbU-vixgqBsCPzb80WJRKFHx-PMNjl1TK7m1iP5ksKFvAY6Y4tvK-7bHAwrx6vlX28N8BZgiJOTE7XYHHfFG3o_B5_DS8GsHxv5_Tp03CjtLK5-MU-kZWtocdrzjaPLVmuexLf55VbfQcVm22NLEgxvkIvik99cBZ8ykTNhAYQgKG0GlnGGZHuJ6Ncg6Ae5QraZc30SRHAIcHBBnqGmfOdJiosXTrHCAGeHr6bTLfKIsyY51ivWnEeuku5tScWvv1fmG662k1vf9nFHvnpnpSmuVCtIbBykWQ021AQCKCud9hxdk2LIxlqbOSCkso7VEOOjNv1FHhbikMm6QWGqz-NGzfr8N8Zxo4o3_oppIia9xYhh6EB3eIzXNY644mBBJqR3bvpF-8UcxUBMkhL9DfUN5vf0WykBsFUlgWlG50RPhBOrnBcCR9nVIlVejwxir5WhOFFP3A"
+    },
+    {
+      "nome": "filtro mexido",
+      "fio": "ASgjv5XMYveX_bTKQvbpZ1iHzcV3ChKMMRQpidbU-vixgqBsCPzb80WJRKFHx-PMNjl1TK7m1iP5ksKFvAY6Y4tvK-7bHAwrx6vlX28N8BZgiJOTE7XYHHfFG3o_B5_DS8GsHxv5_Tp03CjtLK5-MU-kZWtocdrzjaPLVmuexLf55VbfQcVm22NLEgxvkIvik99cBZ8ykTNhAYQgKG0GlnGGZHuJ6Ncg6Ae5QraZc30SRHAIcHBBnqGmfOdJiosXTrHCAGeHr6bTLfKIsyY51ivWnEeuku5tScWvv1fmG662k1vf9nFHvnpnpSmuVCtIbBykWQ021AQCKCud9hxdk2LIxlqbOSCkso7VEOOjNv1FHhbikMm6QWGqz-NGzfr8N8Zxo4o3_oppIia9xYhh6EB3eIzXNY644mBBJqR3bvpF-8UcxUBMkhL9DfUN5vf0WykBsFUlgWlG50RPhBOrnBcCfL7YfK5x68nC_oSGVAuALw"
+    },
+    {
+      "nome": "chave de uso único mexida",
+      "fio": "ASkjv5XMYveX_LTKQvbpZ1iHzcV3ChKMMRQpidbU-vixgqBsCPzb80WJRKFHx-PMNjl1TK7m1iP5ksKFvAY6Y4tvK-7bHAwrx6vlX28N8BZgiJOTE7XYHHfFG3o_B5_DS8GsHxv5_Tp03CjtLK5-MU-kZWtocdrzjaPLVmuexLf55VbfQcVm22NLEgxvkIvik99cBZ8ykTNhAYQgKG0GlnGGZHuJ6Ncg6Ae5QraZc30SRHAIcHBBnqGmfOdJiosXTrHCAGeHr6bTLfKIsyY51ivWnEeuku5tScWvv1fmG662k1vf9nFHvnpnpSmuVCtIbBykWQ021AQCKCud9hxdk2LIxlqbOSCkso7VEOOjNv1FHhbikMm6QWGqz-NGzfr8N8Zxo4o3_oppIia9xYhh6EB3eIzXNY644mBBJqR3bvpF-8UcxUBMkhL9DfUN5vf0WykBsFUlgWlG50RPhBOrnBcCfL7YfK5x68nC_oSGVAuALw"
+    },
+    {
+      "nome": "chave de uso único de ordem baixa, com o filtro certo",
+      "fio": "AV6T2pSgUcRuAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACJRKFHx-PMNjl1TK7m1iP5ksKFvAY6Y4tvK-7bHAwrx6vlX28N8BZgiJOTE7XYHHfFG3o_B5_DS8GsHxv5_Tp03CjtLK5-MU-kZWtocdrzjaPLVmuexLf55VbfQcVm22NLEgxvkIvik99cBZ8ykTNhAYQgKG0GlnGGZHuJ6Ncg6Ae5QraZc30SRHAIcHBBnqGmfOdJiosXTrHCAGeHr6bTLfKIsyY51ivWnEeuku5tScWvv1fmG662k1vf9nFHvnpnpSmuVCtIbBykWQ021AQCKCud9hxdk2LIxlqbOSCkso7VEOOjNv1FHhbikMm6QWGqz-NGzfr8N8Zxo4o3_oppIia9xYhh6EB3eIzXNY644mBBJqR3bvpF-8UcxUBMkhL9DfUN5vf0WykBsFUlgWlG50RPhBOrnBcCfL7YfK5x68nC_oSGVAuALw"
+    },
+    {
+      "nome": "nonce mexido",
+      "fio": "ASkjv5XMYveX_bTKQvbpZ1iHzcV3ChKMMRQpidbU-vixgqBsCPzb80WIRKFHx-PMNjl1TK7m1iP5ksKFvAY6Y4tvK-7bHAwrx6vlX28N8BZgiJOTE7XYHHfFG3o_B5_DS8GsHxv5_Tp03CjtLK5-MU-kZWtocdrzjaPLVmuexLf55VbfQcVm22NLEgxvkIvik99cBZ8ykTNhAYQgKG0GlnGGZHuJ6Ncg6Ae5QraZc30SRHAIcHBBnqGmfOdJiosXTrHCAGeHr6bTLfKIsyY51ivWnEeuku5tScWvv1fmG662k1vf9nFHvnpnpSmuVCtIbBykWQ021AQCKCud9hxdk2LIxlqbOSCkso7VEOOjNv1FHhbikMm6QWGqz-NGzfr8N8Zxo4o3_oppIia9xYhh6EB3eIzXNY644mBBJqR3bvpF-8UcxUBMkhL9DfUN5vf0WykBsFUlgWlG50RPhBOrnBcCfL7YfK5x68nC_oSGVAuALw"
+    },
+    {
+      "nome": "texto mexido",
+      "fio": "ASkjv5XMYveX_bTKQvbpZ1iHzcV3ChKMMRQpidbU-vixgqBsCPzb80WJRKFHx-PMNjl1TK7n1iP5ksKFvAY6Y4tvK-7bHAwrx6vlX28N8BZgiJOTE7XYHHfFG3o_B5_DS8GsHxv5_Tp03CjtLK5-MU-kZWtocdrzjaPLVmuexLf55VbfQcVm22NLEgxvkIvik99cBZ8ykTNhAYQgKG0GlnGGZHuJ6Ncg6Ae5QraZc30SRHAIcHBBnqGmfOdJiosXTrHCAGeHr6bTLfKIsyY51ivWnEeuku5tScWvv1fmG662k1vf9nFHvnpnpSmuVCtIbBykWQ021AQCKCud9hxdk2LIxlqbOSCkso7VEOOjNv1FHhbikMm6QWGqz-NGzfr8N8Zxo4o3_oppIia9xYhh6EB3eIzXNY644mBBJqR3bvpF-8UcxUBMkhL9DfUN5vf0WykBsFUlgWlG50RPhBOrnBcCfL7YfK5x68nC_oSGVAuALw"
+    },
+    {
+      "nome": "tag mexida",
+      "fio": "ASkjv5XMYveX_bTKQvbpZ1iHzcV3ChKMMRQpidbU-vixgqBsCPzb80WJRKFHx-PMNjl1TK7m1iP5ksKFvAY6Y4tvK-7bHAwrx6vlX28N8BZgiJOTE7XYHHfFG3o_B5_DS8GsHxv5_Tp03CjtLK5-MU-kZWtocdrzjaPLVmuexLf55VbfQcVm22NLEgxvkIvik99cBZ8ykTNhAYQgKG0GlnGGZHuJ6Ncg6Ae5QraZc30SRHAIcHBBnqGmfOdJiosXTrHCAGeHr6bTLfKIsyY51ivWnEeuku5tScWvv1fmG662k1vf9nFHvnpnpSmuVCtIbBykWQ021AQCKCud9hxdk2LIxlqbOSCkso7VEOOjNv1FHhbikMm6QWGqz-NGzfr8N8Zxo4o3_oppIia9xYhh6EB3eIzXNY644mBBJqR3bvpF-8UcxUBMkhL9DfUN5vf0WykBsFUlgWlG50RPhBOrnBcCfL7YfK5x68nC_oSGVAuALg"
+    },
+    {
+      "nome": "cortado",
+      "fio": "ASkjv5XMYveX_bTKQvbpZ1iHzcV3ChKMMRQpidbU-vixgqBsCPzb80WJRKFHx-PMNjl1TK7m1iP5ksKFvAY6Y4tvK-7bHAwrx6vlX28N8BZgiJOTE7XYHHfFG3o_B5_DS8GsHxv5_Tp03CjtLK5-MU-kZWtocdrzjaPLVmuexLf55VbfQcVm22NLEgxvkIvik99cBZ8ykTNhAYQgKG0GlnGGZHuJ6Ncg6Ae5QraZc30SRHAIcHBBnqGmfOdJiosXTrHCAGeHr6bTLfKIsyY51ivWnEeuku5tScWvv1fmG662k1vf9nFHvnpnpSmuVCtIbBykWQ021AQCKCud9hxdk2LIxlqbOSCkso7VEOOjNv1FHhbikMm6QWGqz-NGzfr8N8Zxo4o3_oppIia9xYhh6EB3eIzXNY644mBBJqR3bvpF-8UcxUBMkhL9DfUN5vf0WykBsFUlgWlG50RPhBOrnBcCfL7YfK5x68nC_oSGVAuA"
+    },
+    {
+      "nome": "sem texto nem tag",
+      "fio": "ASkjv5XMYveX_bTKQvbpZ1iHzcV3ChKMMRQpidbU-vixgqBsCPzb80WJRKFHx-PMNjl1TK4"
+    },
+    {
+      "nome": "só o primeiro byte",
+      "fio": "AQ"
+    },
+    {
+      "nome": "vazio",
+      "fio": ""
+    },
+    {
+      "nome": "para outro servidor",
+      "fio": "AT9qXwNI-pT5_bTKQvbpZ1iHzcV3ChKMMRQpidbU-vixgqBsCPzb80WJRKFHx-PMNjl1TK42jxOUjO1k5UsfP_5iZ4KuPv9KbA8bGYwe4fiEJFqLXDr0yXhzZ1N_VsUFXjOIlPBTKc4f685tVyCMEDW4MDVabWUy1Ou2o9xR6HlSVf2KL9xEeK8k4o_QwZ62eDq2MALMFyN_GAKApWzf5IN7LX2xeiBR-JPg1umLJH3jO5WSjqOhM5Y2i1gXDbkthOp8onOsDf3DL9ekHEkrqeWw5EPz2fEujOKhyXKU5zb5rEWu4DPTJFJvHb3WUafOwSzXoOULNOmJx_f5vEsC8cO-ltP_bAV2rPe3bJpfzalb3U8jOfZJm3c3T3bA9CWqKu_AzikIoRkVT2-i859PzcknTDkBW54JUwa1Id_b6TeXAWPaAOAk_5oe5QdbBARrV-1JlGBEp4CkN19nLEt_Oqh7F3G0r4aNwqBMb8d8pdfx1A"
+    },
+    {
+      "nome": "com = no fim",
+      "fio": "ASkjv5XMYveX_bTKQvbpZ1iHzcV3ChKMMRQpidbU-vixgqBsCPzb80WJRKFHx-PMNjl1TK7m1iP5ksKFvAY6Y4tvK-7bHAwrx6vlX28N8BZgiJOTE7XYHHfFG3o_B5_DS8GsHxv5_Tp03CjtLK5-MU-kZWtocdrzjaPLVmuexLf55VbfQcVm22NLEgxvkIvik99cBZ8ykTNhAYQgKG0GlnGGZHuJ6Ncg6Ae5QraZc30SRHAIcHBBnqGmfOdJiosXTrHCAGeHr6bTLfKIsyY51ivWnEeuku5tScWvv1fmG662k1vf9nFHvnpnpSmuVCtIbBykWQ021AQCKCud9hxdk2LIxlqbOSCkso7VEOOjNv1FHhbikMm6QWGqz-NGzfr8N8Zxo4o3_oppIia9xYhh6EB3eIzXNY644mBBJqR3bvpF-8UcxUBMkhL9DfUN5vf0WykBsFUlgWlG50RPhBOrnBcCfL7YfK5x68nC_oSGVAuALw="
+    },
+    {
+      "nome": "letra fora do base64url",
+      "fio": "+Skjv5XMYveX_bTKQvbpZ1iHzcV3ChKMMRQpidbU-vixgqBsCPzb80WJRKFHx-PMNjl1TK7m1iP5ksKFvAY6Y4tvK-7bHAwrx6vlX28N8BZgiJOTE7XYHHfFG3o_B5_DS8GsHxv5_Tp03CjtLK5-MU-kZWtocdrzjaPLVmuexLf55VbfQcVm22NLEgxvkIvik99cBZ8ykTNhAYQgKG0GlnGGZHuJ6Ncg6Ae5QraZc30SRHAIcHBBnqGmfOdJiosXTrHCAGeHr6bTLfKIsyY51ivWnEeuku5tScWvv1fmG662k1vf9nFHvnpnpSmuVCtIbBykWQ021AQCKCud9hxdk2LIxlqbOSCkso7VEOOjNv1FHhbikMm6QWGqz-NGzfr8N8Zxo4o3_oppIia9xYhh6EB3eIzXNY644mBBJqR3bvpF-8UcxUBMkhL9DfUN5vf0WykBsFUlgWlG50RPhBOrnBcCfL7YfK5x68nC_oSGVAuALw"
+    }
+  ]
+}

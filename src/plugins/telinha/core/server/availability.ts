@@ -29,7 +29,7 @@ export function serverSendSupported(): boolean {
     return (TEST_SERVER || SERVER_SEND_RELEASED) && navigator.userAgent.includes("Windows");
 }
 
-// LIGACAO COM O core/server/link.ts: e so entregar aqui quem abre o cano. Sem isso, "Enviar por" nao aparece.
+// Quem abre o cano (link.ts e channel.ts), entregue pelo index.tsx. Sem isso, "Enviar por" nao aparece.
 let opener: ((address: ServerAddress) => ServerLink | null) | null = null;
 
 export function setServerLinkOpener(open: typeof opener): void {

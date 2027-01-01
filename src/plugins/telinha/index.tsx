@@ -21,8 +21,10 @@ import { localIdentityDiagnostics } from "./core/identity";
 import { liveWeightDiagnostics } from "./core/liveWeight";
 import { refreshScreenAudioChromium, screenAudioChromiumDiagnostics } from "./core/screenAudioChromium";
 import { setServerLinkOpener } from "./core/server/availability";
+import { openChannelLink, setRendezvous } from "./core/server/channel";
 import { openTunnelLink } from "./core/server/link";
 import { serverLiveDiagnostics } from "./core/server/live";
+import { meetByRelays } from "./core/server/relays";
 import { peerIdentityDiagnostics } from "./core/session";
 import { stuckEncoderDiagnostics } from "./core/stuckEncoder";
 import { refreshUpdateLog, refreshUpdateStatus, startUpdateChecks, stopUpdateChecks, updateDiagnostics } from "./core/update";
@@ -148,7 +150,8 @@ export default definePlugin({
         // "Compartilhar diagnóstico": a friend who asks gets the same text as "Copiar diagnóstico"
         setDiagnosticsSource(diagnostics);
         // "Enviar por": o seletor de fonte e a live pelo servidor falam com ele por aqui
-        setServerLinkOpener(openTunnelLink);
+        setRendezvous(meetByRelays);
+        setServerLinkOpener(address => openTunnelLink(address) ?? openChannelLink(address));
         startNotices();
         startSounds();
         startUpdateNotices();

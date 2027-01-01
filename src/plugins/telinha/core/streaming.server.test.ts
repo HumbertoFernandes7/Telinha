@@ -16,9 +16,11 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 
 import { approveViewer, changeStreamQuality, kickViewer, startStreaming, stopStreaming } from "@plugins/telinha/actions";
 import { rt } from "@plugins/telinha/core/context";
+import { getLocalCertificate } from "@plugins/telinha/core/identity/certificate";
 import { maskPrivate } from "@plugins/telinha/core/log";
 import { resetScreenAudioChromiumForTests } from "@plugins/telinha/core/screenAudioChromium";
 import { SERVER_START_ERRORS, setServerLinkOpener } from "@plugins/telinha/core/server/availability";
+import { openChannelLink, setRendezvous } from "@plugins/telinha/core/server/channel";
 import { openTunnelLink } from "@plugins/telinha/core/server/link";
 import { serverLiveDiagnostics } from "@plugins/telinha/core/server/live";
 import type { LiveEvent } from "@plugins/telinha/core/server/types";
@@ -27,7 +29,9 @@ import { getEventLog, getState } from "@plugins/telinha/store";
 import type { StreamOptions } from "@plugins/telinha/types";
 import { installWebAudio } from "@test/fakes/audio";
 import { eventually } from "@test/fakes/clock";
-import { FRIEND_ID, OTHER_ID, pluginSettings } from "@test/fakes/vencord";
+import { dataStoreData, FRIEND_ID, ME_ID, OTHER_ID, pluginSettings } from "@test/fakes/vencord";
+import { FakeRTCPeerConnection } from "@test/fakes/webrtc";
+import { envelope, FakeLiveRelay } from "@test/helpers/live-relay";
 import {
     createRig, destroyRig, enterCall, leaveCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, setMembers, type StreamingRig, streamsTo, turns, windowOptions
 } from "@test/helpers/wpb-streaming";
@@ -155,6 +159,8 @@ class FakeServer {
         const other = this.instead[request.op];
         const reply = (fields: object) => ({ status: 200, body: JSON.stringify({ v: 1, n: request.n, avisos: this.notices.splice(0), ...(other ? { op: other } : fields) }) });
         if (reason && reason !== "perdida") return reply({ op: "erro", motivo: reason });
+        // pedido de uma live que nao e a de agora
+        if (["entrar", "tirar", "encerrar"].includes(request.op) && request.live !== this.live) return reply({ op: "erro", motivo: "semLive" });
         switch (request.op) {
             case "iniciar":
                 this.live = request.live;
@@ -287,9 +293,9 @@ describe("transmitir pelo servidor", () => {
         await startStreaming(viaServer({ quality: "1440p60", source: { id: "screen:1:0", name: "Tela 2", kind: "screen" } }));
 
         assert.deepEqual(program.started, [{ source: "screen:1:0", maxHeight: 1440, fps: 60, kbps: 16_000 }]);
-        const [begin] = server.asked;
+        const begin = server.asked.find(r => r.op === "iniciar");
         assert.match(begin.live, /^[0-9a-f]{16}$/);
-        assert.deepEqual(begin, { v: 1, n: 1, op: "iniciar", live: begin.live, largura: 1920, altura: 1080, fps: 60, kbps: 12_000, rotas: ROUTES.split(","), retoma: false, ficam: [] });
+        assert.deepEqual(begin, { v: 1, n: 2, op: "iniciar", live: begin.live, largura: 1920, altura: 1080, fps: 60, kbps: 12_000, rotas: ROUTES.split(","), retoma: false, ficam: [] });
         assert.deepEqual(program.sent, [{ cmd: "connect", sid: 77, up: KEYS.sobe, down: KEYS.desce, upsalt: KEYS.salSobe, downsalt: KEYS.salDesce, routes: SERVER_ROUTE }]);
         assert.deepEqual([rig.rtc.mediaDevices.displayMediaCalls.length, callsOf("prepareDisplayMedia").length, callsOf("startScreenAudio").length], [0, 0, 0]);
 
@@ -362,7 +368,7 @@ describe("transmitir pelo servidor", () => {
     // #endregion
     // #region falhas ao comecar
 
-    test("programa ausente, barrado, sem a tela ou que nao abre: a frase certa na hora, sem falar com o servidor", async () => {
+    test("programa ausente, barrado, sem a tela ou que nao abre: a frase certa na hora, sem comecar nada no servidor", async () => {
         const cases: [string, string, StreamOptions?][] = [
             ["missing", SERVER_START_ERRORS.missing], ["blocked", SERVER_START_ERRORS.blocked], ["failed", SERVER_START_ERRORS.failed],
             ["source", "Não achei a tela escolhida. Abra o seletor de novo."],
@@ -373,7 +379,7 @@ describe("transmitir pelo servidor", () => {
             assert.equal(await failedStart(opts), text);
             assert.equal(getState().lastError, text);
         }
-        assert.deepEqual(server.asked, []);
+        assert.deepEqual(server.ops(), []);
         assertNothingLeft();
         // e o proximo clique, direto, funciona
         await startStreaming(screenOptions());
@@ -392,7 +398,7 @@ describe("transmitir pelo servidor", () => {
             assert.equal(await failedStart(), text);
             assertNothingLeft();
         }
-        assert.deepEqual(server.asked, []);
+        assert.deepEqual(server.ops(), []);
         rig.native.telinha.startLive = async () => {
             throw new Error("o processo principal falhou");
         };
@@ -610,6 +616,7 @@ describe("transmitir pelo servidor", () => {
 
     test("sinal de vida a cada 2 s, sem depender de temporizador nosso", async () => {
         await startStreaming(viaServer());
+        server.asked.length = 0;
         await seconds(rig, 20);
         const alive = server.asked.filter(r => r.op === "estado").length;
         assert.ok(alive >= 9 && alive <= 10, `${alive} em 20 s`);
@@ -1508,6 +1515,184 @@ describe("transmitir pelo servidor", () => {
             opened({ ok: true, id: 9, sampleRate: 48000, channels: 2 });
             await turns();
             assert.deepEqual(callsOf("stopScreenAudio").at(-1)!.args, [9]);
+        });
+    });
+
+    // #endregion
+    // #region pelo canal de dados
+
+    // a mesma live, com o servidor atras dos relays (core/server/channel.ts) em vez do tunel
+    describe("pelo endereco publicado", () => {
+        const TOKENS_KEY = "telinha-identity-tokens-v1";
+        let relay: FakeLiveRelay;
+        /** as conexoes que o plugin abriu com o servidor */
+        const pcs = () => FakeRTCPeerConnection.instances.filter(pc => pc.dataChannels.length);
+
+        beforeEach(async () => {
+            dataStoreData.set(TOKENS_KEY, { [ME_ID]: { idToken: "prova", expiresAt: Date.now() + 3_600_000, fingerprint: (await getLocalCertificate()).fingerprint } });
+            pluginSettings.set("liveServerAddress", envelope.servidor.endereco);
+            relay = new FakeLiveRelay();
+            relay.answer = async request => {
+                const { body } = await server.call(8787, TOKEN, JSON.stringify(request));
+                const { avisos, ...reply } = JSON.parse(body);
+                return reply;
+            };
+            setRendezvous((request, signal) => relay.meet(request, signal));
+            setServerLinkOpener(openChannelLink);
+        });
+
+        afterEach(() => {
+            setServerLinkOpener(openTunnelLink);
+            setRendezvous(null);
+            dataStoreData.delete(TOKENS_KEY);
+        });
+
+        /** Passa o tempo ate o plugin abrir a conexao `n`, e espera o canal: a cifra corre no tempo real. */
+        async function channelOpens(n: number) {
+            await secondsUntil(() => pcs().length >= n, 20);
+            await eventually(() => relay.channels.length >= n);
+            await turns();
+        }
+
+        /** O aparelho reiniciou: o canal emudece sem fechar. */
+        function serverSilent() {
+            relay.channels.at(-1)!.sendImpl = null;
+            pcs().at(-1)!.setConnectionState("disconnected");
+        }
+
+        test("um canal do comeco ao fim: comeca, recebe o amigo, encerra, e so entao fecha", async () => {
+            await friend("peerA");
+            await startStreaming(viaServer());
+            assert.deepEqual([relay.asked.length, pcs().length], [1, 1]);
+            askToWatch("peerA");
+            offer("peerA");
+            await turns();
+            assert.deepEqual(serverReplies("peerA"), [{ op: "answer", live: rt.local!.server!.live, n: 1, sdp: "resposta de oferta 1" }]);
+            await seconds(rig, 30);
+            assert.ok(server.asked.length > 12, "com o sinal de vida");
+            stopStreaming();
+            await turns();
+            assert.deepEqual(server.ops(), ["iniciar", "entrar", "encerrar"]);
+            assert.deepEqual([relay.asked.length, pcs()[0].connectionState], [1, "closed"]);
+            assertNothingLeft();
+        });
+
+        test("o servidor recusa a pessoa: nao comeca, e nao ha live a encerrar la", async () => {
+            relay.reply = { v: 1, op: "erro", motivo: "naoLiberado" };
+            assert.equal(await failedStart(), SERVER_START_ERRORS.noReply);
+            await turns();
+            assert.deepEqual([relay.asked.length, pcs()[0].connectionState], [1, "closed"]);
+            assertNothingLeft();
+        });
+
+        test("so o canal cai: outro abre, e a live segue com o mesmo programa", async () => {
+            await friend("peerA");
+            await startStreaming(viaServer());
+            askToWatch("peerA");
+            relay.channels[0].close();
+            await channelOpens(2);
+            await seconds(rig, 20);
+            assert.equal(local()!.captureWarning, null);
+            assert.deepEqual([program.started.length, program.stops, relay.asked.length, invites("peerA").length], [1, [], 2, 1]);
+            assert.deepEqual(server.ops(), ["iniciar"]);
+        });
+
+        test("expulso com o canal caido e o servidor recusando abrir outro: sai de la quando o canal volta", async () => {
+            await friend("peerA");
+            await startStreaming(viaServer());
+            askToWatch("peerA");
+            relay.channels[0].close();
+            const accept = relay.reply;
+            relay.reply = { v: 1, op: "erro", motivo: "muitosPedidos" };
+            kickViewer("peerA");
+            await channelOpens(2);
+            await eventually(() => pcs().at(-1)!.connectionState === "closed");
+            assert.deepEqual(server.ops(), ["iniciar"]);
+            relay.reply = accept;
+            await channelOpens(3);
+            await seconds(rig, 4);
+            assert.deepEqual(server.ops(), ["iniciar", "tirar"]);
+        });
+
+        /** A conexao seguinte leva 6 s no relay. O que volta espera o pedido dela sair do plugin. */
+        function slowRelay() {
+            const before = pcs().length;
+            let sent = false;
+            const { meet } = relay;
+            relay.meet = async (request, signal) => {
+                relay.meet = meet;
+                const pc = pcs().at(-1)!;
+                sent = true;
+                await new Promise(resolve => setTimeout(resolve, 6000));
+                // o servidor falso atende a ultima conexao: a deste pedido
+                const all = FakeRTCPeerConnection.instances;
+                all.push(...all.splice(all.indexOf(pc), 1));
+                return meet(request, signal);
+            };
+            return async () => {
+                await secondsUntil(() => pcs().length > before, 5);
+                await eventually(() => sent);
+            };
+        }
+
+        /** O que o servidor recebeu, fora o sinal de vida: o pedido e a live dele. */
+        const received = () => server.asked.filter(r => r.op !== "estado").map(r => [r.op, r.live]);
+
+        test("parada com o canal caido e transmitida de novo: o \"encerrar\" que chega depois nao derruba a live nova", async () => {
+            await startStreaming(viaServer());
+            const { live } = rt.local!.server!;
+            const sent = slowRelay();
+            relay.channels[0].close();
+            await sent();
+            stopStreaming();
+            await startStreaming(viaServer());
+            const next = rt.local!.server!.live;
+            await secondsUntil(() => relay.channels.length === 3, 10);
+            await eventually(() => received().length > 2);
+            await seconds(rig, 4);
+            assert.deepEqual(received(), [["iniciar", live], ["iniciar", next], ["encerrar", live]]);
+            assert.deepEqual([server.live, program.started.length, local()!.captureWarning], [next, 2, null]);
+        });
+
+        test("parada com o canal ainda abrindo e transmitida de novo: o \"iniciar\" da primeira nunca sai", async () => {
+            const sent = slowRelay();
+            const first = failedStart();
+            await sent();
+            stopStreaming();
+            await first;
+            await startStreaming(viaServer());
+            const { live } = rt.local!.server!;
+            await secondsUntil(() => relay.channels.length === 2, 10);
+            await seconds(rig, 4);
+            assert.deepEqual(received(), [["iniciar", live]]);
+            assert.deepEqual([server.live, local()!.captureWarning], [live, null]);
+        });
+
+        test("o servidor reinicia sem fechar o canal: a live volta sozinha, com o mesmo id", async () => {
+            await friend("peerA");
+            const mine = await onAir();
+            askToWatch("peerA");
+            serverSilent();
+            restartServer();
+            await channelOpens(2);
+            await secondsUntil(() => server.live === mine.server!.live && local()!.captureWarning === null, 10);
+            assert.equal(rt.local === mine, true);
+            assert.deepEqual([program.started.length, program.stops, invites("peerA").length], [2, [5], 2]);
+            assert.equal(relay.asked.length, 2, "a volta usa o canal que ja abriu");
+        });
+
+        test("os relays nao levam mais nada: insiste por 120 s, encerra, e nenhuma conexao sobra", async () => {
+            await onAir();
+            relay.reply = null;
+            serverSilent();
+            const waited = await secondsUntil(() => !rt.local, 150);
+            assert.ok(waited >= 120, `${waited} s`);
+            assert.equal(getState().lastError, LATE_ENDED);
+            await secondsUntil(() => pcs().every(pc => pc.connectionState === "closed"), 60);
+            const asked = pcs().length;
+            await seconds(rig, 60);
+            assert.equal(pcs().length, asked, "parou de tentar");
+            assert.ok(relay.signals.every(signal => signal.aborted));
         });
     });
 
