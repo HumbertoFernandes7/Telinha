@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// telinha-servidor recebe UMA live por WebRTC (WHIP) e repassa a quem assiste (WHEP), sem recodificar. Protótipo para a
-// rede de casa: a combinação por código, pelos mesmos relays do Telinha, vem numa etapa seguinte. Ver LEIA-ME.md.
+// telinha-servidor recebe UMA live e repassa a quem assiste, sem recodificar. Quem transmite está na lista do dono e combina
+// tudo por um canal cifrado (canal.go); no modo de teste, por HTTP. Ver LEIA-ME.md.
 package main
 
 import (
@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -36,6 +37,8 @@ type config struct {
 	modoTeste       bool          // liga o POST /mensagem, o WHIP, o WHEP e a pagina
 	prazoConectar   time.Duration // 0: o padrao
 	interfaceRede   string        // vazio: o endereço veio em -ip e não é vigiado
+	dados           string        // a pasta com a lista e a chave; vazia no modo de teste, que não tem conta
+	relays          []*url.URL    // por onde chegam os pedidos; nenhum no modo de teste
 }
 
 // prazo e quanto quem mandou a oferta tem para conectar.
@@ -48,7 +51,7 @@ func (c config) prazo() time.Duration {
 
 func leConfig(args []string, ambiente func(string) string) (config, error) {
 	var c config
-	var ip, arquivo string
+	var ip, arquivo, relays string
 	f := flag.NewFlagSet("telinha-servidor", flag.ContinueOnError)
 	f.StringVar(&ip, "ip", "", "endereço deste aparelho na rede de casa, por onde o vídeo passa (este ou -interface)")
 	f.StringVar(&c.interfaceRede, "interface", "", "no lugar de -ip: usa o IPv4 desta interface (ex.: wlan0) e sai se ele mudar, para o serviço ligar de novo no certo")
@@ -60,6 +63,8 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 	f.Float64Var(&c.liveMbps, "live-mbps", 20, "teto da live, com folga de gente")
 	f.StringVar(&c.stun, "stun", "", "servidor STUN (endereço:porta), para quem assiste de fora de casa; vazio desliga")
 	f.BoolVar(&c.modoTeste, "modo-teste", false, "liga as mensagens por POST, o WHIP, o WHEP e a página (só em 127.0.0.1)")
+	f.StringVar(&c.dados, "dados", "", "pasta feita pelo comando prepara (padrão "+pastaDados+"); não convive com -modo-teste")
+	f.StringVar(&relays, "relays", "", "relays Nostr, separados por vírgula (vazio: os mesmos do Telinha); não convive com -modo-teste")
 	f.DurationVar(&c.prazoConectar, "prazo-conectar", prazoConectar, "quanto uma oferta pode demorar a conectar (só com -modo-teste)")
 	if err := f.Parse(args); err != nil {
 		return c, err
@@ -91,6 +96,23 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 	}
 	if c.prazoConectar <= 0 || !c.modoTeste && c.prazoConectar != prazoConectar {
 		return c, errors.New("-prazo-conectar: só com -modo-teste, e maior que zero")
+	}
+	if c.modoTeste && c.dados != "" {
+		return c, errors.New("-modo-teste e -dados: no modo de teste quem tem o token faz tudo, e a lista não valeria nada")
+	}
+	if c.modoTeste && relays != "" {
+		return c, errors.New("-modo-teste e -relays: no modo de teste ninguém chega pelos relays")
+	}
+	if !c.modoTeste {
+		if c.dados == "" {
+			c.dados = pastaDados
+		}
+		if relays == "" {
+			relays = strings.Join(relaysDoTelinha, ",")
+		}
+		if c.relays, err = leRelays(relays); err != nil {
+			return c, err
+		}
 	}
 	if c.stun != "" {
 		if h, p, err := net.SplitHostPort(c.stun); err != nil || h == "" || p == "" {
@@ -155,12 +177,17 @@ func main() {
 
 func roda(c config) error {
 	_ = os.Unsetenv("TELINHA_TOKEN")
-	mux, desvio, err := abreMux(c.ip, c.portaVideo)
-	if err != nil {
+	s := &servidor{cfg: c}
+	var err error
+	if !c.modoTeste {
+		if s.portaria, err = abrePortaria(s, c.dados, time.Now); err != nil {
+			return err
+		}
+	}
+	if s.mux, s.desvio, err = abreMux(c.ip, c.portaVideo); err != nil {
 		return err
 	}
-	defer mux.Close()
-	s := &servidor{cfg: c, mux: mux, desvio: desvio}
+	defer s.mux.Close()
 	web := &http.Server{
 		Addr: c.http, Handler: s.rotas(), MaxHeaderBytes: 16 << 10,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second,
@@ -188,7 +215,10 @@ func roda(c config) error {
 	if c.modoTeste {
 		log.Printf("modo de teste: mensagens em %s, vídeo em %s:%d/udp", c.http, c.ip, c.portaVideo)
 	} else {
-		log.Printf("sem -modo-teste ninguém combina uma live: só o /estado em http://%s", c.http)
+		go s.portaria.acompanha(sinal)
+		go novoCarteiro(s.portaria).trabalha(sinal, c.relays)
+		log.Printf("só quem está na lista transmite, e chega por %d relays: vídeo em %s:%d/udp, e o /estado em http://%s",
+			len(c.relays), c.ip, c.portaVideo, c.http)
 	}
 
 	select {

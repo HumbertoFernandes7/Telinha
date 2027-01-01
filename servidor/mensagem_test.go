@@ -43,6 +43,15 @@ type respostaMsg struct {
 	Amigo    string   `json:"amigo"`
 	Resposta string   `json:"resposta"`
 	Avisos   []campos `json:"avisos"`
+
+	// so pelo canal
+	Quem      string     `json:"quem"`
+	Versao    int        `json:"versao"`
+	Dono      string     `json:"dono"`
+	Endereco  string     `json:"endereco"`
+	Liberados []liberado `json:"liberados"`
+	Pessoas   []pessoa   `json:"pessoas"`
+	Mais      bool       `json:"mais"`
 }
 
 func mensagemCrua(t *testing.T, url, token, tipo, corpo string) (int, []byte) {
@@ -83,8 +92,10 @@ func erra(t *testing.T, url, motivo, op string, mais campos) {
 }
 
 // avisos vira "que:motivo:amigo:live", na ordem em que vieram.
-func avisos(r respostaMsg) (v []string) {
-	for _, a := range r.Avisos {
+func avisos(r respostaMsg) []string { return textos(r.Avisos) }
+
+func textos(avisos []campos) (v []string) {
+	for _, a := range avisos {
 		t := fmt.Sprint(a["que"])
 		for _, k := range []string{"motivo", "amigo", "live"} {
 			if x, tem := a[k]; tem {
@@ -104,12 +115,25 @@ func pedidoIniciar(mais campos) campos {
 	return m
 }
 
-// comPrograma faz o iniciar com o programa de mentira e o liga com o que veio no "pronto".
+// comPrograma faz o iniciar com o programa de mentira.
 func comPrograma(t *testing.T, url string) (*fio, respostaMsg) {
+	t.Helper()
+	f := novoFio(t)
+	r := fala(t, url, "iniciar", pedidoIniciar(campos{"rotas": []string{f.rota().String()}}))
+	f.conecta(t, r)
+	return f, r
+}
+
+func novoFio(t *testing.T) *fio {
 	t.Helper()
 	f := &fio{programa: &programa{agora: time.Now}, fim: make(chan struct{})}
 	f.abre(t)
-	r := fala(t, url, "iniciar", pedidoIniciar(campos{"rotas": []string{f.rota().String()}}))
+	return f
+}
+
+// conecta liga o programa de mentira com o que veio no "pronto".
+func (f *fio) conecta(t *testing.T, r respostaMsg) {
+	t.Helper()
 	if r.Op != "pronto" || len(r.Rotas) == 0 {
 		t.Fatalf("iniciar: %+v", r)
 	}
@@ -139,7 +163,6 @@ func comPrograma(t *testing.T, url string) (*fio, respostaMsg) {
 		}
 	}()
 	t.Cleanup(func() { close(f.fim) })
-	return f, r
 }
 
 // oferta prepara um amigo Pion que so recebe video.
@@ -560,7 +583,12 @@ func TestMensagemNaoConectou(t *testing.T) {
 	_, o := ofertaDeAmigo(t, "H265r")
 	fala(t, url, "entrar", campos{"amigo": "ana", "oferta": o})
 	espera(t, "a vaga sair", 3*time.Second, func() bool { return lugares(s) == 0 })
-	if v := avisos(fala(t, url, "estado", nil)); !slices.Equal(v, []string{"amigoSaiu:caiu:ana"}) {
+	var v []string // a vaga sai antes de o aviso ser guardado
+	espera(t, "o aviso", 3*time.Second, func() bool {
+		v = append(v, avisos(fala(t, url, "estado", nil))...)
+		return len(v) > 0
+	})
+	if !slices.Equal(v, []string{"amigoSaiu:caiu:ana"}) {
 		t.Errorf("avisos: %v", v)
 	}
 }

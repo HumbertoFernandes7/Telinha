@@ -62,8 +62,8 @@ MemoryMax=160M
 MemorySwapMax=0
 TasksMax=64
 LimitCORE=0
-# os arquivos dele têm poucos KB
-LimitFSIZE=1M
+# o maior arquivo é o de quem usa o Telinha: uns 5 MB com 20 mil pessoas
+LimitFSIZE=16M
 
 [Install]
 WantedBy=multi-user.target

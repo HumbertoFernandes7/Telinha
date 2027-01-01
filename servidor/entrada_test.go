@@ -1004,7 +1004,7 @@ func liveUDP(t *testing.T) (*servidor, string, *live, *fio) {
 		}
 	}
 	f.abre(t)
-	l, k, err := s.inicia([]netip.AddrPort{f.rota()}, h265Programa)
+	l, k, err := s.inicia(titular{}, novoID(), []netip.AddrPort{f.rota()}, h265Programa)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1221,7 +1221,7 @@ func TestProgramaDaTchau(t *testing.T) {
 func TestProgramaVaga(t *testing.T) {
 	t.Parallel()
 	s, url, l, f := liveUDP(t)
-	if _, _, err := s.inicia(nil, h265Programa); !errors.Is(err, errOcupado) {
+	if _, _, err := s.inicia(titular{}, novoID(), nil, h265Programa); !errors.Is(err, errOcupado) {
 		t.Errorf("segunda live do programa: %v", err)
 	}
 	if codigo, _, _ := negocia(t, comVideo(t), url+"/whip"); codigo != http.StatusConflict {
@@ -1235,7 +1235,7 @@ func TestProgramaVaga(t *testing.T) {
 	if codigo, _, _ := negocia(t, comVideo(t), url+"/whip"); codigo != http.StatusCreated {
 		t.Errorf("WHIP depois de encerrar: %d", codigo)
 	}
-	if _, _, err := s.inicia(nil, h265Programa); !errors.Is(err, errOcupado) {
+	if _, _, err := s.inicia(titular{}, novoID(), nil, h265Programa); !errors.Is(err, errOcupado) {
 		t.Errorf("programa com o WHIP no ar: %v", err)
 	}
 	if n := sessoes(s); n != 0 {

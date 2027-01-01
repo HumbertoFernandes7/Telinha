@@ -91,11 +91,11 @@ func TestChavesTrocadas(t *testing.T) {
 	s.tem(t, "a velha saiu", "k1", 0, 2)
 
 	// e a prova assinada pela nova passa do começo ao fim
-	c := &conferente{pode: func(string) bool { return true }, chaves: s.c.para, agora: time.Now}
-	if id, err := c.confere(k2.prova(idAna, impAna, nil), idAna, impAna, nil); id != idAna || err != nil {
+	c := novoConferente(func(string) bool { return true }, s.c.para, time.Now)
+	if id, err := c.confere(k2.prova(idAna, impAna, nil), idAna, impAna); id != idAna || err != nil {
 		t.Fatal(id, err)
 	}
-	_, err := c.confere(k1.prova(idAna, impAna, nil), idAna, impAna, nil)
+	_, err := c.confere(k1.prova(idAna, impAna, nil), idAna, impAna)
 	quer(t, "assinada pela que saiu", err, errSemChaves)
 }
 

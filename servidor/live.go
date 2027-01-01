@@ -60,7 +60,14 @@ type servidor struct {
 	mu   sync.Mutex // troca da live e entrada/saída de espectador
 	live *live
 
-	balcao balcao // o que as mensagens de quem transmite guardam
+	balcao   balcao    // o que as mensagens de quem transmite guardam
+	portaria *portaria // quem chega pelos relays; nil no modo de teste
+}
+
+func (s *servidor) noAr() *live {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.live
 }
 
 // entrada e por onde o video chega: o programa de captura (entradaUDP) ou o WHIP (entradaRTC).
@@ -116,10 +123,15 @@ func (n *numeracao) saiu(seq uint16, hora uint32, agora time.Time) {
 	}
 }
 
+// titular é de quem é a live: a conta COM aquele certificado, e não o canal, que cai e volta. Vazio no modo de teste, que não
+// tem conta.
+type titular struct{ conta, certificado string }
+
 // live é uma transmissão no ar: uma entrada e N saídas.
 type live struct {
-	s      *servidor
-	id     string
+	s *servidor
+	titular
+	id     string  // a do programa tem o nome que o plugin sorteou
 	ent    entrada // escrita uma vez, antes de a live aparecer para os outros
 	video  formato
 	audio  *formato
@@ -250,10 +262,10 @@ func (s *servidor) transmite(oferta string) (id, resposta string, err error) {
 }
 
 // inicia poe no ar uma live do programa de captura. As chaves vao para ele por quem pediu a live.
-func (s *servidor) inicia(rotas []netip.AddrPort, video formato) (*live, chaves, error) {
+func (s *servidor) inicia(de titular, nome string, rotas []netip.AddrPort, video formato) (*live, chaves, error) {
 	k, agora := novasChaves(), time.Now()
 	e := novaEntrada(k, rotas, agora)
-	l := &live{s: s, id: novoID(), ent: e, video: video, inicio: agora, fim: make(chan struct{})}
+	l := &live{s: s, titular: de, id: nome, ent: e, video: video, inicio: agora, fim: make(chan struct{})}
 	l.lista.Store(&[]*espectador{})
 	somaSeq, somaHora := l.numera.assume(agora)
 	l.seq.comecou, l.seq.maior = true, somaSeq-1 // a sessao comeca no 0: o que faltar antes do primeiro a chegar e perda
@@ -292,7 +304,7 @@ func (l *live) encerra(motivo string) {
 		todos := l.espectadores()
 		l.lista.Store(&[]*espectador{})
 		// ainda com a trava: um "iniciar" que ache a vaga livre ja os encontra na fila, e os limpa
-		l.s.avisa("encerrada", "motivo", motivo)
+		l.avisa("encerrada", "motivo", motivo)
 		l.s.avisa("mudou", "live", "")
 		l.s.mu.Unlock()
 		close(l.fim)
@@ -362,7 +374,7 @@ func (s *servidor) entra(oferta string, quem identidade) (id, resposta string, e
 			if !e.conectado.Swap(true) {
 				log.Printf("espectador %.6s conectado", e.id)
 				if e.amigo != "" {
-					l.s.avisa("amigoEntrou", "amigo", e.amigo)
+					l.avisa("amigoEntrou", "amigo", e.amigo)
 				}
 				l.avisaTeto()
 				l.pedeQuadroCompleto()
@@ -496,7 +508,7 @@ func (l *live) despede(e *espectador, motivo string) {
 		motivo = saiuCaiu
 	}
 	if e.amigo != "" {
-		l.s.avisa("amigoSaiu", "amigo", e.amigo, "motivo", motivo)
+		l.avisa("amigoSaiu", "amigo", e.amigo, "motivo", motivo)
 	}
 }
 

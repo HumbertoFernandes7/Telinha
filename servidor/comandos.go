@@ -21,7 +21,7 @@ const pastaDados = "/var/lib/telinha-servidor"
 const ajudaComandos = `comandos do dono, no aparelho do servidor:
   telinha-servidor prepara -dono <ID>        cria a chave e a lista, e mostra o endereço
   telinha-servidor endereco [-novo]          mostra o endereço, ou troca por outro
-  telinha-servidor lista                     quem pode usar
+  telinha-servidor lista                     quem pode usar, e quem usa o Telinha
   telinha-servidor liberar <ID> <nome>
   telinha-servidor remover <ID>
   telinha-servidor dono <ID>                 passa o servidor para outra pessoa
@@ -73,10 +73,7 @@ func comando(args []string, saida io.Writer, usuario int) error {
 		k, err := prepara(*pasta, dono)
 		return mostraEndereco(saida, k, err)
 	}
-	l, err := abreAcesso(*pasta)
-	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("não há servidor preparado em %s: use o comando prepara, ou diga a pasta com -dados", *pasta)
-	}
+	l, err := abrePreparada(*pasta)
 	if err != nil {
 		return err
 	}
@@ -90,7 +87,8 @@ func comando(args []string, saida io.Writer, usuario int) error {
 		}
 		return mostraEndereco(saida, k, err)
 	case "lista":
-		texto = escreveLista(l.lista())
+		a := l.lista()
+		texto = escreveLista(a) + escrevePessoas(*pasta, a.Dono, time.Now())
 	case "liberar":
 		texto = "já estava na lista"
 		if mudou, err = l.libera(resto[0], strings.Join(resto[1:], " "), time.Now()); mudou {
@@ -115,6 +113,14 @@ func comando(args []string, saida io.Writer, usuario int) error {
 	}
 	_, err = fmt.Fprintln(saida, texto)
 	return err
+}
+
+func abrePreparada(pasta string) (*acesso, error) {
+	l, err := abreAcesso(pasta)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("não há servidor preparado em %s: use o comando prepara, ou diga a pasta com -dados", pasta)
+	}
+	return l, err
 }
 
 // prepara cria o que falta e nunca troca o que já existe: outra chave mudaria o endereço de todo mundo.

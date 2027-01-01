@@ -1,8 +1,8 @@
 # Telinha: servidor da live (protótipo)
 
-Recebe **uma** live por WebRTC e repassa para alguns amigos, sem recodificar. Quem transmite manda uma cópia só.
-Protótipo para a rede de casa: a combinação é por HTTP (WHIP para transmitir, WHEP para assistir). O encontro por
-código, pelos relays do Telinha, vem numa etapa seguinte.
+Recebe **uma** live e repassa para alguns amigos, sem recodificar. Quem transmite manda uma cópia só. Ele está na lista do dono
+e chega pelos relays do Telinha, de qualquer lugar. No modo de teste não há lista, e a combinação é por HTTP (WHIP para
+transmitir, WHEP para assistir).
 
 ## Compilar
 
@@ -22,7 +22,8 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../
 ./telinha-servidor -ip 192.168.0.110 -token-arquivo token -modo-teste
 ```
 
-Sem `-modo-teste` só o `/estado` responde: as mensagens, o WHIP, o WHEP e a página não existem.
+Sem `-modo-teste` vale a lista de [quem pode usar](#quem-pode-usar), que precisa estar preparada, e por HTTP só o `/estado`
+responde: as mensagens, o WHIP, o WHEP e a página não existem.
 
 `-ip` é o endereço do aparelho na rede de casa e a única porta de vídeo abre só nele (8788/udp). A combinação fica em
 `127.0.0.1:8787`, que só o próprio aparelho alcança. Para usar do PC, abra um túnel e deixe a janela aberta:
@@ -47,13 +48,15 @@ node teste/ponte.mjs servidor.log ssh -T usuario@192.168.0.110 "./telinha-servid
 | `-stun` | vazio | servidor STUN (`endereço:porta`), para quem assiste de fora de casa |
 | `-http`, `-porta-video` | `127.0.0.1:8787`, 8788 | `0.0.0.0` é recusado; `-` (só com `-modo-teste`) fala pela entrada e saída do programa |
 | `-modo-teste` | desligado | liga as mensagens, o WHIP, o WHEP e a página; exige `-http` em `127.0.0.1` ou `-` |
+| `-dados` | `/var/lib/telinha-servidor` | pasta feita pelo comando `prepara`; não convive com `-modo-teste` |
+| `-relays` | os 8 do Telinha | outros relays Nostr (`wss://`), separados por vírgula; não convive com `-modo-teste` |
 | `-prazo-conectar` | 15s | quanto uma oferta pode demorar a conectar, só com `-modo-teste` (resposta copiada à mão: `180s`) |
 
 O teto de quem transmite é o total, menos uns 10% de cabeçalhos, dividido por quem assiste (3 = 13,6 Mbps, 4 = 10,2). Se
 ficaria abaixo de 8 Mbps, o próximo é recusado. Ele também desce com a perda (ver Internet ruim). O token também pode vir em `TELINHA_TOKEN`; ele nunca aparece no log.
 
 Com `-stun`, a resposta leva também o endereço público, pela mesma porta UDP: nada se abre no roteador. Não resolve
-roteador com NAT simétrico. Quem está de fora precisa de um STUN do lado dele, e a combinação ainda não chega lá fora.
+roteador com NAT simétrico. Quem está de fora precisa de um STUN do lado dele.
 
 ## Internet ruim
 
@@ -79,35 +82,62 @@ por perda; `perda_entrada_pct` é a de quem transmite; em cada amigo, `perda_pct
 ## Ligado junto com o aparelho
 
 A pasta `instalacao` transforma o servidor num serviço (systemd e nftables), com usuário próprio. Copie os arquivos dela e o
-programa para uma pasta do aparelho e rode `sudo sh instalar.sh`. Repetir atualiza, e o programa de antes fica em
-`/usr/local/lib/telinha-servidor/anterior`.
+programa para uma pasta do aparelho e rode `sudo sh instalar.sh <ID do dono>`. O ID é só na primeira vez, que cria a chave e a
+lista. Repetir atualiza, e o programa de antes fica em `/usr/local/lib/telinha-servidor/anterior`.
 
-- **Disco:** ele só enxerga o próprio programa e o endereço do DNS, e não grava nada.
-- **Rede:** a `63_telinha_servidor.nft` vale só para o usuário dele. Passam o vídeo pela 8788 e o DNS. O próprio aparelho, o
-  roteador e a rede de casa ficam fora, menos as portas altas UDP, porque quem transmite pode estar na mesma casa.
+- **Disco:** ele só enxerga o próprio programa, o endereço do DNS e os certificados da internet, e só grava na pasta dele,
+  `/var/lib/telinha-servidor`.
+- **Rede:** a `63_telinha_servidor.nft` vale só para o usuário dele. Passam o vídeo pela 8788, o DNS e a saída pela 443 (os relays
+  e as chaves do Discord). O próprio aparelho, o roteador e a rede de casa ficam fora, menos as portas altas UDP, porque quem
+  transmite pode estar na mesma casa.
 - **Endereço:** `-interface wlan0` no lugar de `-ip`. Se o roteador trocar o IP, ele sai e liga de novo no certo.
-- **Do PC, sem túnel:** `instalacao/ponte.py` faz no aparelho o outro lado da `teste/ponte.mjs`. Fechar a ponte não desliga
-  mais o servidor.
 
 Estado: `systemctl status telinha-servidor` e `journalctl -u telinha-servidor`.
 
-## Mensagens (modo de teste)
+## Mensagens
 
-`POST /mensagem`, com o token e `Content-Type: application/json`, até 32 KB:
-`{"v":1,"n":7,"op":"iniciar",…}`. Operações: `estado`, `iniciar`, `entrar`, `tirar`, `encerrar`. A resposta repete o
-`n`, vem com 200 mesmo quando `op` é `erro`, e traz em `avisos` o que aconteceu desde a anterior. Sem mensagem por 15 s,
-a live de um `iniciar` acaba.
+Um JSON de até 32 KB: `{"v":1,"n":7,"op":"iniciar",…}`. A resposta repete o `n`; recusado, `op` é `erro` e `motivo` diz por quê.
+Operações: `estado`, `iniciar`, `entrar`, `tirar`, `encerrar`. Sem mensagem de quem transmite por 15 s, a live acaba.
+
+- **Pelo canal** (`telinha-live`, um canal de dados WebRTC): ao abrir, o servidor manda um `oi`; os avisos vêm na hora. Só o
+  dono pode `lista`, `liberar`, `remover` e `trocarEndereco`. Quem usa o Telinha vem em partes: com `"mais":true` na resposta, a
+  seguinte é `{"op":"lista","depois":"<último ID>"}`. `entrar`, `tirar` e `encerrar` dizem em `live` de qual falam: se não é a que
+  está no ar, a resposta é `semLive`. Cada pessoa tem até 4 canais abertos (o quinto fecha o mais parado), e quem não lê o que
+  recebe perde o canal.
+- **No modo de teste:** `POST /mensagem`, com o token e `Content-Type: application/json`. A resposta vem com 200 mesmo no
+  `erro`, e traz em `avisos` o que aconteceu desde a anterior.
+
+O canal abre com um pedido só, o `ligar`, que passa pelos relays cifrado para este servidor: leva a prova de quem é e a oferta
+da conexão, e volta a resposta ou o motivo. Fora ele, por lá só passa o `uso`, de [quem usa o Telinha](#quem-usa-o-telinha). Quem
+pede repete o pedido, e ouve a mesma resposta no máximo 4 vezes. Até 8 pedidos esperam o canal abrir. Com os lugares tomados, quem
+chega fica com o de quem já espera há 3 s, e se todos forem mais novos que isso ouve `muitosPedidos`.
 
 ## Quem pode usar
 
-Ainda não vale para as lives: por enquanto só os comandos existem. O servidor vai saber quem é a pessoa pela prova
-assinada do Discord, e só aceitar quem está nesta lista. Os comandos mexem nos arquivos de `/var/lib/telinha-servidor`
-(outra pasta: `-dados <pasta>`, logo depois do nome do comando):
+Sem `-modo-teste`, só transmite quem está nesta lista. O servidor sabe quem é a pessoa pela prova assinada do Discord, e
+combina a live com ela por um canal cifrado, com as mesmas mensagens de cima. A live é da conta naquele PC: outra conta, ou a
+mesma em outro PC, não mexe nela. Quem assiste não precisa estar na lista.
+
+Os pedidos chegam por 8 relays públicos, os mesmos do Telinha. O servidor é que liga neles (TCP 443): nenhuma porta se abre para
+isso, e basta um no ar. Eles só servem para ligar: se todos caírem, a live e quem assiste continuam. O log diz quando um
+conecta ou cai.
+
+O endereço (`TL1-…`) não é segredo, porque quem não está na lista não usa. Mas um estranho que o tenha pode mandar pedidos
+falsos. O limite de pedidos é de cada relay, e nunca de uma pessoa: o ID dela é público, e qualquer um gastaria a vez dela.
+Para calar alguém ele precisa encher todos os relays sem parar. As provas são conferidas uma de cada vez, com uma folga para o
+vídeo entre elas: no meio de uma enxurrada, ligar demora cerca de 1 s a mais. Com a live no ar, um relay que traga mais de 1000
+mensagens ou 2 MB em 10 s fica de fora por 5 min. Saem no máximo 4 ao mesmo tempo (ou a metade, com menos de 8); os outros
+esperam os 10 s acabarem. Se o log disser que há pedidos sem resposta e ninguém conseguir ligar, troque o endereço
+(`endereco -novo`) e passe o novo a quem está na lista.
+
+Os comandos mexem nos arquivos de `/var/lib/telinha-servidor` (outra pasta: `-dados <pasta>`, logo depois do nome do comando).
+Com o servidor ligado, o que eles mudam passa a valer em uns 2 s: quem sai perde a live e o canal, e trocar o endereço não
+derruba quem já está no canal.
 
 ```sh
 telinha-servidor prepara -dono <ID>      # uma vez só: cria a chave e a lista, e mostra o endereço
 telinha-servidor endereco [-novo]        # mostra o endereço, ou troca por outro
-telinha-servidor lista
+telinha-servidor lista                   # e também quem usa o Telinha
 telinha-servidor liberar <ID> <nome>
 telinha-servidor remover <ID>
 telinha-servidor dono <ID>               # passa o servidor para outra pessoa
@@ -119,6 +149,25 @@ seguiria com a lista velha. A pasta é só dele (`chmod 700`); se ela ainda não
 
 `acesso.json` pode ser editado à mão. Com um erro nele o servidor não liga; já ligado, continua com a última lista boa e
 os comandos recusam mudar até ele ser consertado.
+
+## Quem usa o Telinha
+
+Para o dono escolher quem liberar sem ter de procurar em todos os amigos, o servidor anota quem usa o Telinha. Uma vez por dia o
+Telinha de quem autorizou o aplicativo no Discord manda um `uso`, cifrado como o `ligar` e com a mesma prova de quem é. Ele vale
+para todo mundo, e anotar não libera ninguém. Cada pessoa é atendida até 5 vezes por dia; depois disso ouve `muitosPedidos`.
+
+- **O que fica guardado**, em `pessoas.json`: o ID do Discord, o nome de usuário e o dia do último uso (no horário de Brasília). Não
+  fica o endereço de internet, a hora, a call, a live, a versão nem os amigos. O log não diz ID nem nome.
+- **Por quanto tempo:** sem prazo, e ninguém sai sozinho. Cabem 20.000, só para o disco não encher: cheio, quem é novo não entra,
+  e o log diz isso uma vez por dia.
+- **Quem vê:** só o dono, na configuração do Telinha e no comando `lista`.
+- **Apagar alguém:** desligue o servidor, tire a pessoa do arquivo (e a vírgula que sobrar antes do `]`) e ligue de novo. Com ele
+  ligado, quem usasse o Telinha enquanto você edita sumiria junto. Se a pessoa usar o Telinha de novo, ela volta.
+
+O nome é o que o Telinha da pessoa disse: confira o ID antes de liberar alguém pelo terminal. Com `pessoas.json` estragado o
+servidor liga do mesmo jeito: recomeça a lista vazia e guarda o arquivo como `pessoas.json.ruim` (o seguinte, `.ruim2`, e assim
+por diante). O histórico está ali. Para recuperar, desligue o servidor, conserte o `.ruim` e junte as pessoas dele às do
+`pessoas.json` atual, cada ID uma vez só. Pôr um no lugar do outro apagaria quem entrou depois.
 
 ## Provar o caminho, sem o Discord
 
