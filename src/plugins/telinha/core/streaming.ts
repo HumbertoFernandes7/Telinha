@@ -600,13 +600,17 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         // (onlyVp9)
         let onlyVp9 = false;
         // tela: o limite da qualidade pode deixa-la impar (1360x768 em 720p = 1275x720), e o getSettings() agora ainda diz o
-        // tamanho pedido (1280x720). Vale o do 1o quadro; sem ele, o getSettings() (e o checkCaptureSize, de rede)
+        // tamanho pedido (1280x720). Vale o do 1o quadro; sem ele, na duvida o acerto liga (o quadro que ja serve passa intacto)
         const real = texture && kind === "screen" ? await firstFrameSize(video) : null;
+        // mudar a qualidade sem parar: o Chromium reaproveita a captura aberta, e o limite dela continua valendo (720p → 1080p
+        // segue em 1280x720, e ainda pode ficar impar). Conta o menor dos dois
+        const before = onAir?.source.id === source.id ? onAir.limit : undefined;
+        const limit = before && before.height < profile.height ? before : { width: profile.width, height: profile.height };
         if (texture) {
-            const size = real ?? video.getSettings();
-            const odd = oddSize(size.width, size.height);
-            if (kind === "window" || (real ? !screenGoesDirect(real, profile) : odd)) {
-                even = await startEvenTrack(video, undefined, real ? screenMultiple(real, profile) : undefined);
+            const { width = 0, height = 0 } = real ?? video.getSettings();
+            const odd = oddSize(width, height);
+            if (kind === "window" || !real || !screenGoesDirect(real, limit)) {
+                even = await startEvenTrack(video, undefined, kind === "screen" ? screenMultiple({ width, height }, limit) : undefined);
                 onlyVp9 = !even && odd && gpuOnlyList() && kind === "screen";
             }
         }
@@ -658,7 +662,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         if (previous) stopCapture(previous, "trocando de fonte");
 
         const local: LocalCapture = {
-            stream: made ? new MediaStream([made, ...stream.getAudioTracks()]) : stream, captureTrack: video, copy, even, onlyVp9,
+            stream: made ? new MediaStream([made, ...stream.getAudioTracks()]) : stream, captureTrack: video, copy, even, onlyVp9, limit,
             source: { ...source }, quality: opts.quality, info, startedAt: Date.now(), viewers: new Set(),
             access: access.access, password: access.password
         };

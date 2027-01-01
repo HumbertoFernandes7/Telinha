@@ -314,6 +314,28 @@ describe("acerto do tamanho: quando liga", () => {
         });
     }
 
+    test("subir de 720p para 1080p sem parar: o limite de 720p da captura reaproveitada ainda vale, a peça segue ligada e a live não para", async () => {
+        fake.firstFrame = { width: 1280, height: 720 };
+        await start(1280, 720, screenOptions({ quality: "720p60" }));
+        // entra depois da troca: com um envio que ainda nao mandou video, a troca espera (recaptureLock)
+        await start(1920, 1080, screenOptions({ quality: "1080p60" }));
+        assert.deepEqual([rt.local!.quality, rt.local!.even?.multiple, rt.local!.limit], ["1080p60", 8, { width: 1280, height: 720 }]);
+        const v = await watcher("sobe", H265);
+        resizeCapture(1280, 720);
+        await seconds(rig, 2);
+        resizeCapture(1275, 720);
+        await seconds(rig, 2);
+        assert.ok(rt.local?.viewers.has(v.peerId), "a live continua");
+        assert.equal(getState().lastError, null);
+        assertNeverOriginal();
+
+        // parou e começou de novo, ou foi para outra tela: o limite é só o da qualidade
+        stopStreaming("teste");
+        fake.firstFrame = { width: 1920, height: 1080 };
+        await start(1920, 1080, screenOptions({ quality: "1080p60" }));
+        assert.ok(!rt.local!.even);
+    });
+
     test("a peça não liga numa tela par que pediria uma: a live não é recusada, a captura vai direto pela placa", async () => {
         noGenerator();
         await start(1280, 720, screenOptions({ quality: "720p60" }));
@@ -349,15 +371,15 @@ describe("acerto do tamanho: quando liga", () => {
         });
     }
 
-    test("tela: sem quadro até o prazo, com erro ou sem a API, vale o getSettings, como antes; nada fica para trás", async () => {
+    test("tela: sem quadro até o prazo ou com erro, na dúvida a peça liga (o getSettings pode dizer o tamanho pedido); sem a API, direto; nada fica para trás", async () => {
         const NO_FRAME = "Captura pela placa: não deu para conferir o tamanho da tela pelo primeiro quadro";
         for (const [firstFrame, why] of [["never", `nenhum quadro em ${FIRST_FRAME_MS / 1000} s`], ["error", "fake read failed"], ["ended", "a captura acabou"]] as const) {
-            for (const [width, height, on] of [[1280, 720, false], [1275, 720, true]] as const) {
+            for (const [width, height, quality, multiple] of [[1280, 720, "720p60", 8], [1275, 720, "720p60", 8], [1920, 1080, "1080p60", 12], [2560, 1440, "1440p60", 8]] as const) {
                 fake = Object.assign(fakeCopyEnv(), { script: fake.script });
                 setCaptureCopyEnvForTests(fake.env);
                 fake.firstFrame = firstFrame;
                 const since = logMark();
-                const pending = start(width, height, screenOptions());
+                const pending = start(width, height, screenOptions({ quality }));
                 for (let i = 0; i < 50 && !fake.readers.length; i++) await turns(1);
                 if (firstFrame === "never") {
                     await rig.clock.tickAsync(FIRST_FRAME_MS - 1);
@@ -367,7 +389,7 @@ describe("acerto do tamanho: quando liga", () => {
                 await pending;
                 assertReadClosed(0);
                 assert.ok(since().includes(`${NO_FRAME} (${why})`), since().join("\n"));
-                assert.equal(!!rt.local!.even, on, `${firstFrame} ${width}x${height}`);
+                assert.equal(rt.local!.even?.multiple, multiple, `${firstFrame} ${width}x${height}`);
                 stopStreaming();
             }
         }

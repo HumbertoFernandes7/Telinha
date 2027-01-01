@@ -91,6 +91,8 @@ export interface LocalCapture {
     even?: EvenTrack | null;
     /** tela cujos quadros podem chegar impares, sem o acerto (even): so o VP9 escolhido na mao pode ir (streaming.ts → sendTo) */
     onlyVp9?: boolean;
+    /** o menor limite de qualidade com que a captura desta fonte pode ter sido aberta (streaming.ts → startStreaming) */
+    limit?: { width: number; height: number; };
     source: CaptureSource;
     quality: Quality;
     info: StreamInfo;
