@@ -55,6 +55,7 @@ import { isHardwareEncoder } from "./quality/stats";
 import { onScreenAudioHelperProblem } from "./screenAudioChromium";
 import { gpuOnlyList, h264ProfileLevelId, type HwOnlyCodec, isH264High, isHwOnlyCodec, sameH264Profile, type VideoCodecName } from "./sdp";
 import { SendTrace } from "./sendTrace";
+import { openServerLive } from "./server/live";
 import { formatDuration } from "./statsLog";
 import {
     dualGpuTipFor, gpuFullNotice, h265StuckRecord, type HwOnlyFailure, mutedNotice, noteHighFailed, noteHwOnlyFailed, noteHwOnlySendFailure, noteStreamStarting, noteStuckEncoder, onStreamStopped,
@@ -291,6 +292,8 @@ const codecRequestAt = new Map<PeerId, number>();
 let starting = false;
 /** startStreaming trocando a captura no ar: quem pede para assistir ate a troca acabar (sendTo espera; null = nao) */
 let deferredJoins: Set<PeerId> | null = null;
+/** a live pelo servidor que esta abrindo (startServerLive): sair da sala ou parar desiste dela */
+let serverStart: AbortController | null = null;
 let extras: CaptureExtras | null = null;
 let tickCount = 0;
 
@@ -515,6 +518,11 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         // o nome fica no log local; no diagnostico compartilhado sai como "[janela]" (log.ts → maskPrivate). Tela inteira
         // ("Tela 1"): so a linha abaixo, que a regra da linha da captura ja cobre
         if (kind === "window") notePrivateTitle(source.name);
+        // no ar o caminho nao muda: trocar a fonte de uma live pelo servidor ja parou no qualityLockOf
+        if (!onAir && opts.via === "server") {
+            await startServerLive(source, kind, opts, chosenAccess);
+            return;
+        }
 
         // Nada de await longo entre o clique e o getDisplayMedia: a busca do PID para o audio roda no
         // main em paralelo e o handler espera por ela (ver native.ts). Tela inteira com audio: a pergunta do som pelo
@@ -741,6 +749,33 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
     }
 }
 
+/** Live nova pelo servidor (core/server/live.ts): a captura e a imagem sao do programa dela, entao nada da captura daqui roda. */
+async function startServerLive(source: CaptureSource, kind: "screen" | "window", { quality, withAudio }: StreamOptions, chosenAccess: AccessChoice | null) {
+    log.info(`Iniciando transmissão: ${kind === "screen" ? "tela" : "janela"} "${source.name}" em ${quality} ${withAudio ? "com" : "sem"} áudio, pelo servidor`);
+    serverStart = new AbortController();
+    try {
+        await openServerLive({ source, kind, quality, withAudio: !!withAudio, signal: serverStart.signal }, {
+            started(started, notice) {
+                const local: LocalCapture = { ...started, qualityLock: QUALITY_LOCK_SERVER, ...(chosenAccess ?? { access: "all", password: null }) };
+                rt.local = local;
+                setLastError(notice);
+                const { info } = local;
+                log.info(`Transmitindo ${info.width}x${info.height} @ ${info.fps} fps${info.hasAudio ? " com áudio" : ""} pelo servidor · quem pode assistir: ${ACCESS_LABEL[local.access]}`);
+                sendPresence();
+                publish();
+            },
+            reply,
+            remove: removeFrom,
+            ended(reason, text) {
+                stopStreaming(reason);
+                setLastError(text ?? captureEndedText(kind)?.message ?? CAPTURE_ENDED_TEXT);
+            }
+        });
+    } finally {
+        serverStart = null;
+    }
+}
+
 /**
  * Inicio da transmissao com o AV1 fixado que este PC nao pode mandar agora (codec.ts → whyNoHwOnlyHere: a placa nao
  * codifica AV1, o WebRtcAV1HWEncode nao ligou nesta partida, a sonda nao passou...): cada espectador vai no automatico
@@ -918,11 +953,12 @@ export function onAutoQualitySettingChanged() {
  */
 function stopCapture(local: LocalCapture, reason: string) {
     stopExtras(local);
+    local.server?.stop();
     const viewers = [...local.viewers];
     local.viewers.clear();
     for (const v of viewers) sends.delete(v);
     const healthy = viewers.filter(v => !contained(v));
-    if (rt.room && healthy.length) {
+    if (rt.room && healthy.length && hasTracks(local)) {
         try {
             rt.room.removeStream(local.stream, { target: healthy });
         } catch (e) {
@@ -945,7 +981,10 @@ function stopCapture(local: LocalCapture, reason: string) {
 
 export function stopStreaming(reason = "parada pelo usuário") {
     const { local } = rt;
-    if (!local) return;
+    if (!local) {
+        serverStart?.abort("A transmissão foi parada antes de começar.");
+        return;
+    }
     stopCapture(local, reason);
     // quem esperava a sonda da placa para assistir (waitForProbe) nao espera mais
     for (const peerId of [...probeWaits.keys()]) endProbeWait(peerId);
@@ -1475,6 +1514,8 @@ function carryCodecs(viewers: readonly PeerId[]): Map<PeerId, CarriedCodec> {
 export const QUALITY_LOCK_STARTING = "A qualidade pode mudar assim que o vídeo começar a sair para todos (alguns segundos)";
 /** quality lock: um envio contido (containStuck: a placa travou, esta cheia, ou o video parou no meio) */
 export const QUALITY_LOCK_STUCK = "Um envio ficou parado na placa de vídeo: a qualidade só pode mudar depois de reiniciar o Discord";
+/** quality lock: a live pelo servidor nao troca de fonte nem de qualidade no ar */
+const QUALITY_LOCK_SERVER = "Para mudar, pare e transmita de novo.";
 
 /**
  * Por que a resolucao e o fps nao podem mudar agora; null = podem. Mudar captura de novo e desmonta o envio de cada
@@ -1488,6 +1529,7 @@ export const QUALITY_LOCK_STUCK = "Um envio ficou parado na placa de vídeo: a q
  * (no log da AMD de 31/10 elas nunca disseram), ele conta como da placa.
  */
 function qualityLockOf(local: LocalCapture): string | null {
+    if (local.server) return QUALITY_LOCK_SERVER;
     let stuck = false;
     for (const peerId of local.viewers) {
         const send = sends.get(peerId);
@@ -1617,6 +1659,10 @@ function sendTo(peerId: PeerId, carried?: CarriedCodec) {
         reply(peerId, { op: "stuck" });
         return;
     }
+    if (local.server) {
+        local.server.addViewer(peerId);
+        return;
+    }
 
     let decision = carried?.decision;
     if (!decision) {
@@ -1680,15 +1726,21 @@ function sendTo(peerId: PeerId, carried?: CarriedCodec) {
         });
 }
 
+/** Falso so na live pelo servidor sem som: nada dela vai pela conexao direta. */
+function hasTracks(local: LocalCapture) {
+    return local.stream.getTracks().length > 0;
+}
+
 function removeFrom(peerId: PeerId, reason: string) {
     const { local } = rt;
     sends.delete(peerId);
     if (!local?.viewers.delete(peerId)) return;
     qualityOf(local)?.removeViewer(peerId);
+    local.server?.dropViewer(peerId);
     if (contained(peerId)) {
         // envio travado: o removeStream travaria o Discord; so o audio para
         silenceStuck(peerId, local);
-    } else {
+    } else if (hasTracks(local)) {
         try {
             rt.room?.removeStream(local.stream, { target: peerId });
         } catch (e) {
@@ -2807,6 +2859,7 @@ export function onPeerGone(peerId: PeerId) {
     const { local } = rt;
     if (!local?.viewers.delete(peerId)) return;
     qualityOf(local)?.removeViewer(peerId);
+    local.server?.dropViewer(peerId);
     publish();
 }
 
@@ -2818,6 +2871,7 @@ export function onAdmissionLost(peerId: PeerId) {
 
 /** A sala vai ser fechada: encerra a transmissao antes (a captura nao sobrevive a troca de canal) e esquece as expulsoes. */
 export function onRoomClosing(reason: string) {
+    serverStart?.abort("Você saiu do canal de voz enquanto a transmissão começava.");
     if (rt.local) stopStreaming(reason);
     endOfStreamGuards();
     rt.blocked.clear();

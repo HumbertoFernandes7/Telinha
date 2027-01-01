@@ -20,6 +20,9 @@ import { hwAccelDiagnostics } from "./core/hwAccel";
 import { localIdentityDiagnostics } from "./core/identity";
 import { liveWeightDiagnostics } from "./core/liveWeight";
 import { refreshScreenAudioChromium, screenAudioChromiumDiagnostics } from "./core/screenAudioChromium";
+import { setServerLinkOpener } from "./core/server/availability";
+import { openTunnelLink } from "./core/server/link";
+import { serverLiveDiagnostics } from "./core/server/live";
 import { peerIdentityDiagnostics } from "./core/session";
 import { stuckEncoderDiagnostics } from "./core/stuckEncoder";
 import { refreshUpdateLog, refreshUpdateStatus, startUpdateChecks, stopUpdateChecks, updateDiagnostics } from "./core/update";
@@ -55,7 +58,7 @@ function identityDiagnostics(): string {
 const diagnostics = {
     refresh: () => Promise.all([refreshUpdateStatus(), refreshUpdateLog(), refreshGpuCapture(), refreshAv1Flag(), refreshScreenAudioChromium()]).catch(() => null),
     format: () => `${formatDiagnostics()}\n${updateDiagnostics()}\n${identityDiagnostics()}\n${stuckEncoderDiagnostics()}\n${av1FlagDiagnostics()}\n${screenAudioChromiumDiagnostics()}\n${hwAccelDiagnostics()}\n${captureBoostDiagnostics()}`
-        + `\n${liveWeightDiagnostics()}\n\n${formatVoiceTagDiagnostics()}`
+        + `\n${liveWeightDiagnostics()}${serverLiveDiagnostics()}\n\n${formatVoiceTagDiagnostics()}`
 };
 
 function copyDiagnostics() {
@@ -144,6 +147,8 @@ export default definePlugin({
         migrateGpuCaptureSettings();
         // "Compartilhar diagnóstico": a friend who asks gets the same text as "Copiar diagnóstico"
         setDiagnosticsSource(diagnostics);
+        // "Enviar por": o seletor de fonte e a live pelo servidor falam com ele por aqui
+        setServerLinkOpener(openTunnelLink);
         startNotices();
         startSounds();
         startUpdateNotices();

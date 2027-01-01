@@ -1,0 +1,514 @@
+/*
+ * Telinha, transmissão de tela P2P dentro do Discord
+ * Copyright (c) 2026 Humberto Fernandes
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// Transmitir pelo servidor (protocol.ts, passo 12): abre o programa (telinha-live.exe), combina a live com o servidor e liga
+// um no outro. No ar: o sinal de vida, a oferta de cada amigo e o aviso de quem transmite. Sala, aprovacao, expulsao e som
+// continuam na conexao direta (core/streaming.ts).
+//
+// Nunca metade de uma live: o que falhar no caminho fecha o programa E a live do servidor (ProgramLive.stop). Se um dos dois
+// avisos se perder, cada lado encerra sozinho em 15 s: o programa sem quem o leia ou sem servidor, o servidor sem mensagem
+// nossa ou sem programa.
+
+import { ScreenAudioHelperError, startScreenAudioCapture } from "@plugins/telinha/core/audio/screenAudio";
+import { gpuPriorityModeSetting } from "@plugins/telinha/core/captureBoost";
+import { type LocalCapture, peerLabel, publish, rt, setLastError } from "@plugins/telinha/core/context";
+import { setDiscordGpuBoost } from "@plugins/telinha/core/discordGpuBoost";
+import { errorText, log } from "@plugins/telinha/core/log";
+import { getNative } from "@plugins/telinha/core/nativeApi";
+import { splitQuality } from "@plugins/telinha/core/quality/choice";
+import { onScreenAudioHelperProblem } from "@plugins/telinha/core/screenAudioChromium";
+import { type ServerErrorReason, type ServerViewerMessage, STREAM_KIND_AUDIO, type WatchReplyMessage } from "@plugins/telinha/protocol";
+import { settings } from "@plugins/telinha/settings";
+import type { CaptureSource, PeerId, Quality } from "@plugins/telinha/types";
+
+import { openServerLink, SERVER_START_ERRORS, serverSendSupported } from "./availability";
+import { SERVER_KBPS } from "./rates";
+import { type LiveEvent, ServerError, type ServerLink, type ServerLive, type ServerMotivo, type ServerNotice, type ServerOffer, type ServerReply } from "./types";
+import { setServerHandlers } from "./wire";
+
+/** do clique ate desistir */
+const START_MS = 12_000;
+/** do "connect" ate o programa falar com o servidor */
+const CONNECT_MS = 5000;
+/** o programa conta os numeros dele 1 vez por segundo: a leitura volta antes disto e serve de relogio */
+const READ_MS = 1000;
+const ALIVE_MS = 2000;
+/** o servidor encerra a live de quem ficou este tempo sem falar com ele */
+const SILENCE_MS = 15_000;
+/** segundos de leitura numa linha do log e no aviso de quadros */
+const WINDOW = 10;
+/** quadros por segundo da captura abaixo disto: a tela esta parada, e o programa so repete a ultima imagem */
+const STILL_FPS = 5;
+/** o encoder levando mais que isto por quadro nao chega a 60 por segundo */
+const SLOW_ENCODE_MS = 16;
+
+type Ended = "server" | "program" | "source";
+
+const ENDED_TEXT: Record<Ended, string | null> = {
+    server: "O servidor da live parou de responder e a transmissão parou. Transmita de novo e escolha \"Direto do meu PC\".",
+    program: "O programa da live parou e a transmissão parou. Transmita de novo e escolha \"Direto do meu PC\".",
+    source: null
+};
+const RETRYING_TEXT = "A conexão com o servidor caiu. Tentando de novo…";
+
+const REFUSED_OFFER: Partial<Record<ServerMotivo, ServerErrorReason>> = { cheio: "full", semBanda: "full", codec: "codec", semResposta: "wait", muitosPedidos: "wait" };
+const LEFT_OUT = {
+    old: "o Telinha de lá é antigo. Reiniciar o Discord atualiza.",
+    codec: "a placa de vídeo de lá não abre H.265. Para incluir, transmita \"Direto do meu PC\".",
+    full: "o servidor da live está cheio."
+};
+
+export interface ServerLiveRequest {
+    source: CaptureSource;
+    kind: "screen" | "window";
+    quality: Quality;
+    withAudio: boolean;
+    /** desiste no meio da abertura; o motivo do abort e o texto do erro */
+    signal: AbortSignal;
+}
+
+export type StartedServerLive = Omit<LocalCapture, "access" | "password">;
+
+export interface ServerLiveHooks {
+    /** no ar: poe no rt.local na hora, porque o programa pode acabar no instante seguinte. `notice`: aviso para a barra */
+    started(local: StartedServerLive, notice: string | null): void;
+    /** resposta ao pedido para assistir */
+    reply(peerId: PeerId, message: WatchReplyMessage): void;
+    /** tira da live quem nao vai conseguir assistir */
+    remove(peerId: PeerId, reason: string): void;
+    /** a live acabou sozinha; `text` null = a janela ou o monitor sumiu */
+    ended(reason: string, text: string | null): void;
+}
+
+type EventOf<E extends LiveEvent["ev"]> = Extract<LiveEvent, { ev: E; }>;
+
+/** Erro da abertura que ja e o texto para a tela. */
+class StartError extends Error { }
+
+/** para o "Copiar diagnóstico" */
+let lastProgram = "não abriu nesta partida";
+let lastReading = "nenhuma";
+
+/** Abre a live pelo servidor e a entrega em hooks.started. Rejeita com a frase pronta em pt-BR, com tudo ja fechado. */
+export async function openServerLive(request: ServerLiveRequest, hooks: ServerLiveHooks): Promise<void> {
+    const link = openServerLink(settings.store.liveServer, settings.store.liveServerAddress);
+    if (!link) throw new Error(SERVER_START_ERRORS.noReply);
+    await new ProgramLive(request, hooks, link).open();
+}
+
+const mean = (list: EventOf<"stats">[], key: "encoded" | "kbps" | "encodeMsAvg" | "loss") => list.reduce((sum, s) => sum + s[key], 0) / list.length;
+
+class ProgramLive implements ServerLive {
+    readonly live = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
+    pid = 0;
+
+    private readonly native = getNative();
+    private readonly viewers = new Set<PeerId>();
+    /** so o som (a imagem e do programa) */
+    private readonly stream = new MediaStream();
+    private id: number | undefined;
+    private stopped = false;
+    private onAir = false;
+
+    /** interrompe a abertura */
+    private interrupt!: (e: unknown) => void;
+    private readonly failed = new Promise<never>((_, reject) => {
+        this.interrupt = reject;
+    });
+    private failure: unknown = null;
+    private ready: EventOf<"ready"> | null = null;
+    private routes: string | null = null;
+    private connected = false;
+    /** confere de novo o que a abertura espera do programa */
+    private check: (() => void) | null = null;
+
+    /** o servidor tem (ou pode ter) a nossa live: falta mandar "encerrar" */
+    private hosted: Promise<boolean> = Promise.resolve(false);
+    /** performance.now() da ultima resposta do servidor; null = a live ainda nao comecou nele */
+    private heardAt: number | null = null;
+    private askedAt = 0;
+    private asking = false;
+    /** expulsos que o servidor ainda nao confirmou ter tirado */
+    private readonly leaving = new Set<PeerId>();
+
+    private gpuClass = "";
+    private recent: EventOf<"stats">[] = [];
+    /** os ultimos segundos com a tela em movimento */
+    private moving: EventOf<"stats">[] = [];
+    /** o programa nao ouve o servidor */
+    private silent = false;
+    /** o servidor nao respondeu ao ultimo sinal de vida */
+    private unanswered = false;
+    private slow: string | null = null;
+    private notice: string | null = null;
+
+    constructor(private readonly request: ServerLiveRequest, private readonly hooks: ServerLiveHooks, private readonly link: ServerLink) {
+        this.failed.catch(() => { });
+        link.onNotice(n => this.onNotice(n));
+    }
+
+    // #region abrir
+
+    async open() {
+        const { source, kind, quality, withAudio, signal } = this.request;
+        const { resolution, fps } = splitQuality(quality);
+        const cancel = () => this.fail(new StartError(signal.reason));
+        signal.addEventListener("abort", cancel);
+        const timers = [setTimeout(() => this.fail(new StartError(this.routes === null ? SERVER_START_ERRORS.failed : SERVER_START_ERRORS.noReply)), START_MS)];
+        try {
+            // o som abre junto com o programa: depois dele, atrasaria a live
+            const audio = withAudio ? this.openAudio() : null;
+            const started = await this.orFail(this.native.startLive({ source: source.id, maxHeight: resolution, fps, kbps: SERVER_KBPS[quality] }));
+            if (!started.ok) {
+                log.warn(`Programa da live: ${started.reason}`);
+                throw new StartError(started.problem === "source" ? this.noSourceText() : SERVER_START_ERRORS[started.problem]);
+            }
+            this.id = started.id;
+            this.pid = started.pid;
+            void this.read();
+            const ready = await this.orFail(this.until(() => this.ready));
+            const routes = await this.orFail(this.until(() => this.routes));
+            lastProgram = `${ready.encoder} em ${ready.gpu}, prioridade ${ready.gpuClass}, ${ready.srcW}x${ready.srcH} → ${ready.w}x${ready.h} @ ${ready.fps} fps`;
+            log.info(`Programa da live: ${lastProgram}`);
+            this.askRealtime();
+
+            const session = await this.orFail(this.register(ready, routes));
+            const sent = await this.orFail(this.native.sendLive(this.id, {
+                cmd: "connect", sid: session.sid, up: session.sobe, down: session.desce, upsalt: session.salSobe, downsalt: session.salDesce, routes: session.rotas.join(",")
+            }));
+            if (!sent) throw new StartError(SERVER_START_ERRORS.failed);
+            timers.push(setTimeout(() => this.fail(new StartError(SERVER_START_ERRORS.noReply)), CONNECT_MS));
+            await this.orFail(this.until(() => this.connected || null));
+            // so falta o som, que tem os prazos dele
+            for (const timer of timers) clearTimeout(timer);
+            await this.orFail(audio);
+            // falhou entre a ultima espera e aqui
+            if (this.failure) throw this.failure;
+
+            this.onAir = true;
+            this.hooks.started({
+                stream: this.stream,
+                source: { ...source },
+                quality,
+                info: { kind, title: source.name.slice(0, 200), hasAudio: this.hasAudio() && !this.notice, width: ready.w, height: ready.h, fps: ready.fps },
+                startedAt: Date.now(),
+                viewers: this.viewers,
+                server: this
+            }, this.notice);
+        } catch (e) {
+            this.stop();
+            throw new Error(this.startErrorText(e));
+        } finally {
+            signal.removeEventListener("abort", cancel);
+            for (const timer of timers) clearTimeout(timer);
+        }
+    }
+
+    private fail(e: unknown) {
+        this.failure ??= e;
+        this.interrupt(e);
+    }
+
+    private orFail<T>(work: Promise<T> | T): Promise<T> {
+        return Promise.race([this.failed, work]);
+    }
+
+    private until<T>(get: () => T | null): Promise<T> {
+        return new Promise(resolve => {
+            this.check = () => {
+                const value = get();
+                if (value !== null) resolve(value);
+            };
+            this.check();
+        });
+    }
+
+    private noSourceText() {
+        return `Não achei a ${this.request.kind === "screen" ? "tela" : "janela"} escolhida. Abra o seletor de novo.`;
+    }
+
+    private startErrorText(e: unknown): string {
+        if (e instanceof StartError) return e.message;
+        log.warn(`A live pelo servidor não abriu: ${errorText(e)}`);
+        if (e instanceof ServerError) return e.motivo === "ocupado" ? SERVER_START_ERRORS.busy : SERVER_START_ERRORS.noReply;
+        return SERVER_START_ERRORS.failed;
+    }
+
+    /** "iniciar". Sem resposta, a live pode ter comecado la: so uma recusa dispensa o "encerrar". */
+    private async register(ready: EventOf<"ready">, routes: string): Promise<Extract<ServerReply, { op: "pronto"; }>> {
+        const asked = this.link.ask("iniciar", {
+            live: this.live, largura: ready.w, altura: ready.h, fps: ready.fps, kbps: ready.kbps, rotas: routes.split(",").filter(Boolean), retoma: false, ficam: []
+        });
+        this.hosted = asked.then(() => true, e => !(e instanceof ServerError) || e.motivo === "semResposta");
+        const reply = await asked;
+        if (reply.op !== "pronto") throw new ServerError("semResposta");
+        this.heardAt = this.askedAt = performance.now();
+        return reply;
+    }
+
+    /** Sem som a live segue, com o aviso no log e na barra, como na tela inteira da live direta. */
+    private async openAudio() {
+        try {
+            const { track } = await startScreenAudioCapture({
+                sourceId: this.request.source.id,
+                onEnded: reason => {
+                    this.notice = `A transmissão continua, mas sem áudio: ${reason}.`;
+                    if (this.onAir) setLastError(this.notice);
+                }
+            });
+            if (this.stopped) track.stop();
+            else this.stream.addTrack(track);
+        } catch (e) {
+            log.warn(`${e instanceof Error ? e.message : String(e)} Transmitindo sem áudio.`);
+            if (e instanceof ScreenAudioHelperError) void onScreenAudioHelperProblem(e.helperProblem);
+        }
+    }
+
+    private hasAudio() {
+        return this.stream.getAudioTracks().length > 0;
+    }
+
+    /** "Tempo real": so o Discord consegue pedir. O que valeu aparece no gpuClass que o programa le de volta. */
+    private askRealtime() {
+        if (gpuPriorityModeSetting() !== "realtime") return;
+        void setDiscordGpuBoost(this.pid, true).then(r => {
+            if (r.ok) log.info("Programa da live: tempo real na placa de vídeo pedido ao Discord");
+            else log.warn(`Programa da live: o Discord não deu tempo real na placa de vídeo (${r.error})`);
+        });
+    }
+
+    // #endregion
+
+    // #region programa
+
+    /** Cada leitura chama a proxima sem temporizador, que o Chromium atrasa com a janela escondida (15 s sem ler encerram o programa). */
+    private async read() {
+        while (!this.stopped) {
+            const { events, ended } = await this.native.readLive(this.id!, READ_MS).catch(e => {
+                log.warn(`Programa da live: falha ao ler (${errorText(e)})`);
+                return { events: [], ended: true };
+            });
+            if (this.stopped) return;
+            for (const event of events) this.onEvent(event);
+            this.check?.();
+            if (ended) return this.end("o programa fechou sozinho", "program");
+            this.beat();
+        }
+    }
+
+    private onEvent(e: LiveEvent) {
+        switch (e.ev) {
+            case "ready":
+                this.ready = e;
+                this.gpuClass = e.gpuClass;
+                break;
+            case "routes":
+                this.routes = e.list;
+                break;
+            case "net":
+                if (e.state === "connected") this.connected = true;
+                this.silent = e.state !== "connected" && e.state !== "back";
+                log.info(`Programa da live: rede ${e.state}`);
+                this.forgetFps();
+                this.warn();
+                break;
+            case "stats":
+                this.onStats(e);
+                break;
+            case "error":
+                log.warn(`Programa da live: erro em ${e.stage} (${e.hr}): ${e.text}`);
+                // "command": uma linha nossa recusada, e ele segue. Ao abrir, essa linha e o "connect"
+                if (e.stage !== "command" || !this.onAir) this.end(`erro do programa em ${e.stage}`, "program");
+                break;
+            case "end":
+                this.end(`o programa encerrou: ${e.reason}`, e.reason === "source-closed" ? "source" : e.reason.startsWith("server-") ? "server" : "program");
+                break;
+        }
+    }
+
+    private onStats(s: EventOf<"stats">) {
+        if (s.gpuClass !== this.gpuClass) {
+            log.info(`Programa da live: prioridade na placa de vídeo ${this.gpuClass} → ${s.gpuClass}`);
+            this.gpuClass = s.gpuClass;
+        }
+        // sem falar com o servidor ele nao codifica
+        if (!this.connected || this.silent) return;
+        this.recent.push(s);
+        if (this.recent.length === WINDOW) {
+            lastReading = `${Math.round(mean(this.recent, "encoded"))} fps, ${Math.round(mean(this.recent, "kbps"))} kbps, ${mean(this.recent, "encodeMsAvg").toFixed(1)} ms por quadro, `
+                + `rede ${s.rtt} ms, perda ${mean(this.recent, "loss").toFixed(1)}%, ${s.viewers} recebendo`;
+            log.info(`Live pelo servidor: ${lastReading}`);
+            this.recent = [];
+        }
+        if (s.captured < STILL_FPS) return;
+        this.moving.push(s);
+        if (this.moving.length > WINDOW) this.moving.shift();
+        this.slow = this.moving.length === WINDOW ? this.slowText(this.ready!.fps) : null;
+        this.warn();
+    }
+
+    /** Contra os quadros PEDIDOS: com a placa cheia a captura tambem cai, e comparar com ela esconderia o problema. */
+    private slowText(wanted: number): string | null {
+        const fps = mean(this.moving, "encoded");
+        if (fps >= wanted * 0.75) return null;
+        const text = `A live está saindo a ${Math.round(fps)} de ${wanted} quadros por segundo`;
+        return mean(this.moving, "encodeMsAvg") > SLOW_ENCODE_MS ? `${text}: a placa de vídeo está cheia.` : `${text}.`;
+    }
+
+    private forgetFps() {
+        this.recent = [];
+        this.moving = [];
+        this.slow = null;
+    }
+
+    // #endregion
+
+    // #region servidor
+
+    /** O sinal de vida, no ritmo das leituras do programa. A resposta diz se a live ainda e nossa. */
+    private beat() {
+        if (this.heardAt === null) return;
+        const now = performance.now();
+        if (now - this.heardAt > SILENCE_MS) return this.end(`o servidor não respondeu por ${SILENCE_MS / 1000} s`, "server");
+        if (this.asking || now - this.askedAt < ALIVE_MS) return;
+        this.asking = true;
+        this.askedAt = now;
+        for (const peerId of this.leaving) void this.take(peerId);
+        void this.link.ask("estado").then(reply => {
+            if (reply.op !== "estado" || reply.live === this.live) return true;
+            // nao ha mais o que encerrar la: a live que estiver nele e de outro
+            this.hosted = Promise.resolve(false);
+            this.end("o servidor não tem mais esta live", "server");
+            return true;
+        }, e => e instanceof ServerError && e.motivo !== "semResposta").then(answered => {
+            this.asking = false;
+            this.unanswered = !answered;
+            if (answered) this.heardAt = performance.now();
+            this.warn();
+        });
+    }
+
+    /** So para o log: se a live acabou, o "estado" diz, na mesma resposta. */
+    private onNotice(n: ServerNotice) {
+        if (n.que === "encerrada") log.warn(`Servidor da live: live encerrada (${n.motivo})`);
+        else if (n.que === "amigoEntrou") log.info(`${peerLabel(n.amigo)} está recebendo a live pelo servidor`);
+        else if (n.que === "amigoSaiu") log.info(`${peerLabel(n.amigo)} parou de receber a live pelo servidor (${n.motivo})`);
+    }
+
+    private warn() {
+        const text = this.silent || this.unanswered ? RETRYING_TEXT : this.slow;
+        const { local } = rt;
+        if (local?.server !== this || (local.captureWarning ?? null) === text) return;
+        local.captureWarning = text;
+        publish();
+    }
+
+    private end(reason: string, why: Ended) {
+        if (this.stopped) return;
+        if (this.onAir) return this.hooks.ended(reason, ENDED_TEXT[why]);
+        log.warn(`A live pelo servidor não abriu: ${reason}`);
+        this.fail(new StartError({ server: SERVER_START_ERRORS.noReply, program: SERVER_START_ERRORS.failed, source: this.noSourceText() }[why]));
+    }
+
+    stop() {
+        if (this.stopped) return;
+        this.stopped = true;
+        void this.hosted.then(hosted => hosted ? this.link.ask("encerrar") : null).catch(() => { }).then(() => this.link.close());
+        // sem id ele ainda esta abrindo: para o que houver
+        this.native.stopLive(this.id).catch(() => { });
+        for (const t of this.stream.getTracks()) t.stop();
+    }
+
+    // #endregion
+
+    // #region amigos
+
+    addViewer(peerId: PeerId) {
+        const caps = rt.peers.get(peerId)?.presence?.caps;
+        if (caps?.hwDecode?.h265 !== true) {
+            // so quem tem caps.server conhece o "noh265"
+            this.hooks.reply(peerId, { op: "denied", reason: caps?.server ? "noh265" : "nogpu" });
+            return this.leftOut(peerId, LEFT_OUT.codec);
+        }
+        if (!caps.server) {
+            this.hooks.reply(peerId, { op: "denied", reason: "nogpu" });
+            return this.leftOut(peerId, LEFT_OUT.old);
+        }
+        this.leaving.delete(peerId);
+        this.viewers.add(peerId);
+        log.info(`Mandando ${peerLabel(peerId)} para o servidor da live`);
+        this.hooks.reply(peerId, { op: "server", live: this.live, audio: this.hasAudio() });
+        if (this.hasAudio()) this.sendAudio(peerId);
+        publish();
+    }
+
+    private sendAudio(peerId: PeerId) {
+        const { room } = rt;
+        Promise.all(room!.addStream(this.stream, { target: peerId, metadata: { kind: STREAM_KIND_AUDIO } })).then(() => {
+            // saiu enquanto o som era preparado: o removeStream da saida veio antes dele
+            if (!this.viewers.has(peerId)) room!.removeStream(this.stream, { target: peerId });
+        }).catch(e => log.warn(`Falha ao mandar o som para ${peerLabel(peerId)}: ${errorText(e)}`));
+    }
+
+    private leftOut(peerId: PeerId, why: string) {
+        const p = rt.peers.get(peerId);
+        log.warn(`${peerLabel(peerId)} ficou de fora da live pelo servidor: ${why}`);
+        setLastError(`${p?.presence?.username ?? p?.hello?.username ?? "Um amigo"} ficou de fora: ${why}`);
+    }
+
+    dropViewer(peerId: PeerId) {
+        this.leaving.add(peerId);
+        void this.take(peerId);
+    }
+
+    /** Sem resposta, o sinal de vida pede de novo: um expulso nao pode continuar vendo. */
+    private async take(peerId: PeerId) {
+        try {
+            await this.link.ask("tirar", { amigo: peerId });
+        } catch (e) {
+            if (e instanceof ServerError && e.motivo === "semResposta") return;
+        }
+        this.leaving.delete(peerId);
+    }
+
+    onOffer(peerId: PeerId, offer: ServerOffer) {
+        void this.join(peerId, offer);
+    }
+
+    private async join(peerId: PeerId, { live, n, sdp }: ServerOffer) {
+        let answer: ServerViewerMessage;
+        let reason: ServerErrorReason | null = null;
+        try {
+            const reply = await this.link.ask("entrar", { amigo: peerId, quem: rt.peers.get(peerId)?.hello?.discordUserId, oferta: sdp });
+            if (reply.op !== "entrou") throw new ServerError("semResposta");
+            answer = { op: "answer", live, n, sdp: reply.resposta };
+        } catch (e) {
+            reason = e instanceof ServerError && REFUSED_OFFER[e.motivo] || "server";
+            answer = { op: "error", live, n, reason };
+        }
+        if (this.stopped) return;
+        // saiu ou foi expulso enquanto entrava
+        if (!this.viewers.has(peerId)) return this.dropViewer(peerId);
+        rt.serverAction?.send(answer, { target: peerId }).catch(e => log.warn(`Falha ao responder ${peerLabel(peerId)}: ${errorText(e)}`));
+        if (!reason) return;
+        log.warn(`O servidor da live não aceitou ${peerLabel(peerId)} (${reason})`);
+        if (reason !== "full" && reason !== "codec") return;
+        // ele nao tenta de novo sozinho
+        this.hooks.remove(peerId, "o servidor da live não aceitou");
+        this.leftOut(peerId, LEFT_OUT[reason]);
+    }
+
+    // #endregion
+}
+
+setServerHandlers({ host: (peerId, offer) => rt.local?.server?.onOffer(peerId, offer) });
+
+/** Para o "Copiar diagnóstico"; vazio onde a live pelo servidor nao existe. */
+export function serverLiveDiagnostics(): string {
+    if (!serverSendSupported()) return "";
+    const { liveServer, liveServerAddress } = settings.store;
+    return `\nlive pelo servidor: opção ${liveServer ? "ligada" : "desligada"}; endereço preenchido: ${liveServerAddress ? "sim" : "não"}; programa: ${lastProgram}; última leitura: ${lastReading}`;
+}
