@@ -61,6 +61,28 @@ roteador com NAT simétrico. Quem está de fora precisa de um STUN do lado dele,
 `n`, vem com 200 mesmo quando `op` é `erro`, e traz em `avisos` o que aconteceu desde a anterior. Sem mensagem por 15 s,
 a live de um `iniciar` acaba.
 
+## Quem pode usar
+
+Ainda não vale para as lives: por enquanto só os comandos existem. O servidor vai saber quem é a pessoa pela prova
+assinada do Discord, e só aceitar quem está nesta lista. Os comandos mexem nos arquivos de `/var/lib/telinha-servidor`
+(outra pasta: `-dados <pasta>`, logo depois do nome do comando):
+
+```sh
+telinha-servidor prepara -dono <ID>      # uma vez só: cria a chave e a lista, e mostra o endereço
+telinha-servidor endereco [-novo]        # mostra o endereço, ou troca por outro
+telinha-servidor lista
+telinha-servidor liberar <ID> <nome>
+telinha-servidor remover <ID>
+telinha-servidor dono <ID>               # passa o servidor para outra pessoa
+```
+
+`<ID>` é o do Discord. Rode com o usuário do servidor, nunca como root: o servidor não conseguiria ler o arquivo novo e
+seguiria com a lista velha. A pasta é só dele (`chmod 700`); se ela ainda não existe, crie antes com
+`sudo install -d -m 700 -o <usuário> /var/lib/telinha-servidor`.
+
+`acesso.json` pode ser editado à mão. Com um erro nele o servidor não liga; já ligado, continua com a última lista boa e
+os comandos recusam mudar até ele ser consertado.
+
 ## Provar o caminho, sem o Discord
 
 1. No aparelho, o servidor com `-modo-teste -prazo-conectar 180s -stun stun.l.google.com:19302`. No PC, o túnel.
@@ -88,7 +110,7 @@ Ao reiniciar o codificador, continue a sequência ou refaça a conexão.
 
 ## Desinstalar
 
-Pare com Ctrl+C e apague o programa e o arquivo `token`. Ele não grava mais nada, não cria serviço e não mexe no firewall.
+Pare com Ctrl+C e apague o programa, o arquivo `token` e a pasta `/var/lib/telinha-servidor`. Ele não grava mais nada, não cria serviço e não mexe no firewall.
 
 ## Licenças
 
