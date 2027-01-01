@@ -6,7 +6,7 @@ transmitir, WHEP para assistir).
 
 ## Compilar
 
-Precisa do Go 1.26 ou mais novo. No PC, para o G5S (Linux de 64 bits ARM), no Git Bash:
+Precisa do Go 1.26.5 ou mais novo. No PC, para o G5S (Linux de 64 bits ARM), no Git Bash:
 
 ```sh
 cd servidor

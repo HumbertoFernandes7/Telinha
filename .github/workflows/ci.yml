@@ -17,7 +17,7 @@
 #     builds must then say that version), then the update test's group G against that build
 #   - coverage floor: scripts/check-coverage.mjs fails the job when TypeScript coverage or a Go package's coverage is
 #     below coverage-floor.json (the last gate, so a drop does not hide the build and update test failures)
-#   - servidor/, in a Linux job of its own ("server"): gofmt, go vet, go test -race; its tests against the live program
+#   - servidor/, in Linux jobs of its own ("server"): gofmt, go vet, go test -cover and -race; its tests against the live program
 #     (Windows only) run in "check"
 # Nothing here touches a real Discord: every test runs on fake trees under %TEMP%.
 #
@@ -483,11 +483,16 @@ jobs:
 
   # ---------------------------------------------------------------------------------------------- server
   # servidor/ roda num Linux e não vai no pacote: é só um portão, a release não espera por ele. Os testes que abrem um
-  # programa do Windows se pulam aqui.
+  # programa do Windows se pulam aqui. Duas máquinas ao mesmo tempo: a cobertura, com todos os testes, e o -race, que deixa tudo
+  # umas dez vezes mais lento e por isso não refaz as simulações da banda (TestBanda*: uma goroutine só, com relógio de mentira).
   server:
-    name: servidor/ (Linux)
+    name: servidor/ (Linux, ${{ matrix.parte }})
     needs: gate
     if: needs.gate.outputs.passed != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [cobertura, race]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -510,16 +515,24 @@ jobs:
         working-directory: servidor
         run: go vet ./...
 
-      - name: go test -race -cover
+      - name: go test -race
+        if: matrix.parte == 'race'
         working-directory: servidor
-        run: go test -count=1 -race -cover ./... 2>&1 | tee "$RUNNER_TEMP/server-go-test.txt"
+        run: go test -count=1 -race -timeout 12m -skip '^TestBanda' ./...
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: go test -cover
+        if: matrix.parte == 'cobertura'
+        working-directory: servidor
+        run: go test -count=1 -cover ./... 2>&1 | tee "$RUNNER_TEMP/server-go-test.txt"
+
+      - if: matrix.parte == 'cobertura'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
       # o lado "server" do coverage-floor.json; o job check confere os outros dois
       - name: Coverage floor (coverage-floor.json)
+        if: matrix.parte == 'cobertura'
         run: node scripts/check-coverage.mjs check --only server --server "$RUNNER_TEMP/server-go-test.txt" --summary "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------------------------- passed

@@ -1,6 +1,7 @@
 module github.com/HumbertoFernandes7/Telinha/servidor
 
-go 1.26.0
+// até o 1.26.1, no Windows, uma leitura de UDP que termina depois estraga a pilha de outra goroutine (golang/go#78041)
+go 1.26.5
 
 require (
 	github.com/pion/dtls/v3 v3.1.16

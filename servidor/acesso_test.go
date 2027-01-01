@@ -370,7 +370,7 @@ func TestListaPermissao(t *testing.T) {
 		t.Fatal("já ligado, tinha de ficar com a última boa e reclamar")
 	}
 	aberta := filepath.Join(t.TempDir(), "aberta")
-	if err := os.Mkdir(aberta, 0o755); err != nil {
+	if err := errors.Join(os.Mkdir(aberta, 0o700), os.Chmod(aberta, 0o755)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := prepara(aberta, idDono); err == nil || !strings.Contains(err.Error(), "chmod 700") {
