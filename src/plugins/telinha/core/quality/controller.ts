@@ -39,7 +39,7 @@ import { log, logThrottled } from "@plugins/telinha/core/log";
 import { guardStatsLog, type SenderLevels, SenderLog } from "@plugins/telinha/core/statsLog";
 import type { AutoQualityState, AutoQualityViewer, PeerId, Quality, QualityLevel, QualityReason } from "@plugins/telinha/types";
 
-import { fitToSource, inBandwidthGrace, isAtMost, LEVELS, levelText, meet, pixelRate, rank, stepDown, stepUp } from "./levels";
+import { type CaptureSize, encodingFor, fitToSource, inBandwidthGrace, isAtMost, LEVELS, levelText, meet, pixelRate, rank, stepDown, stepUp } from "./levels";
 import { diffSamples, readSenderSample, type SenderSample, type WindowMetrics } from "./stats";
 
 /** Motivos que descem o degrau global (de todos): recursos compartilhados do PC de quem transmite. */
@@ -57,8 +57,8 @@ export interface QualityDeps {
     /** aplica o degrau no sender do espectador (setParameters); true = aplicado */
     apply(peerId: PeerId, level: QualityLevel): Promise<boolean>;
     label(peerId: PeerId): string;
-    /** tamanho real da captura */
-    captureSize(): { width: number; height: number; };
+    /** tamanho real da captura (com o acerto do tamanho, o que sai dele e o multiplo) */
+    captureSize(): CaptureSize;
     /** movimento na imagem (0..1, do monitor da captura); null = desconhecido */
     motion(): number | null;
     /** contador de quadros da fonte visto por um sender (alimenta o detector de imagem congelada) */
@@ -433,6 +433,8 @@ interface ViewerState {
     changeWhy: string | null;
     /** performance.now() da ultima troca de degrau deste envio (noteLevels); null = nunca trocou */
     levelChangedAt: number | null;
+    /** o motivo curto dela, ex.: "banda: estável" */
+    levelWhy: string | null;
 }
 
 type Active = ViewerState & { metrics: WindowMetrics; };
@@ -523,9 +525,10 @@ export class QualityController {
         return v ? meet(this.global, v.bwLevel) : this.global;
     }
 
-    /** So diagnostico: o degrau do espectador e quando (performance.now()) ele trocou pela ultima vez (null = nunca trocou). */
-    levelInfo(peerId: PeerId): { level: QualityLevel; changedAt: number | null; } {
-        return { level: this.levelFor(peerId), changedAt: this.viewers.get(peerId)?.levelChangedAt ?? null };
+    /** So diagnostico: o degrau do espectador, quando (performance.now()) ele trocou pela ultima vez e por que (null = nunca trocou). */
+    levelInfo(peerId: PeerId): { level: QualityLevel; changedAt: number | null; why: string | null; } {
+        const v = this.viewers.get(peerId);
+        return { level: this.levelFor(peerId), changedAt: v?.levelChangedAt ?? null, why: v?.levelWhy ?? null };
     }
 
     /**
@@ -540,7 +543,7 @@ export class QualityController {
         this.viewers.set(peerId, {
             peerId, ready: false, readyAt: Infinity, ignoreUntil: now + WARMUP_MS, prev: null, metrics: null, fresh: false,
             bwLevel: this.top, bwHeld: false, bwHold: newHold(now, BW_HOLD), net: newNet(), applied: null, applying: false, resized: false, expectGpu: gpu,
-            log: new SenderLog(now), changeWhy: null, levelChangedAt: null
+            log: new SenderLog(now), changeWhy: null, levelChangedAt: null, levelWhy: null
         });
         if (this.deps.enabled()) {
             const before = this.global;
@@ -572,7 +575,8 @@ export class QualityController {
 
     /**
      * A captura mudou de tamanho (janela redimensionada): reaplica o degrau de todos, porque a reducao de resolucao e
-     * relativa ao tamanho (levels.encodingFor) e a antiga pode dar tamanho impar (H.264 fora da placa de video).
+     * relativa ao tamanho (levels.encodingFor) e a antiga pode dar tamanho impar (H.264 fora da placa de video). Com o
+     * acerto do tamanho nunca da (levels.scaleFamily): ali e so a qualidade do degrau.
      */
     captureResized() {
         if (this.disposed) return;
@@ -703,9 +707,13 @@ export class QualityController {
         const now = performance.now();
         for (const v of this.viewers.values()) {
             guardStatsLog(() => {
-                const changed = v.log.trackLevel(this.levelFor(v.peerId), now, v.changeWhy);
+                const why = v.changeWhy;
+                const changed = v.log.trackLevel(this.levelFor(v.peerId), now, why);
                 v.changeWhy = null;
-                if (changed) v.levelChangedAt = now;
+                if (changed) {
+                    v.levelChangedAt = now;
+                    v.levelWhy = why;
+                }
                 const line = changed && v.prev && v.log.line(v.prev, this.deps.label(v.peerId), this.levelsOf(v), true);
                 if (line) log.info(line);
             });
@@ -774,8 +782,11 @@ export class QualityController {
         return motion == null || motion >= MOTION_THRESHOLD;
     }
 
+    /** A altura que o envio deveria ter no degrau. Com o acerto do tamanho a reducao pode passar dela (996 → 664 no 720p). */
     private targetHeight(level: QualityLevel) {
-        return Math.min(LEVELS[level].height, this.deps.captureSize().height || LEVELS[level].height);
+        const { width, height, multiple } = this.deps.captureSize();
+        const sent = multiple ? height / encodingFor(level, width, height, multiple).scaleResolutionDownBy : height;
+        return Math.min(LEVELS[level].height, sent || LEVELS[level].height);
     }
 
     private uplinkFresh(now: number) {
@@ -784,9 +795,9 @@ export class QualityController {
 
     /** Pixels por segundo que UM encoder processa no degrau (fps limitado pelo da fonte). */
     private nominalRate(level: QualityLevel) {
-        const { width, height } = this.deps.captureSize();
+        const { width, height, multiple } = this.deps.captureSize();
         const { fps } = LEVELS[level];
-        return pixelRate(level, width || 1920, height || 1080) / fps * Math.min(fps, this.sourceFpsEma ?? fps);
+        return pixelRate(level, width || 1920, height || 1080, multiple) / fps * Math.min(fps, this.sourceFpsEma ?? fps);
     }
 
     /** Intervalo entre quadros (ms) no degrau: o fps dele, ou o da fonte quando ela entrega menos. */

@@ -13,11 +13,13 @@ import type {
 import type { MessageAction, Room } from "trystero";
 
 import type { CaptureCopy } from "./captureCopy";
+import type { EvenTrack } from "./evenTrack";
 import { isIdentityConfigured } from "./identity/config";
 import type { PeerIdentity } from "./identity/policy";
 import type { IdentityFailure } from "./identity/verify";
 import { shortId } from "./log";
 import { sourceSizeNote } from "./quality/choice";
+import type { ArrivalTrace } from "./sendTrace";
 import type { ReceiverLog } from "./statsLog";
 import type { PairOverlay, TeredoSide } from "./teredo";
 
@@ -74,7 +76,7 @@ export interface PendingEntry {
 }
 
 export interface LocalCapture {
-    /** o que vai para os envios (e a previa): com a copia na hora, a faixa copiada + o audio; sem ela, a captura */
+    /** o que vai para os envios (e a previa): a faixa com o tamanho acertado (even) ou copiada (copy) + o audio; sem elas, a captura */
     stream: MediaStream;
     /**
      * a faixa de video ORIGINAL da captura (getDisplayMedia): tamanho (getSettings), contador de quadros, "ended" e
@@ -83,6 +85,15 @@ export interface LocalCapture {
     captureTrack?: MediaStreamTrack;
     /** a copia na hora entre a captura e os envios (core/captureCopy.ts); null/ausente = os envios usam a captura direto */
     copy?: CaptureCopy | null;
+    /**
+     * o acerto do tamanho dos quadros (core/evenTrack.ts), nunca junto com `copy`; null/ausente = nao ligou. Com ele, a faixa
+     * original NUNCA vai para um envio: um quadro impar para o H.265 da placa e derruba o Discord
+     */
+    even?: EvenTrack | null;
+    /** tela cujos quadros podem chegar impares, sem o acerto (even): so o VP9 escolhido na mao pode ir (streaming.ts → sendTo) */
+    onlyVp9?: boolean;
+    /** o menor limite de qualidade com que a captura desta fonte pode ter sido aberta (streaming.ts → startStreaming) */
+    limit?: { width: number; height: number; };
     source: CaptureSource;
     quality: Quality;
     info: StreamInfo;
@@ -128,6 +139,8 @@ export interface ViewerEntry {
     meter: { bytes: number; frames: number; at: number; } | null;
     /** log de estatisticas do stream atual (core/statsLog.ts): linhas a cada STATS_LOG_MS e o resumo quando ele acaba */
     statsLog?: ReceiverLog;
+    /** quando a imagem do stream atual para de chegar e volta (core/sendTrace.ts, so log) */
+    arrival?: ArrivalTrace;
     /**
      * ultimo pedido de VP9 ao transmissor neste stream (viewing.ts → askForVp9), em multiplos de NO_FRAME_HINT_MS desde que
      * o stream chegou (1 = o de 10 s, 2 = o de 20 s...); 0 ou ausente = nenhum. Zerado a cada stream novo (attachStream).
@@ -206,7 +219,7 @@ export const rt = {
 };
 
 /** Bloqueio que vale para esta conexao: pelo discordUserId anunciado ou pela propria conexao. */
-/** A faixa de video original da captura (LocalCapture.captureTrack), nunca a copia que vai para os envios. */
+/** A faixa de video original da captura (LocalCapture.captureTrack), nunca a copia nem a de tamanho acertado que vai para os envios. */
 export function captureTrackOf(local: LocalCapture): MediaStreamTrack | undefined {
     return local.captureTrack ?? local.stream.getVideoTracks()[0];
 }

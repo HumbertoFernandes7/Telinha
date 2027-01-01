@@ -22,6 +22,7 @@ import { getPc, peerLabel, publish, rt, type ViewerEntry } from "./context";
 import { discordHwAccelSetting } from "./hwAccel";
 import { errorText, log, logThrottled } from "./log";
 import { me } from "./presence";
+import { ArrivalTrace } from "./sendTrace";
 import { emptyReceiverCounters, guardStatsLog, readAudioInbound, readVideoInbound, ReceiverLog, type ReceiverSample } from "./statsLog";
 import { pairOverlay, pairTeredo, selectedPair } from "./teredo";
 
@@ -188,12 +189,13 @@ export function stuckText(peerId: PeerId): string {
 /**
  * { op: "stuck" } (protocol.ts, passo 10): a placa de video de quem transmite travou no envio para nos e nada vai chegar.
  * Para de esperar e mostra o motivo em vez do aviso generico de 45 s; com o stream ja recebido, ele fica (o audio dele
- * continua) e para de pedir VP9 (quem transmite nao vai trocar o codec). Tambem troca o aviso de 45 s, se ele ja saiu.
- * Uma vez por sessao de assistir; com a imagem ja chegando, ignorado.
+ * continua) e para de pedir VP9 (quem transmite nao vai trocar o codec). Tambem troca o aviso de 45 s, se ele ja saiu, e
+ * vale com a imagem ja na tela: o envio que parou no meio (streaming.ts → checkMuted) deixa so a ultima imagem, parada.
+ * Uma vez por sessao de assistir.
  */
 function onStuck(v: ViewerEntry) {
-    const waiting = v.status === "connecting" || v.status === "waiting-first-frame" || (v.status === "error" && !!v.stream && v.firstFrameAt == null);
-    if (v.streamerStuck || !waiting) return;
+    const watching = v.status === "connecting" || v.status === "waiting-first-frame" || v.status === "playing" || (v.status === "error" && !!v.stream && v.firstFrameAt == null);
+    if (v.streamerStuck || !watching) return;
     v.streamerStuck = true;
     fail(v, stuckText(v.peerId), !!v.stream);
 }
@@ -480,6 +482,7 @@ function attachStream(v: ViewerEntry, stream: MediaStream) {
     // log de estatisticas deste stream: as linhas saem em sampleStats; o resumo, quando o stream sai (fim, parar, recusa...)
     const statsLog = new ReceiverLog(performance.now());
     v.statsLog = statsLog;
+    v.arrival = new ArrivalTrace(() => peerLabel(v.peerId));
     v.streamCleanup.push(() => guardStatsLog(() => {
         const line = statsLog.summary(peerLabel(v.peerId), performance.now());
         if (line) log.info(line);
@@ -590,6 +593,7 @@ export function sampleStats() {
                 const line = v.statsLog?.add(s, peerLabel(v.peerId));
                 if (line) log.info(line);
             });
+            v.arrival?.read(s);
             if (!prev || now <= prev.at) return;
             const dt = (now - prev.at) / 1000;
             const fps = s.fps ?? Math.max(0, (s.framesDecoded - prev.frames) / dt);

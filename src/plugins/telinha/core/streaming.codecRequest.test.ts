@@ -29,6 +29,7 @@ import { connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom,
 import { getLocalCaps } from "./codec";
 import { rt } from "./context";
 import { containPeerConnection } from "./peerConnection";
+import { TRACE_LINE_RE } from "./sendTrace";
 import { STATS_LINE_RE } from "./statsLog";
 import { CODEC_REQUEST_CAPTURE_MS, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
 import { NO_FRAME_HINT_MS } from "./viewing";
@@ -64,9 +65,10 @@ function senderStats(hw: boolean, capture: Capture) {
         const now = rig.clock.now();
         frames += (now - at) / 1000 * (capture.fps ?? 0);
         at = now;
+        // o que a captura entrega sai (parado com ela andando seria o envio mudo: streaming.ts → checkMuted)
         return videoSenderStats({
-            mimeType: hw ? "video/H264" : "video/VP9", encoderImplementation: hw ? NVENC : "libvpx", powerEfficientEncoder: hw, framesEncoded: 600,
-            bytesSent: 5_000_000, sourceFrames: capture.fps == null ? null : Math.floor(frames + 1e-9), sourceFps: capture.fps
+            mimeType: hw ? "video/H264" : "video/VP9", encoderImplementation: hw ? NVENC : "libvpx", powerEfficientEncoder: hw, framesEncoded: 600 + Math.floor(frames),
+            bytesSent: 5_000_000 + Math.floor(frames) * 1000, sourceFrames: capture.fps == null ? null : Math.floor(frames + 1e-9), sourceFps: capture.fps
         });
     };
 }
@@ -89,7 +91,7 @@ async function asks(v: { peerId: string; }, data: unknown = { codec: "vp9" }) {
     await turns();
 }
 
-const about = (lines: string[], v: TestViewer) => lines.filter(l => l.includes(v.label) && !STATS_LINE_RE.test(l));
+const about = (lines: string[], v: TestViewer) => lines.filter(l => l.includes(v.label) && !STATS_LINE_RE.test(l) && !TRACE_LINE_RE.test(l));
 
 /** O codec fixado no encodings[0] do envio (undefined = o negociado). */
 const sentCodec = (sender: FakeRTCRtpSender) => sender.encoding.codec?.mimeType;

@@ -31,6 +31,7 @@ import {
 
 import { getLocalCaps, isH264HwStuck, NO_GPU_SEND_TEXT, setH264HwStuck } from "./codec";
 import { isContained } from "./peerConnection";
+import { TRACE_LINE_RE } from "./sendTrace";
 import { STATS_LINE_RE } from "./statsLog";
 import { H264_STALL_MS, noGpuSendText, RECAPTURE_STUCK_TEXT, sendPlanFor, SENT_MIN_BYTES, startStreaming, stopStreaming } from "./streaming";
 import { STUCK_NOTICE, STUCK_NOTICE_PINNED, stuckEncoderDiagnostics, stuckRecord } from "./stuckEncoder";
@@ -112,7 +113,7 @@ function h264Stats(plan: EncoderPlan) {
 }
 
 /** Linhas do log sobre este espectador (sem as do log de estatisticas). */
-const about = (lines: string[], v: TestViewer) => lines.filter(l => l.includes(v.label) && !STATS_LINE_RE.test(l));
+const about = (lines: string[], v: TestViewer) => lines.filter(l => l.includes(v.label) && !STATS_LINE_RE.test(l) && !TRACE_LINE_RE.test(l));
 
 /** So os avisos de H.264 que nao sai deste espectador. */
 const stalls = (lines: string[], v: TestViewer) => about(lines, v).filter(l => l.includes("não codificou") || l.includes("nenhum saiu"));

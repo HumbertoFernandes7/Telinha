@@ -728,7 +728,10 @@ export function startSession() {
         setLastError("O Telinha foi instalado/atualizado com o Discord aberto. Feche o Discord por completo (inclusive da bandeja) e abra de novo.");
     }
 
-    setPcHooks({ planFor: pc => streaming.sendPlanFor(peerIdOfPc(pc)) });
+    setPcHooks({
+        planFor: pc => streaming.sendPlanFor(peerIdOfPc(pc)),
+        codecMissing: pc => streaming.onCodecMissing(peerIdOfPc(pc))
+    });
     diag.startDiagShare();
     // a placa de video que ja travou com H.264 neste PC (core/stuckEncoder.ts) entra antes da sonda de codecs
     void startLocalCaps(line => log.info(line)).then(() => {

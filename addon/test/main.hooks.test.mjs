@@ -456,14 +456,15 @@ describe("the CSP chain (Vencord's listener first, then ours)", () => {
         assert.equal(state.cspMode, "chained");
     });
 
-    test("no sources at all (no manifest csp, nothing from natives): the CSP is not touched and electron is not even asked", async t => {
+    test("no sources at all (no manifest csp, nothing from natives): the CSP is not touched and its part does not even ask electron", async t => {
         const electron = makeElectron();
         let asked = 0;
         const whenReady = electron.app.whenReady;
         electron.app.whenReady = () => (asked++, whenReady());
         const { state } = boot(t, { payload: { manifest: { csp: undefined } }, world: { electron }, patcher: vencordLike({ installCsp: false }) });
         await ready(electron);
-        assert.equal(asked, 0);
+        // on Windows the capture flags ask once, for the new encoder for each picture size (main.capture.test.mjs)
+        assert.equal(asked, process.platform === "win32" ? 1 : 0);
         assert.equal(state.cspMode, null);
         assert.equal(electron.session.defaultSession.webRequest.installs, 0);
     });

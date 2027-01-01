@@ -37,6 +37,7 @@ import {
     whyNoGpuSendHere, whyNoHwOnlyHere
 } from "./codec";
 import { blockOf, captureTrackOf, getPc, type LocalCapture, peerLabel, publish, rt, setLastError } from "./context";
+import { type EvenTrack, firstFrameSize, type FrameSize, startEvenTrack } from "./evenTrack";
 import { DUAL_GPU_BAR_SUFFIX } from "./gpuAdapters";
 import { discordHwAccelSetting } from "./hwAccel";
 import { isIdentityConfigured } from "./identity/config";
@@ -44,19 +45,20 @@ import { type ApprovalInput, identityRequiresApproval } from "./identity/policy"
 import { currentLiveWeight, liveWeightTick, startLiveWeight, stopLiveWeight } from "./liveWeight";
 import { errorText, log, logThrottled, notePrivateTitle } from "./log";
 import { getNative, type TelinhaNative } from "./nativeApi";
-import { containPeerConnection, isContained, type SendPlan } from "./peerConnection";
+import { containedCount, containPeerConnection, isContained, renegotiate, type SendPlan } from "./peerConnection";
 import { me, sendPresence } from "./presence";
 import { CaptureMonitor } from "./quality/captureMonitor";
 import { isQuality, QUALITIES, RESOLUTION_WIDTH, sourceSizeNote } from "./quality/choice";
 import { QualityController } from "./quality/controller";
-import { encodingFor, LEVELS, levelText, scaledSize } from "./quality/levels";
+import { type CaptureSize, encodingFor, frameMultiple, LEVELS, levelText, paddedSide, scaledSize } from "./quality/levels";
 import { isHardwareEncoder } from "./quality/stats";
 import { onScreenAudioHelperProblem } from "./screenAudioChromium";
-import { h264ProfileLevelId, type HwOnlyCodec, isH264High, isHwOnlyCodec, sameH264Profile, type VideoCodecName } from "./sdp";
+import { gpuOnlyList, h264ProfileLevelId, type HwOnlyCodec, isH264High, isHwOnlyCodec, sameH264Profile, type VideoCodecName } from "./sdp";
+import { SendTrace } from "./sendTrace";
 import { formatDuration } from "./statsLog";
 import {
-    dualGpuTipFor, h265StuckRecord, type HwOnlyFailure, noteHighFailed, noteHwOnlyFailed, noteHwOnlySendFailure, noteStreamStarting, noteStuckEncoder, onStreamStopped, shortDate, STUCK_NOTICE,
-    STUCK_NOTICE_AV1, STUCK_NOTICE_HIGH, STUCK_NOTICE_PINNED, stuckInThisSession, stuckNoticeH265, stuckNoticeUnknown
+    dualGpuTipFor, gpuFullNotice, h265StuckRecord, type HwOnlyFailure, mutedNotice, noteHighFailed, noteHwOnlyFailed, noteHwOnlySendFailure, noteStreamStarting, noteStuckEncoder, onStreamStopped,
+    shortDate, STUCK_NOTICE, STUCK_NOTICE_AV1, STUCK_NOTICE_HIGH, STUCK_NOTICE_PINNED, stuckInThisSession, stuckNoticeH265, stuckNoticeUnknown
 } from "./stuckEncoder";
 
 export interface QualityProfile {
@@ -124,6 +126,8 @@ export const APPROVAL_TIMEOUT_MS = 60_000;
 
 interface ViewerSend {
     decision: CodecDecision;
+    /** os registros deste envio (so log): a imagem nova depois de cada troca e a caixa-preta de quando ele para */
+    trace: SendTrace;
     /** performance.now() de quando este envio comecou (so diagnostico: o contexto da saida do AV1 da placa) */
     startedAt?: number;
     /** codec que o encoder realmente usa (lido das estatisticas), para logar uma vez */
@@ -184,6 +188,16 @@ interface ViewerSend {
     scaledSize?: string;
     /** o ultimo setParameters nosso que mudou o tamanho codificado: quando (performance.now()) e de qual para qual (resizeSuspect) */
     scaleChange?: { at: number; from: string; to: string; };
+    /** o framesEncoded da ultima leitura e quando ele andou por ultimo (performance.now()): o encoder esta soltando quadros */
+    encoded?: { frames: number; movedAt: number | null; };
+    /** checkMuted: desde quando o envio que ja saia esta sem nada novo codificado nem enviado */
+    mute?: MuteWatch;
+    /** as respostas dele as checagens do ICE (o par em uso) e quando a ultima chegou (performance.now()): a rede esta viva */
+    link?: { responses: number; movedAt: number | null; };
+    /** contido porque o video parou no meio (checkMuted), para o aviso citar todos */
+    muted?: boolean;
+    /** trocando de codec por uma renegociacao (switchByOffer): sem quadro agora nao e o encoder mudo */
+    switching?: boolean;
 }
 
 /**
@@ -205,6 +219,11 @@ interface StallWatch {
     sent: number | null;
 }
 
+/** Janela do envio mudo (checkMuted): a mesma do checkStall, com o que o encoder ja tinha codificado. */
+interface MuteWatch extends StallWatch {
+    encoded: number;
+}
+
 /** Contadores do outbound-rtp de video que dizem se o video sai do PC (checkStall). null = nao relatado. */
 interface SentCounters {
     /** framesSent: o libwebrtc conta junto com o framesEncoded (na hora de codificar), entao sozinho nao prova que saiu */
@@ -218,10 +237,13 @@ interface CaptureExtras {
     local: LocalCapture;
     quality: QualityController;
     monitor: CaptureMonitor | null;
-    /** tamanho da captura visto no ultimo tick (checkCaptureSize) */
-    size: { width: number; height: number; };
+    /** o que vai para os encoders (captureSizeOf) e a captura (sourceSizeOf), vistos na ultima checkCaptureSize */
+    size: CaptureSize;
+    source: { width: number; height: number; };
     /** performance.now() da ultima mudanca de tamanho vista (checkCaptureSize) */
     resizedAt: number;
+    /** o onlyVp9 da captura foi ligado no meio (checkCaptureSize): volta quando o tamanho voltar a par */
+    wentOdd?: boolean;
 }
 
 /** Depois de a janela capturada mudar de tamanho: OpenH264 nesse meio tempo e a reducao antiga, sendo reaplicada (checkEncoder). */
@@ -238,6 +260,22 @@ export const SENT_MIN_BYTES = 20_000;
 const SOURCE_IDLE_MS = 2500;
 /** Quadros que a captura precisa entregar na janela do checkStall (1 por segundo em media) para culpar o encoder. */
 const STALL_MIN_SOURCE_FRAMES = 8;
+/**
+ * Um envio que ja saia sem nada novo por este tempo (checkMuted). Bem acima das pausas normais medidas (31/12, Electron 152):
+ * o encoder que falha de verdade volta sozinho em 243 a 688 ms, e a maior pausa numa renegociacao foi de 3,2 s.
+ */
+export const MUTED_MS = 6000;
+/**
+ * Resposta do outro PC a uma checagem do ICE ate este tempo atras = a rede esta viva (checkMuted). O Chromium checa o par
+ * em uso a cada 2,5 s no maximo. Com a internet caida, o controle de banda segura os quadros ANTES do encoder e a conexao
+ * ainda leva alguns segundos para sair de "connected": sem isto, uma queda curta pareceria o encoder mudo.
+ */
+const LINK_ALIVE_MS = 4500;
+/** Outro envio pela placa com quadro novo ate este tempo atras esta saudavel (checkStall: placa cheia, nao travada). */
+const HEALTHY_SEND_MS = 3000;
+/** Quanto a troca de codec por renegociacao espera a resposta do outro lado, e de quanto em quanto confere (switchByOffer). */
+export const RENEGOTIATE_MS = 8000;
+const RENEGOTIATE_POLL_MS = 250;
 /** Pedidos de codec (onCodecRequest) de uma mesma conexao: no maximo um a cada este tempo; o resto e ignorado. */
 const CODEC_REQUEST_MIN_MS = 5000;
 /**
@@ -260,20 +298,64 @@ function qualityOf(local: LocalCapture): QualityController | null {
     return extras?.local === local ? extras.quality : null;
 }
 
-/**
- * Tamanho atual da captura, o que vai para os encoders antes da nossa reducao (a janela pode mudar de tamanho no
- * meio). Sempre par: o capturador do Chromium ja entrega a janela em tamanho par (ver checkEncoder).
- */
-function captureSizeOf(local: LocalCapture): { width: number; height: number; } {
+/** Tamanho atual da captura (a janela pode mudar de tamanho no meio): o que a tela ou a janela tem, o que se mostra. */
+function sourceSizeOf(local: LocalCapture): { width: number; height: number; } {
     const s = captureTrackOf(local)?.getSettings();
     return { width: s?.width ?? local.info.width, height: s?.height ?? local.info.height };
 }
+
+const oddSize = (width = 0, height = 0) => width % 2 !== 0 || height % 2 !== 0;
+
+/**
+ * Tela com a captura por textura: pode ir direto, sem o acerto do tamanho (core/evenTrack.ts)? `real` = o 1o quadro. Par e
+ * dentro do limite da qualidade, a partir de 1080p: sim, como na 0.4.18 (a tela cheia comum e o ultrawide, sem o custo do
+ * Worker; nenhuma resolucao comum de jogo sai impar nesses limites). Em 720p, so se cabe com folga: encostada no limite, ela e
+ * reduzida, e o jogo que troca a resolucao no meio a deixa impar (1920x1080 chega 1280x720, e 1360x768, 1275x720).
+ */
+export function screenGoesDirect(real: FrameSize, limit: { width: number; height: number; }): boolean {
+    if (oddSize(real.width, real.height)) return false;
+    return limit.height >= 1080
+        ? real.width <= limit.width && real.height <= limit.height
+        : real.width < limit.width && real.height < limit.height;
+}
+
+/**
+ * O N do acerto do tamanho numa tela (levels.frameMultiple, pela altura real). Em 720p, o degrau mais baixo, nada e reduzido
+ * depois: basta 8, e o 1280x720 da tela comum segue intacto (com 12 viraria 1284x720, pintado a cada quadro).
+ */
+export function screenMultiple(real: FrameSize, limit: { height: number; }): number {
+    return limit.height <= 720 && real.height <= limit.height ? 8 : frameMultiple(real.height);
+}
+
+/**
+ * O que vai para os encoders antes da nossa reducao: com o acerto do tamanho (local.even), o tamanho que sai dele (antes do
+ * 1o quadro, o da captura completado: levels.paddedSide) e o multiplo dele, que decide as escalas; sem ele, o da captura.
+ * Esse pode ser impar: com a captura por textura a janela chega no tamanho que tem (lives: 1219x800, 1274x819).
+ */
+function captureSizeOf(local: LocalCapture): CaptureSize {
+    const size = sourceSizeOf(local);
+    if (!local.even) return size;
+    const { multiple } = local.even;
+    return { ...local.even.outputSize() ?? { width: paddedSide(size.width, multiple), height: paddedSide(size.height, multiple) }, multiple };
+}
+
+/** A reducao de resolucao (levels.encodingFor) e o resto do encoding no degrau, para uma captura deste tamanho. */
+const encodingOf = (level: QualityLevel, { width, height, multiple }: CaptureSize) => encodingFor(level, width, height, multiple);
 
 /**
  * Plano de envio consultado pela RTCPeerConnection na negociacao (peerConnection.ts), para QUALQUER peer: a banda
  * (x-google-start/max-bitrate) vai em toda negociacao, assistindo ou nao, para o inicio nunca mudar (START_KBPS); o codec,
  * so para quem assiste. O x-google-max-bitrate fica no teto da qualidade escolhida (a qualidade automatica pode subir
  * depois sem renegociar); sem transmitir, o maior (20 Mbps).
+ *
+ * gpuOnly (a lista so com o codec decidido, sdp.ts → gpuOnlyList): pela decisao DESTE envio, nao pela configuracao de agora.
+ * O VP9 na mao nunca. O que decide se ela vale na captura (shortListFor) e de onde pode vir um tamanho impar:
+ * - da propria CAPTURA: com H.265 sozinho na lista, derruba o Discord. Uma janela com o acerto (local.even) nunca manda um;
+ *   sem ele (a captura sem textura, ou ele nao ligou) pode mandar, entao ela fica com a lista inteira, como na 0.4.18;
+ * - da nossa REDUCAO, com a captura par: a tela inteira, quando muda de resolucao com a escala de antes ainda valendo
+ *   (1920x1080 ÷1,5 → 1366x768 = 911x512). Nao derruba (medido em 31/12, Chromium 152): o encoder recusa, nada sai, e o
+ *   H.265 volta sozinho em ~300 ms quando o tamanho volta a par, no proximo tick (checkCaptureSize). Com o VP9 na lista ele
+ *   trocaria para o VP9 e nao voltaria mais. Por isso a tela inteira continua com a lista curta.
  */
 export function sendPlanFor(peerId: PeerId | null): SendPlan | null {
     if (!peerId) return null;
@@ -283,9 +365,26 @@ export function sendPlanFor(peerId: PeerId | null): SendPlan | null {
         codec: send?.decision.codec ?? null,
         h264Profile: send?.decision.h264Profile ?? null,
         ...(send?.decision.h264Backup ? { h264Backup: send.decision.h264Backup } : {}),
+        ...(local && send && shortListFor(local) && isGpuDecision(send.decision) ? { gpuOnly: true } : {}),
         bitrate: { startKbps: START_KBPS, maxKbps: QUALITY[local?.quality ?? "1080p60"].maxKbps },
         label: peerLabel(peerId)
     };
+}
+
+/** A lista curta (e o que depende dela) vale nesta captura? So nao numa janela sem o acerto do tamanho (sendPlanFor). */
+const shortListFor = (local: LocalCapture) => gpuOnlyList() && (local.source.kind !== "window" || !!local.even);
+
+/** Uma decisao que tem que sair da placa: tudo menos o VP9/VP8 (que so vem do VP9 escolhido na mao). */
+const isGpuDecision = ({ codec }: CodecDecision) => HW_SEND_MIME.test(`video/${codec}`);
+
+/**
+ * O outro lado nao oferece o codec decidido (peerConnection.ts → PcHooks.codecMissing), antes de a descricao valer: o envio
+ * sai agora. Senao o WebRTC mandaria o que ele oferece, em geral o VP8, ate a proxima leitura das estatisticas.
+ */
+export function onCodecMissing(peerId: PeerId | null) {
+    const send = peerId ? sends.get(peerId) : undefined;
+    if (!peerId || !send || !rt.local?.viewers.has(peerId)) return;
+    dropNoGpu(peerId, `ele não negociou ${CODEC_LABEL[send.decision.codec]}`);
 }
 
 function captureErrorMessage(e: any, handlerCalled: boolean | null): string {
@@ -334,6 +433,14 @@ async function chromiumScreenAudio(native: TelinhaNative): Promise<{ available: 
         return { available: false, reason: "não consegui conferir o som da tela pelo Chromium: " + errorText(e) };
     }
 }
+
+/** O acerto do tamanho dos quadros morreu no meio da live (core/evenTrack.ts → onFail). */
+const EVEN_FAILED_TEXT = "A transmissão parou por um problema na captura. É só transmitir de novo.";
+/** O acerto do tamanho nao ligou numa tela impar, e sem ele um quadro impar chegaria a placa: a transmissao nem comeca. */
+export const EVEN_MISSING_TEXT = "Não deu para preparar a captura. Tente transmitir de novo. Se continuar, escolha VP9 em \"Formato de vídeo\".";
+
+/** A captura terminou sozinha, sem a captura pela placa (com ela, o texto e o do captureEndedText). */
+const CAPTURE_ENDED_TEXT = "A transmissão parou: a janela foi fechada ou a captura foi interrompida.";
 
 const CHROMIUM_AUDIO_CUT_TEXT = "O som da tela foi desligado por segurança: o Discord não isolou o próprio som. Reabra o Discord.";
 /** A segunda checagem do som pelo Chromium, depois da captura comecar (o servico de audio pode subir num Utility so no getDisplayMedia). */
@@ -386,8 +493,10 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
     }
 
     const { source, profile, access: chosenAccess } = validateOptions(opts);
+    // a sala e a transmissao no ar agora: se mudarem ate a captura nova ficar pronta, ela e descartada (ver `gone`)
+    const { room, local: onAir } = rt;
     // com a transmissao no ar, capturar de novo desmonta o envio de cada espectador (stopCapture): recaptureLock
-    const early = rt.local && recaptureLock(qualityLockOf(rt.local), rt.local.source.id === source.id);
+    const early = onAir && recaptureLock(qualityLockOf(onAir), onAir.source.id === source.id);
     if (early) throw new Error(early);
     const kind = source.id.startsWith("screen:") ? "screen" : "window";
     // Linux (fonte do PipeWire, ":s"): o seletor do sistema nao diz de qual processo e a janela; vai o PC sem o Discord
@@ -398,6 +507,8 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
     starting = true;
     // a sonda WebCodecs do H.264 da placa (stuckEncoder.ts) nao comeca no meio de uma partida
     noteStreamStarting(true);
+    /** o acerto do tamanho dos quadros desta captura (core/evenTrack.ts); ate o rt.local ser dela, um erro para ele no catch */
+    let even: EvenTrack | null = null;
 
     try {
         const native = getNative();
@@ -450,7 +561,6 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         // tempo (noGpuSendText: a captura nova recusaria todo mundo). Desiste sem mexer na captura no ar: so a nova para. Daqui
         // ate a troca, quem pede para assistir espera (deferredJoins) e recebe a captura nova: nada novo comeca no envio que o
         // stopCapture vai desmontar
-        const onAir = rt.local;
         const late = onAir && (recaptureLock(qualityLockOf(onAir), onAir.source.id === source.id) ?? noGpuSendText());
         if (late) {
             stream.getTracks().forEach(t => t.stop());
@@ -464,7 +574,11 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         if (wantScreenAudio && !screenViaChromium) {
             try {
                 const screenAudio = await startScreenAudioCapture({
-                    onEnded: reason => setLastError(`A transmissão continua, mas sem áudio: ${reason}.`)
+                    onEnded: reason => {
+                        // ainda antes de ir ao ar: o aviso e repetido depois que o rt.lastError e limpo, como o do corte
+                        audioCutText = `A transmissão continua, mas sem áudio: ${reason}.`;
+                        setLastError(audioCutText);
+                    }
                 });
                 stream.addTrack(screenAudio.track);
             } catch (e) {
@@ -481,18 +595,47 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         // envios, o "mini rollback", core/captureCopy.ts) esta desligada de fabrica desde a 0.3.8 (COPY_ON_ARRIVAL):
         // os envios usam a captura direto. Ligada (so em teste) e indisponivel: null, tambem direto
         const texture = textureCaptureActive();
-        const copy = texture && copyOnArrival() ? await startCaptureCopy(video) : null;
+        // com a textura, a janela chega no tamanho exato dela, e o encoder H.265 da placa nao aceita impar: os envios usam a
+        // faixa completada com preto (core/evenTrack.ts), seja qual for o codec (quem entra depois pode ir em outro). Tela: so
+        // quando e impar ou pode ficar (screenGoesDirect). null (nao ligou, ja logou; com o PC carregado o Worker pode passar
+        // do prazo): a janela vai na faixa original com a lista inteira (shortListFor), como na 0.4.18, e a tela par vai
+        // direto; numa tela impar a lista so tem o codec da placa (sendPlanFor), entao so transmite com o VP9 escolhido na mao
+        // (onlyVp9)
+        let onlyVp9 = false;
+        // tela: o limite da qualidade pode deixa-la impar (1360x768 em 720p = 1275x720), e o getSettings() agora ainda diz o
+        // tamanho pedido (1280x720). Vale o do 1o quadro; sem ele, na duvida o acerto liga (o quadro que ja serve passa intacto)
+        const real = texture && kind === "screen" ? await firstFrameSize(video) : null;
+        // mudar a qualidade sem parar: o Chromium reaproveita a captura aberta, e o limite dela continua valendo (720p → 1080p
+        // segue em 1280x720, e ainda pode ficar impar). Conta o menor dos dois
+        const before = onAir?.source.id === source.id ? onAir.limit : undefined;
+        const limit = before && before.height < profile.height ? before : { width: profile.width, height: profile.height };
+        if (texture) {
+            const { width = 0, height = 0 } = real ?? video.getSettings();
+            const odd = oddSize(width, height);
+            if (kind === "window" || !real || !screenGoesDirect(real, limit)) {
+                even = await startEvenTrack(video, undefined, kind === "screen" ? screenMultiple({ width, height }, limit) : undefined);
+                onlyVp9 = !even && odd && gpuOnlyList() && kind === "screen";
+            }
+        }
+        const copy = texture && !even && copyOnArrival() ? await startCaptureCopy(video) : null;
         if (texture && !copyOnArrival()) log.info("Captura pela placa: cópia na hora desligada (padrão desde a 0.3.8)");
-        if (!rt.room) {
+        // o que mudou durante as esperas: a captura nova nao serve mais e so ela para. Com a transmissao que estava no ar
+        // parada, seguir a traria de volta sozinha, e sem a senha dela; e a captura que ja acabou nao avisa mais ("ended")
+        const gone = rt.room !== room ? "Você saiu do canal de voz enquanto a transmissão começava."
+            : rt.local !== onAir ? "A transmissão parou enquanto a captura nova começava. É só transmitir de novo."
+                : video.readyState === "ended" ? captureEndedText(kind)?.message ?? CAPTURE_ENDED_TEXT
+                    : onlyVp9 && !vp9ByHand() ? EVEN_MISSING_TEXT : null;
+        if (gone) {
             copy?.stop();
             stream.getTracks().forEach(t => t.stop());
-            throw new Error("Você saiu do canal de voz enquanto a transmissão começava.");
+            throw new Error(gone);
         }
         const [audio] = stream.getAudioTracks();
 
-        // o encoder le o contentHint da faixa que o envio usa (a copia, quando ligada)
+        // o encoder le o contentHint da faixa que o envio usa (a de tamanho acertado ou a copia, quando ligadas)
+        const made = even?.track ?? copy?.track;
         video.contentHint = "motion";
-        if (copy) copy.track.contentHint = "motion";
+        if (made) made.contentHint = "motion";
         if (audio) audio.contentHint = "music";
         if (wantAudio) log.info(`Áudio: ${audio ? "capturando" : "sem faixa de áudio"} — ${report?.audio?.reason ?? "sem decisão do handler"}`);
         else if (screenViaChromium) {
@@ -501,7 +644,8 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
                 : `Áudio da tela: o Chromium do Discord não entregou faixa de áudio; transmitindo a tela sem áudio — ${report?.audio?.reason ?? "sem decisão do handler"}`);
         } else if (wantScreenAudio) log.info(`Áudio da tela: ${audio ? `${helperName} (o PC sem o Discord)` : "sem faixa de áudio"}`);
 
-        const s = video.getSettings();
+        // numa tela o getSettings() ainda pode dizer o tamanho pedido: aparece o do 1o quadro
+        const s = { ...video.getSettings(), ...real };
         const info: StreamInfo = {
             kind,
             title: source.name.slice(0, 200),
@@ -521,7 +665,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         if (previous) stopCapture(previous, "trocando de fonte");
 
         const local: LocalCapture = {
-            stream: copy ? new MediaStream([copy.track, ...stream.getAudioTracks()]) : stream, captureTrack: video, copy,
+            stream: made ? new MediaStream([made, ...stream.getAudioTracks()]) : stream, captureTrack: video, copy, even, onlyVp9, limit,
             source: { ...source }, quality: opts.quality, info, startedAt: Date.now(), viewers: new Set(),
             access: access.access, password: access.password
         };
@@ -534,7 +678,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         else if (screenViaChromium && audio) {
             // a segunda checagem, uma vez, uns segundos depois
             setTimeout(() => {
-                void recheckChromiumAudio(native, stream, () => rt.local === local, "3 s depois da captura abrir").then(cut => {
+                void recheckChromiumAudio(native, local.stream, () => rt.local === local, "3 s depois da captura abrir").then(cut => {
                     if (!cut || rt.local !== local) return;
                     local.info = { ...local.info, hasAudio: false };
                     setLastError(CHROMIUM_AUDIO_CUT_TEXT);
@@ -545,6 +689,10 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         }
         warnPinnedAv1();
         startExtras(local, video);
+        // sem esperar o tick: a escala certa para o tamanho novo (a antiga so erra a qualidade, levels.scaleFamily)
+        even?.onSize(() => {
+            if (extras?.local === local) checkCaptureSize(extras);
+        });
 
         video.addEventListener("ended", () => {
             if (rt.local !== local) return;
@@ -552,7 +700,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
             const gpu = captureEndedText(kind);
             log.warn(gpu?.log ?? "A captura terminou sozinha (janela fechada ou captura interrompida pelo sistema)");
             stopStreaming("a captura terminou");
-            setLastError(gpu?.message ?? "A transmissão parou: a janela foi fechada ou a captura foi interrompida.");
+            setLastError(gpu?.message ?? CAPTURE_ENDED_TEXT);
         });
 
         log.info(`Transmitindo ${info.width}x${info.height} @ ${info.fps} fps${info.hasAudio ? " com áudio" : ""} · quem pode assistir: ${ACCESS_LABEL[local.access]}`);
@@ -569,7 +717,16 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         for (const peerId of [...keepViewers, ...waiting]) sendTo(peerId, carried.get(peerId));
         if (accessChanged) resetAccessGuards();
         publish();
+        // o acerto morreu no meio: NUNCA de volta para a faixa original (um quadro impar para o H.265 e derruba o Discord). Por
+        // ultimo porque, se ele ja morreu, a chamada vem na hora
+        even?.onFail(() => {
+            if (rt.local !== local) return;
+            stopStreaming("o acerto do tamanho dos quadros parou");
+            setLastError(EVEN_FAILED_TEXT);
+        });
     } catch (e) {
+        // o rt.local ainda nao e desta captura: o stopCapture nunca vai parar o acerto dela
+        if (even && rt.local?.even !== even) even.stop();
         const msg = e instanceof Error ? e.message : String(e);
         log.error("Não foi possível transmitir: " + msg);
         setLastError(msg);
@@ -632,7 +789,7 @@ function startExtras(local: LocalCapture, video: MediaStreamTrack) {
     });
     local.autoQuality = quality.state;
     local.captureWarning = null;
-    extras = { local, quality, monitor: monitor.start() ? monitor : null, size: captureSizeOf(local), resizedAt: -Infinity };
+    extras = { local, quality, monitor: monitor.start() ? monitor : null, size: captureSizeOf(local), source: sourceSizeOf(local), resizedAt: -Infinity };
 }
 
 /** A janela capturada mudou de tamanho ha pouco (ou mudou e o tick ainda nao viu): a reducao ainda esta sendo reaplicada. */
@@ -643,22 +800,61 @@ function resizing(local: LocalCapture): boolean {
 }
 
 /**
+ * A queda do H.265/AV1 deste envio foi pelo TAMANHO da captura, nao um defeito da placa: o motivo, sem ponto; null = nao.
+ * O encoder da placa so aceita tamanho par (captura ou tamanho codificado impar: o WebRTC troca sozinho para o VP9). Logo
+ * depois de a janela mudar de tamanho (resizing) tambem: arrastando a borda ela passa por tamanhos impares entre duas
+ * checagens e pode parar num par. Com o acerto do tamanho (local.even) a captura nunca chega impar ao encoder.
+ */
+function sizeCause(local: LocalCapture, enc: EncoderReport): string | null {
+    const what = local.source.kind === "screen" ? "a tela" : "a janela";
+    const capture = captureSizeOf(local);
+    const onlyEven = "e a placa de vídeo só aceita tamanho par";
+    if (oddSize(capture.width, capture.height)) return `${what} está em ${capture.width}x${capture.height}, ${onlyEven}`;
+    if (oddSize(enc.width, enc.height)) return `o vídeo está sendo codificado em ${enc.width}x${enc.height}, ${onlyEven}`;
+    if (resizing(local)) {
+        const now = sourceSizeOf(local);
+        return `${what} acabou de mudar de tamanho (agora ${now.width}x${now.height})`;
+    }
+    return null;
+}
+
+/**
  * A captura mudou de tamanho (janela redimensionada no meio): a reducao de resolucao de cada espectador e relativa ao
  * tamanho (levels.encodingFor) e a antiga pode dar tamanho impar no novo (medido: 1904x1040 com a escala de 1798x1080
- * = 1268x693, OpenH264). Se a escala de algum espectador muda, a qualidade automatica reaplica o degrau de todos.
+ * = 1268x693, OpenH264). Se a escala de algum espectador muda, a qualidade automatica reaplica o degrau de todos. A cada
+ * segundo (tick) e, com o acerto do tamanho (local.even), na hora em que o tamanho que sai muda; ali a antiga continua par
+ * (levels.scaleFamily), e so o tamanho do degrau que estaria errado.
  */
 function checkCaptureSize(ex: CaptureExtras) {
     const { local, quality } = ex;
+    // o aviso "2K escolhido, a janela tem 1080p" da barra so e refeito ao publicar: se o tamanho novo muda o texto, publica
+    const shown = ex.source;
+    const source = ex.source = sourceSizeOf(local);
+    if ((source.width !== shown.width || source.height !== shown.height)
+        && sourceSizeNote(local.quality, local.info.kind, shown.height, shown.width) !== sourceSizeNote(local.quality, local.info.kind, source.height, source.width)) publish();
     const before = ex.size;
     const now = captureSizeOf(local);
     if (now.width === before.width && now.height === before.height) return;
     ex.size = now;
     ex.resizedAt = performance.now();
-    // o aviso "2K escolhido, a janela tem 1080p" da barra so e refeito ao publicar: se o tamanho novo muda o texto, publica
-    if (sourceSizeNote(local.quality, local.info.kind, before.height, before.width) !== sourceSizeNote(local.quality, local.info.kind, now.height, now.width)) publish();
+    // uma tela sem o acerto ficou impar no meio. Raro: ela foi direto por caber no limite da qualidade (screenGoesDirect) e
+    // passou dele, ou o 1o quadro nao veio, ou o acerto nao ligou. A lista so com H.265 (ou AV1) nao aguenta. So com gente em
+    // H.264, segue (ele vai pelo OpenH264 de passagem, como na 0.4.18). De volta a par, a placa serve de novo para quem entra
+    // (o onlyVp9 do startStreaming fica). Janela sem o acerto: nada
+    const odd = oddSize(now.width, now.height);
+    if (ex.wentOdd && !odd) local.onlyVp9 = ex.wentOdd = false;
+    if (shortListFor(local) && !local.even && !local.onlyVp9 && odd && textureCaptureActive()) {
+        local.onlyVp9 = ex.wentOdd = true;
+        if ([...local.viewers].some(peerId => isHwOnlyCodec(sends.get(peerId)?.decision.codec ?? "vp9"))) {
+            log.warn(`A captura passou para ${now.width}x${now.height} (ímpar) e a placa de vídeo só aceita tamanho par`);
+            stopStreaming("a captura ficou com tamanho ímpar");
+            setLastError(EVEN_FAILED_TEXT);
+            return;
+        }
+    }
     const changed = [...local.viewers].some(peerId => {
         const level = quality.levelFor(peerId);
-        return encodingFor(level, before.width, before.height).scaleResolutionDownBy !== encodingFor(level, now.width, now.height).scaleResolutionDownBy;
+        return encodingOf(level, before).scaleResolutionDownBy !== encodingOf(level, now).scaleResolutionDownBy;
     });
     if (!changed) return;
     logThrottled("capture-resized", "info", `A captura mudou de ${before.width}x${before.height} para ${now.width}x${now.height}: recalculando a redução de resolução `
@@ -680,6 +876,7 @@ function dropCopy(local: LocalCapture) {
         // o encoder passa a receber outra faixa: a janela do checkStall recomeca (sem quadro ate aqui nao era culpa dele)
         const send = sends.get(peerId);
         if (send) send.stall = undefined;
+        send?.trace.changed("faixa: cópia na hora → captura direta");
         videoSender(peerId, local)?.replaceTrack(source).catch(e => log.warn(`Falha ao voltar ${peerLabel(peerId)} para a captura direta: ${errorText(e)}`));
     }
     local.stream.removeTrack(copy.track);
@@ -738,6 +935,7 @@ function stopCapture(local: LocalCapture, reason: string) {
     }
     local.stream.getTracks().forEach(t => t.stop());
     local.copy?.stop();
+    local.even?.stop();
     local.captureTrack?.stop();
     // a senha vale so para esta captura (trocando de fonte, a nova ja recebeu uma copia)
     local.password = null;
@@ -1198,6 +1396,12 @@ function vp9ByHand(): boolean {
 /** Os mimeTypes do VP8/VP9 (o libvpx, por software). */
 const SOFTWARE_MIME = /^video\/vp[89]$/i;
 
+/**
+ * O AV1 por software (libaom) soltando quadros, de qualquer tamanho. So para um envio cuja decisao NAO e o AV1 (o WebRTC pulou
+ * para o codec do outro lado): ai ele e o processador, como o VP8/VP9. No AV1 decidido vale o isOffHardwareAv1 (270p).
+ */
+const isSoftwareAv1 = (enc: EncoderReport) => isOffHardwareHwOnly("av1", { ...enc, height: undefined });
+
 /** O nome de cada codec nos textos da barra ("H.264", nao "H264"). */
 const CODEC_LABEL: Record<VideoCodecName, string> = { h264: "H.264", ...HW_ONLY_LABEL, vp9: "VP9", vp8: "VP8" };
 
@@ -1226,6 +1430,7 @@ function dropNoGpu(peerId: PeerId, why: string) {
     }
     log.warn(`${label} saiu da live: ${why}. Não há outro formato pela placa de vídeo para ele, e o Telinha só codifica pelo processador com o VP9 `
         + "escolhido na mão em \"Formato de vídeo\"");
+    sends.get(peerId)?.trace.stop("saiu da live");
     deny(peerId, "nogpu");
     removeFrom(peerId, "sem formato pela placa de vídeo");
     noteLeftOut(`${nameOf(peerId)} saiu da live: ${why}. Para ele assistir pelo processador, escolha VP9 em "Formato de vídeo".`);
@@ -1267,8 +1472,8 @@ function carryCodecs(viewers: readonly PeerId[]): Map<PeerId, CarriedCodec> {
 
 /** quality lock: um envio H.264 da placa de video ainda no comeco (o video ainda nao saiu: checkStall → sending) */
 export const QUALITY_LOCK_STARTING = "A qualidade pode mudar assim que o vídeo começar a sair para todos (alguns segundos)";
-/** quality lock: um envio travado pela placa de video (containStuck) */
-export const QUALITY_LOCK_STUCK = "A placa de vídeo travou num envio: a qualidade só pode mudar depois de reiniciar o Discord";
+/** quality lock: um envio contido (containStuck: a placa travou, esta cheia, ou o video parou no meio) */
+export const QUALITY_LOCK_STUCK = "Um envio ficou parado na placa de vídeo: a qualidade só pode mudar depois de reiniciar o Discord";
 
 /**
  * Por que a resolucao e o fps nao podem mudar agora; null = podem. Mudar captura de novo e desmonta o envio de cada
@@ -1414,7 +1619,9 @@ function sendTo(peerId: PeerId, carried?: CarriedCodec) {
 
     let decision = carried?.decision;
     if (!decision) {
-        const choice = chooseGpuCodec(entry.presence?.caps, settings.store.codec as CodecSetting, getLocalCaps());
+        const choice: GpuCodecChoice = local.onlyVp9 && !vp9ByHand()
+            ? { refused: "esta captura só serve para o VP9 (transmita de novo para voltar à placa de vídeo)" }
+            : chooseGpuCodec(entry.presence?.caps, settings.store.codec as CodecSetting, getLocalCaps());
         if (choice.refused !== undefined) {
             // a sonda WebCodecs segura a placa so por enquanto: espera, em vez de recusar com um motivo que logo deixa de valer
             const probing = isH264HwProbing();
@@ -1429,7 +1636,8 @@ function sendTo(peerId: PeerId, carried?: CarriedCodec) {
         }
         decision = choice.decision;
     }
-    const send: ViewerSend = { ...carried, decision, expectedKind: expectedKindFor(decision), startedAt: performance.now() };
+    const trace = new SendTrace(() => peerLabel(peerId), () => traceAround(peerId, local));
+    const send: ViewerSend = { ...carried, decision, trace, expectedKind: expectedKindFor(decision), startedAt: performance.now() };
     sends.set(peerId, send);
     local.viewers.add(peerId);
     syncQualityLock(local);
@@ -1519,6 +1727,11 @@ function expectedKindFor(decision: CodecDecision | undefined): EncoderKind {
  * a qualidade escolhida): resolucao (scaleResolutionDownBy), fps e bitrate maximos, prioridade alta e a
  * degradationPreference do tipo do encoder (DEGRADATION_FOR: a primeira que o sender aceitar). Sem renegociar.
  * Devolve false se nao aplicou (a qualidade automatica tenta de novo na proxima avaliacao).
+ *
+ * H.265/AV1: so a recusa do VALOR (TypeError) passa para a preferencia seguinte. Um erro passageiro (InvalidState,
+ * InvalidModification, Operation) ficaria com a pior ate o fim do envio, e com ela o WebRTC reduz a resolucao sozinho, para
+ * um tamanho fora da nossa conta, que pode ser impar. Nos outros codecs qualquer erro passa, como sempre: ali um tamanho
+ * impar nao derruba nada, e um Chromium que recuse a preferencia com outro erro nao pode deixar o envio sem parametros.
  */
 async function applySenderParams(peerId: PeerId, local: LocalCapture, level: QualityLevel): Promise<boolean> {
     // envio travado: um setParameters pode reconfigurar o encoder travado (e o getParameters bloqueia se ele ja travou tudo)
@@ -1531,7 +1744,7 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
 
     const send = sends.get(peerId);
     const capture = captureSizeOf(local);
-    const target = encodingFor(level, capture.width, capture.height);
+    const target = encodingOf(level, capture);
     const build = (preference: string | undefined) => {
         const params = sender.getParameters();
         if (!params.encodings?.length) params.encodings = [{}];
@@ -1541,7 +1754,7 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
     };
     const scaled = scaledSize(capture.width, capture.height, target.scaleResolutionDownBy);
     const desc = `${levelText(level)}, até ${Math.round(target.maxBitrate / 1000)} kbps`
-        + (target.scaleResolutionDownBy > 1 ? ` (captura ${capture.width}x${capture.height} ÷${target.scaleResolutionDownBy} = ${scaled.width}x${scaled.height})` : "");
+        + (target.scaleResolutionDownBy > 1 ? ` (captura ${capture.width}x${capture.height} ÷${+target.scaleResolutionDownBy.toFixed(6)} = ${scaled.width}x${scaled.height})` : "");
 
     // a 1a vez (ou com o encoder de outro tipo): da primeira preferencia em diante, e a ultima tentativa vai sem nenhuma;
     // depois, so a que o sender aceitou (uma falha dela e de outra coisa: a proxima avaliacao tenta de novo, sem trocar)
@@ -1550,6 +1763,11 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
     const list = DEGRADATION_FOR[kind];
     const accepted = send?.degradation?.kind === kind ? send.degradation.index : undefined;
     const switched = !!send?.applied && accepted === undefined;
+    const hwOnly = isHwOnlyCodec(send?.decision.codec) ? send!.decision.codec : null;
+    const traced = send?.trace.params({
+        text: desc, level: levelText(level), why: qualityOf(local)?.levelInfo(peerId).why ?? null, size: `${scaled.width}x${scaled.height}`,
+        capture: `${capture.width}x${capture.height}`, fps: target.maxFramerate, scale: target.scaleResolutionDownBy
+    });
     let error = "";
     for (let i = accepted ?? 0; i <= (accepted ?? list.length); i++) {
         const preference = list[i];
@@ -1557,8 +1775,10 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
             await sender.setParameters(build(preference));
         } catch (e) {
             error = errorText(e);
+            if (hwOnly && (e as Error)?.name !== "TypeError") break;
             continue;
         }
+        traced?.(true);
         if (send) {
             send.degradation = { kind, index: i };
             // so o tamanho codificado importa aqui (resizeSuspect): a 1a aplicacao nao e uma troca
@@ -1572,12 +1792,15 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
         if (!send?.applied || switched) {
             // i > 0 so quando a lista foi percorrida agora: as anteriores foram recusadas
             const what = preference ? DEGRADATION_TEXT[preference] : "sem preferência (o WebRTC escolhe)";
-            if (i > 0) log.warn(`Envio para ${label}: degradationPreference recusado (${error}); ${desc} aplicado, ${preference ? `com "${preference}": ${what}` : what}`);
-            else log.info(`Envio para ${label}: ${desc}, ${what}`);
+            if (i > 0) {
+                const odd = hwOnly && local.even ? `. Em ${CODEC_LABEL[hwOnly]}, uma redução feita pelo WebRTC pode dar tamanho ímpar, que a placa de vídeo não aceita` : "";
+                log.warn(`Envio para ${label}: degradationPreference recusado (${error}); ${desc} aplicado, ${preference ? `com "${preference}": ${what}` : what}${odd}`);
+            } else log.info(`Envio para ${label}: ${desc}, ${what}`);
         }
         if (send) send.applied = true;
         return true;
     }
+    traced?.(false);
     logThrottled(`set-params:${peerId}`, "warn", `setParameters falhou para ${label}: ${error}`);
     return false;
 }
@@ -1604,9 +1827,9 @@ async function applySenderParams(peerId: PeerId, local: LocalCapture, level: Qua
  *   tamanhos impares nao aparecem; o caso fica para um Chromium que recusar a preferencia (cai para "maintain-framerate");
  * - nao tiram da placa: o nosso scaleResolutionDownBy 1,5 sozinho (1080p→720p, com ou sem 12 Mbps), reconectar 3 vezes
  *   com 1,5 s de intervalo, 3 envios H.264 ao mesmo tempo;
- * - a captura nunca chega com tamanho impar (medido no mesmo dia com uma janela nossa capturada como o Telinha captura,
- *   getDisplayMedia + id "window:..."): o capturador do Chromium alinha a saida em 2x2 e redimensiona a janela para
- *   caber, ex.: 1001x701 → 1000x700, 1201x801 → 1200x800, 2001x1201 → 1798x1080, 641x361 → 640x360, tambem com a janela
+ * - sem a captura por textura, a captura nao chega com tamanho impar (medido no mesmo dia com uma janela nossa capturada
+ *   como o Telinha captura, getDisplayMedia + id "window:..."; com a captura por textura chega: lives com 1219x800 e
+ *   1274x819): o capturador do Chromium alinha a saida em 2x2 e redimensiona a janela para caber, ex.: 1001x701 → 1000x700, 1201x801 → 1200x800, 2001x1201 → 1798x1080, 641x361 → 640x360, tambem com a janela
  *   mudando de tamanho no meio, sempre na placa. Por isso nao ha recorte de 1 px: um MediaStreamTrackProcessor/Generator
  *   com visibleRect (num worker, +0,1 ms) passou 993 quadros sem recortar nenhum, e applyConstraints com um tamanho par
  *   fixo reescala e nao acompanha a janela (1200x800 virou 952x634);
@@ -1695,6 +1918,7 @@ function leftHighPending(send: ViewerSend): boolean {
  */
 function fallBack(peerId: PeerId, local: LocalCapture, send: ViewerSend, next: CodecDecision, why: string) {
     const label = peerLabel(peerId);
+    send.trace.stop("o H.264 saiu da placa de vídeo");
     // envio em High: a placa nao segurou o High; ele fica desligado neste PC (o Baseline nao leva a culpa)
     const blame = blameOf(send);
     const high = blame.kind === "high" ? blame.profile : null;
@@ -1767,6 +1991,43 @@ function captureLive(send: ViewerSend) {
     return movedAt != null && performance.now() - movedAt < CODEC_REQUEST_CAPTURE_MS;
 }
 
+/** Guarda os quadros que o encoder deste envio ja soltou e quando andaram por ultimo (otherSendHealthy). */
+function noteEncoded(send: ViewerSend, frames: number | null) {
+    const prev = send.encoded;
+    send.encoded = frames == null ? undefined : { frames, movedAt: prev && frames > prev.frames ? performance.now() : prev?.movedAt ?? null };
+}
+
+/** Guarda as respostas do ICE (responsesReceived do par em uso) e quando mudaram por ultimo (checkMuted). */
+function noteLink(send: ViewerSend, responses: number | null) {
+    const prev = send.link;
+    send.link = responses == null ? undefined : { responses, movedAt: prev && responses !== prev.responses ? performance.now() : prev?.movedAt ?? null };
+}
+
+/**
+ * Outro envio em H.265/AV1 pela placa soltando quadros agora: um que nao comeca ao lado dele e a placa cheia, nao travada
+ * (medido em 31/12, RTX 3070: 12 encoders andam, o 13o fica mudo com 0 quadros e os outros seguem normais).
+ */
+function otherSendHealthy(peerId: PeerId, local: LocalCapture): boolean {
+    return [...local.viewers].some(id => {
+        const s = sends.get(id);
+        return id !== peerId && !!s && !s.stuck && !!hwOnlyOfMime(s.inUse?.mime ?? "") && encoderKindOf(s) === "hardware"
+            && s.encoded?.movedAt != null && performance.now() - s.encoded.movedAt < HEALTHY_SEND_MS;
+    });
+}
+
+/**
+ * Anda uma janela (checkStall, checkMuted) com os quadros que a captura ja entregou. false = a captura esta parada ou acabou
+ * de voltar (ai a janela recomeca): o encoder sem quadro nao diz nada.
+ */
+function captureMoving(w: StallWatch, frames: number, now: number): boolean {
+    const idle = now - w.lastChange >= SOURCE_IDLE_MS;
+    if (frames === w.last) return !idle;
+    if (idle) Object.assign(w, { since: now, from: w.last });
+    w.last = frames;
+    w.lastChange = now;
+    return !idle;
+}
+
 /** Um contador das estatisticas, ou null se nao veio (ou nao e numero). */
 const counter = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : null;
 
@@ -1825,17 +2086,7 @@ function checkStall(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
         send.stall = { since: now, from: frames, last: frames, lastChange: now, sent: out };
         return;
     }
-    const idle = now - w.lastChange >= SOURCE_IDLE_MS;
-    if (frames === w.last) {
-        if (idle) return; // a captura parou: o encoder sem quadro nao diz nada
-    } else if (idle) {
-        // a captura voltou depois de parada: conta a partir de agora
-        send.stall = { since: now, from: w.last, last: frames, lastChange: now, sent: out };
-        return;
-    } else {
-        w.last = frames;
-        w.lastChange = now;
-    }
+    if (!captureMoving(w, frames, now)) return;
     const delivered = w.last - w.from;
     if (now - w.since < H264_STALL_MS || delivered < STALL_MIN_SOURCE_FRAMES) return;
 
@@ -1846,6 +2097,12 @@ function checkStall(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
     if (local.copy?.outputFlat()) {
         send.stall = undefined;
         local.copy.abandon(`os quadros não saem da cópia (o envio para ${label} ficou ${secs} s sem vídeo com a captura entregando quadros)`);
+        return;
+    }
+    // o acerto do tamanho (core/evenTrack.ts) parado: o encoder tambem esta so sem quadro. O vigia dele para a transmissao
+    // (onFail) ou ve os quadros voltarem; ate la, a janela recomeca
+    if (local.even?.outputFlat()) {
+        send.stall = undefined;
         return;
     }
     const hwOnly = hwOnlyOfMime(enc.mimeType);
@@ -1863,7 +2120,7 @@ function checkStall(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
     // falhou. Sem fallBack, sem noteHighFailed/noteHwOnlySendFailure e sem marcar nada: so contem (a troca de codec de um encoder
     // da placa que nao subiu travaria o Discord) e avisa
     if (foreign) {
-        containStuck(peerId, local, send, `${why}, e as estatísticas só traziam o encoder de outro codec`, false);
+        containStuck(peerId, local, send, `${why}, e as estatísticas só traziam o encoder de outro codec`, "unknown");
         return;
     }
     // o encoder no ar e o OpenH264 (software): nao e a placa, e trocar o codec de um encoder de software e seguro (como a
@@ -1890,7 +2147,61 @@ function checkStall(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
         fallBack(peerId, local, send, chooseCodec(rt.peers.get(peerId)?.presence?.caps, settings.store.codec as CodecSetting, { ...getLocalCaps(), h264HwEncode: false, h264HwOff: true }), why);
         return;
     }
+    if (shortListFor(local)) {
+        if (otherSendHealthy(peerId, local)) {
+            containStuck(peerId, local, send, why, "full");
+            return;
+        }
+        // o encoder H.265/AV1 nem abriu: sem nenhum quadro E sem nome (medido em 31/12: os 39 envios recusados pela placa cheia
+        // vieram sem encoderImplementation; os 1122 que abriram, com ele). Pode ser so a placa ocupada por outro programa: conta
+        // uma falha, como a troca sozinha para o VP9 contava (a 2a desliga e grava so este codec: noteHwOnlySendFailure), e a
+        // placa nao fica marcada: os proximos ainda vao em H.264. Com nome, a placa abriu o encoder e ele parou: travou
+        if (hwOnly && encoded === 0 && !enc.implementation) {
+            containStuck(peerId, local, send, `${why}; ${hwOnlyFailureText(name, noteHwOnlySendFailure(hwOnly, what), null)}`, "unopened");
+            return;
+        }
+    }
     containStuck(peerId, local, send, why);
+}
+
+/**
+ * Um envio pela placa que JA saia e ficou mudo (tick, a cada segundo): com a lista curta (sdp.ts → gpuOnlyList) o WebRTC nao
+ * tem para onde trocar quando o encoder falha, e um que nao volta sozinho deixaria o espectador na imagem parada sem
+ * ninguem saber. MUTED_MS com a captura entregando quadros e nada codificado nem enviado: so esta conexao e contida
+ * (containStuck: trocar o codec ou fechar poderia travar o Discord), com 1 falha contada e sem marcar a placa como travada.
+ * A janela recomeca com qualquer quadro codificado ou byte enviado, e nao conta com a captura parada, a conexao fora do ar ou
+ * negociando, a rede sem responder (LINK_ALIVE_MS; sem o contador do Chromium, nunca age), uma troca de codec no meio
+ * (switchByOffer), o WebRTC segurando o envio (`paused`: sem banda ou desativado) ou o acerto do tamanho parado (o vigia dele
+ * cuida disso).
+ */
+function checkMuted(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: EncoderReport, frames: number | null, sent: SentCounters, paused: boolean) {
+    if (!shortListFor(local) || send.stuck || !(send.sending || send.fellBack) || leftHighPending(send) || !HW_SEND_MIME.test(enc.mimeType)) return;
+    const pc = getPc(peerId);
+    const now = performance.now();
+    const answeredAt = send.link?.movedAt;
+    if (frames == null || paused || send.switching || pc?.connectionState !== "connected" || pc.signalingState !== "stable"
+        || answeredAt == null || now - answeredAt > LINK_ALIVE_MS || local.copy?.outputFlat() || local.even?.outputFlat()) {
+        send.mute = undefined;
+        return;
+    }
+    const encoded = enc.framesEncoded ?? 0;
+    const out = sent.bytes ?? sent.frames;
+    const w = send.mute;
+    if (!w || frames < w.last || encoded !== w.encoded || out !== w.sent) {
+        send.mute = { since: now, from: frames, last: frames, lastChange: now, sent: out, encoded };
+        return;
+    }
+    if (!captureMoving(w, frames, now)) return;
+    const delivered = w.last - w.from;
+    if (now - w.since < MUTED_MS || delivered < STALL_MIN_SOURCE_FRAMES) return;
+
+    const hwOnly = hwOnlyOfMime(enc.mimeType);
+    const name = hwOnly ? HW_ONLY_LABEL[hwOnly] : "H.264";
+    const what = `O ${name} para ${peerLabel(peerId)} parou no meio: nada novo saiu em ${Math.round((now - w.since) / 1000)} s`;
+    // varios que param juntos (a placa reiniciou) contam como uma falha so (stuckEncoder.ts → SAME_FAILURE_MS)
+    const failure = hwOnly ? hwOnlyFailureText(name, noteHwOnlySendFailure(hwOnly, what), null) : `${noteH264Fallback()}ª falha do H.264 da placa nesta sessão`;
+    containStuck(peerId, local, send, `${what}, com a conexão no ar e a captura entregando quadros (${delivered} quadros da captura, ${encoded} codificados, `
+        + `encoder ${enc.implementation || "não informado pelo Chromium"}; ${failure})`, "muted");
 }
 
 /**
@@ -1909,7 +2220,8 @@ function checkForeign(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc
     if (send.stuck || send.fellBack || send.sending || !HW_SEND_MIME.test(enc.mimeType)) return;
     const now = performance.now();
     const sentNow = sent.bytes ?? sent.frames;
-    if (getPc(peerId)?.connectionState !== "connected") {
+    if (getPc(peerId)?.connectionState !== "connected" || local.even?.outputFlat()) {
+        // (o acerto do tamanho parado: nada sai porque o encoder esta sem quadro, como no checkStall)
         send.foreignSince = undefined;
         send.foreignOut = undefined;
     } else if (send.foreignSince == null || sentNow !== send.foreignOut) {
@@ -1924,8 +2236,24 @@ function checkForeign(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc
     const hwOnly = hwOnlyOfMime(enc.mimeType);
     const name = hwOnly ? HW_ONLY_LABEL[hwOnly] : "H.264";
     containStuck(peerId, local, send, `As estatísticas do envio para ${peerLabel(peerId)} trouxeram só o encoder de outro codec (${enc.implementation}) por ${secs} s, `
-        + `sem o encoder do ${name} aparecer`, false);
+        + `sem o encoder do ${name} aparecer`, "unknown");
 }
+
+/**
+ * Por que um envio foi contido (containStuck): "stuck" = a placa travou com o codec dele (fica marcado neste PC); nos outros
+ * nada do codec fica marcado: "unknown" = o encoder nunca foi identificado (checkForeign, checkStall com foreign); "full" =
+ * nao comecou com outro pela placa andando (otherSendHealthy); "unopened" = nao abriu (checkStall, que conta a falha do
+ * codec: a 2a desliga so ele); "muted" = parou no meio (checkMuted).
+ */
+type ContainReason = "stuck" | "unknown" | "full" | "unopened" | "muted";
+
+/** O fim da linha do log dos que nao marcam nada. */
+const NOT_MARKED: Record<Exclude<ContainReason, "stuck">, string> = {
+    unknown: "O encoder nunca foi identificado: nada fica marcado neste PC (o H.264 e o High não levam a culpa).",
+    full: "A placa não fica marcada como travada, e os próximos espectadores ainda tentam.",
+    unopened: "A placa não fica marcada como travada.",
+    muted: "A placa não fica marcada como travada."
+};
 
 /**
  * A placa de video travou neste envio (checkStall: o video nunca saiu do PC). Ate a v0.2.8 o envio trocava para VP9 aqui
@@ -1940,12 +2268,14 @@ function checkForeign(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc
  *   renegociacao pedida pelo outro lado usa o plano congelado;
  * - o H.264 automatico desliga agora para o resto da sessao e o PC lembra (stuckEncoder.ts → noteStuckEncoder);
  * - quem transmite ve o aviso na barra (STUCK_NOTICE) e quem assiste recebe { op: "stuck" } (protocol.ts, passo 10).
- * Codec fixado em H.264: tambem (o perigo e o mesmo), so o aviso muda. `why`: a frase do problema, sem ponto. `blame` false
- * (o encoder nunca foi identificado: checkForeign, checkStall com foreign): contem e avisa, mas nada do codec fica marcado.
+ * Codec fixado em H.264: tambem (o perigo e o mesmo), so o aviso muda. `why`: a frase do problema, sem ponto. `reason`: fora
+ * o "stuck", contem e avisa, mas nada do codec fica marcado (ContainReason).
  */
-function containStuck(peerId: PeerId, local: LocalCapture, send: ViewerSend, why: string, blame = true) {
+function containStuck(peerId: PeerId, local: LocalCapture, send: ViewerSend, why: string, reason: ContainReason = "stuck") {
     const label = peerLabel(peerId);
+    const blame = reason === "stuck";
     send.stuck = true;
+    send.muted = reason === "muted";
     send.stall = undefined;
     const pc = getPc(peerId);
     if (pc) containPeerConnection(pc, [send, videoSender(peerId, local), local.stream]);
@@ -1959,17 +2289,40 @@ function containStuck(peerId: PeerId, local: LocalCapture, send: ViewerSend, why
     const hwOnly = culprit?.kind === "h265" || culprit?.kind === "av1" ? culprit.kind : null;
     if (blame) noteStuckEncoder(high, hwOnly);
     const what = blame ? (hwOnly ? HW_ONLY_LABEL[hwOnly] : `H.264${high ? ` High (perfil ${high})` : ""}`) : codecLabelOf(send);
-    log.warn(`${why}: a placa de vídeo travou com ${what}. O envio para ${label} fica como está até o Discord reiniciar (trocar o codec, `
+    const verdict = reason === "full" ? "a placa de vídeo está cheia, não travou (outro vídeo por ela continua saindo)"
+        : reason === "unopened" ? "o encoder não abriu (a placa de vídeo pode só estar ocupada)"
+        : reason === "muted" ? "só este envio fica parado" : `a placa de vídeo travou com ${what}`;
+    log.warn(`${why}: ${verdict}. O envio para ${label} fica como está até o Discord reiniciar (trocar o codec, `
         + "parar ou fechar a conexão travaria o Discord inteiro). "
-        + (!blame ? "O encoder nunca foi identificado: nada fica marcado neste PC (o H.264 e o High não levam a culpa)."
+        + (reason !== "stuck" ? NOT_MARKED[reason]
             : hwOnly ? `O ${what} fica desligado neste PC até o driver, o Chromium ou a placa mudarem (o H.264 não leva a culpa); nesta sessão, os próximos espectadores ficam de fora (a não ser com VP9 escolhido na mão em "Formato de vídeo").`
             : high ? "O High fica desligado neste PC até o driver, o Chromium ou a placa mudarem; nesta sessão, os próximos espectadores ficam de fora (a não ser com VP9 escolhido na mão em \"Formato de vídeo\")."
                 : "O H.264 automático fica desligado neste PC até o driver, o Chromium ou a placa mudarem."));
+    send.trace.stop("contido");
     // so o aviso do H.264 Baseline leva a dica das duas placas (High, H.265 e AV1 nunca)
     const baseline = blame && !hwOnly && !high;
-    const notice = !blame ? stuckNoticeUnknown(label) : hwOnly === "h265" ? stuckNoticeH265() : hwOnly === "av1" ? STUCK_NOTICE_AV1 : high ? STUCK_NOTICE_HIGH : pinned ? STUCK_NOTICE_PINNED : STUCK_NOTICE;
+    const names = () => new Intl.ListFormat("pt-BR").format([...sends].filter(([, s]) => s.muted).map(([id]) => nameOf(id)));
+    const notice = reason === "muted" ? mutedNotice(names()) : reason === "full" ? gpuFullNotice(nameOf(peerId))
+        : !blame ? stuckNoticeUnknown(label) : hwOnly === "h265" ? stuckNoticeH265() : hwOnly === "av1" ? STUCK_NOTICE_AV1 : high ? STUCK_NOTICE_HIGH : pinned ? STUCK_NOTICE_PINNED : STUCK_NOTICE;
     setLastError(baseline && dualGpuTipFor(true) ? notice + DUAL_GPU_BAR_SUFFIX : notice);
     reply(peerId, { op: "stuck" });
+}
+
+/** Envios citados na linha da parada (o resto so conta): a linha tem que caber no registro em arquivo. */
+const MAX_OTHERS = 8;
+
+/** O que esta em volta de um envio na hora em que ele para (sendTrace.ts): de onde vem a imagem dele e os outros envios. So leitura. */
+function traceAround(peerId: PeerId, local: LocalCapture): string {
+    const { width, height } = captureSizeOf(local);
+    const feed = local.even ? "faixa corrigida" : local.copy ? "cópia na hora" : "captura direta";
+    const active = [...local.viewers].flatMap(id => {
+        const s = sends.get(id);
+        return s ? [{ id, s }] : [];
+    });
+    const others = active.filter(({ id }) => id !== peerId).map(({ id, s }) => `${peerLabel(id)} ${s.stuck ? "contido" : s.trace.flow()}`);
+    return `${feed} (${local.source.kind === "window" ? "janela" : "tela"} ${width}x${height})`
+        + ` · envios no ar: ${active.length} (${active.filter(({ s }) => encoderKindOf(s) === "hardware").length} pela placa), conexões contidas nesta sessão: ${containedCount()}`
+        + ` · outros envios: ${others.slice(0, MAX_OTHERS).join(", ") || "nenhum"}${others.length > MAX_OTHERS ? ` (+${others.length - MAX_OTHERS})` : ""}`;
 }
 
 /** O nome do codec de fato no ar neste envio (send.inUse, do codecId; sem leitura ainda, o que a decisao pediu). */
@@ -2019,9 +2372,11 @@ function hwOnlyOfMime(mime: string): HwOnlyCodec | null {
  *   espectador, a 2a desliga o codec de vez neste PC; ate RESIZE_SUSPECT_MS depois de uma troca de tamanho nossa, o log
  *   diz que ele falhou ao trocar de resolucao), sem marcar o H.264, e o envio passa a ser tratado como o codec que esta no
  *   ar (a reserva H.264, com as checagens dele do zero).
+ * - Queda pelo tamanho da captura (sizeCause), nos dois casos acima: o envio muda do mesmo jeito, mas nao e culpa do codec
+ *   (nada contado nem salvo).
  * - Outro codec no ar sem ele negociado (o outro lado nao aceitou): nada fica marcado; so o envio passa a ser tratado como
  *   o codec que esta no ar.
- * Nos dois, com o VP8/VP9 no ar (o libvpx, por software) e sem o VP9 escolhido na mao, o espectador sai da live
+ * Nos dois, com o VP8/VP9 (o libvpx) ou o AV1 por software (isSoftwareAv1) no ar e sem o VP9 escolhido na mao, ele sai da live
  * (dropNoGpu): o encoder no ar ja e o de software e solta quadros, entao tirar o envio e seguro. So com o libvpx de fato
  * (powerEfficientEncoder nao true, com quadros): o VP9 pela placa (Intel) nao e o processador; ai nada muda e a proxima
  * rodada confere de novo (o tick continua lendo: gpuDecisionOnVpx).
@@ -2037,16 +2392,20 @@ function checkHwOnly(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc:
         if (isOffHardwareHwOnly(codec, enc)) {
             const impl = enc.implementation || "sem aceleração";
             // so diagnostico: o contexto da troca (tamanho, nivel, tempo no ar); nada aqui muda a decisao
-            const context = codec === "av1" && !send.fellBack ? offHardwareContext(peerId, local, send, enc) : "";
+            const context = !send.fellBack ? offHardwareContext(peerId, local, send, enc) : "";
+            // no detalhe salvo o contexto so entra no AV1
             leaveHwOnly(codec, peerId, local, send, `O ${name} para ${label} não está sendo codificado pela placa de vídeo (${impl})`, true,
-                context ? { text: context, saved: `${name} saiu da placa (${impl}) p/ ${label}: ${context}` } : undefined);
+                context ? { text: context, ...(codec === "av1" ? { saved: `${name} saiu da placa (${impl}) p/ ${label}: ${context}` } : {}) } : undefined,
+                false, sizeCause(local, enc));
         }
         return;
     }
     if ((enc.framesEncoded ?? 0) <= 0) return;
     // o VP8/VP9 pela placa (Intel: powerEfficientEncoder true) nao e o processador: espera a proxima rodada, sem mexer
     if (SOFTWARE_MIME.test(enc.mimeType) && !vp9ByHand() && enc.powerEfficient === true) return;
-    let negotiated = send.hwOnlySeen === true;
+    // com a lista curta o WebRTC nao tem para onde trocar sozinho: outro codec no ar com o decidido fora da lista de AGORA e
+    // uma negociacao nova (ele deixou de oferecer), nao a placa, mesmo que ele ja tenha ido ao ar antes
+    let negotiated = send.hwOnlySeen === true && !sendPlanFor(peerId)?.gpuOnly;
     if (!negotiated) {
         try {
             negotiated = (videoSender(peerId, local)?.getParameters().codecs ?? []).some(c => hwOnlyOfMime(c.mimeType) === codec);
@@ -2056,17 +2415,27 @@ function checkHwOnly(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc:
     const reserve = /^video\/h264$/i.test(enc.mimeType)
         ? h264ReserveOf(send.decision, `a reserva do ${name} (${send.decision.reason})`) ?? { codec: "h264" as const, h264Profile: getLocalCaps().h264HwProfile, reason: `a reserva do ${name}` }
         : null;
-    // VP8/VP9 no ar: o processador, que so vale com o VP9 escolhido na mao
-    const leave = SOFTWARE_MIME.test(enc.mimeType) && !vp9ByHand();
+    // VP8/VP9 ou AV1 por software no ar: o processador, que so vale com o VP9 escolhido na mao. Num envio que ja trocou de
+    // codec (fellBack) o libaom pode ser so o AV1 de antes, ate a troca assentar: nao tira ninguem
+    const leave = (SOFTWARE_MIME.test(enc.mimeType) || (!send.fellBack && isSoftwareAv1(enc))) && !vp9ByHand();
+    const cause = negotiated ? sizeCause(local, enc) : null;
     if (negotiated) {
-        const resize = resizeSuspect(send);
-        const outcome = noteHwOnlySendFailure(codec, `o WebRTC trocou o ${name} por ${inUse} numa transmissão (${label})${resize ? `, ${resize.slice(0, 80)}` : ""}`);
-        log.warn(`O ${name} para ${label} saiu do ar: o WebRTC trocou sozinho para ${inUse} (o encoder ${name} da placa de vídeo falhou). ${capitalize(hwOnlyFailureText(name, outcome, resize))}.`);
+        const context = offHardwareContext(peerId, local, send, enc);
+        const moment = context ? ` No momento: ${context}.` : "";
+        const switched = `O ${name} para ${label} saiu do ar: o WebRTC trocou sozinho para ${inUse}`;
+        if (cause) {
+            log.warn(`${switched} porque ${cause}; não é defeito da placa de vídeo, o ${name} continua ligado.${moment}`);
+        } else {
+            const resize = resizeSuspect(send);
+            const outcome = noteHwOnlySendFailure(codec, `o WebRTC trocou o ${name} por ${inUse} numa transmissão (${label})${resize ? `, ${resize.slice(0, 80)}` : ""}`);
+            log.warn(`${switched} (o encoder ${name} da placa de vídeo falhou). ${capitalize(hwOnlyFailureText(name, outcome, resize))}.${moment}`);
+        }
+        send.trace.stop(`o WebRTC trocou o ${name} por ${inUse}`);
     } else if (!leave) {
         log.info(`${label} não negociou ${name}: o vídeo para ele vai em ${inUse}${reserve ? " (a reserva)" : ""}; nada fica marcado neste PC`);
     }
     if (leave) {
-        dropNoGpu(peerId, negotiated
+        dropNoGpu(peerId, cause ? `${cause}, e o WebRTC passou o envio para ${inUse}, pelo processador` : negotiated
             ? `o ${name} para ele saiu da placa de vídeo e o WebRTC passou o envio para ${inUse}, pelo processador`
             : `ele não negociou ${name} e o envio para ele ficou em ${inUse}, pelo processador`);
         return;
@@ -2090,6 +2459,9 @@ export interface OffHardwareFacts {
     sourceWidth?: number;
     sourceHeight?: number;
     sourceKind?: "screen" | "window";
+    /** o que sai do acerto do tamanho dos quadros, so quando for diferente da captura */
+    sentWidth?: number;
+    sentHeight?: number;
     /** degrau do envio (ex.: "1080p60") e ha quantos ms ele trocou (null = nunca trocou) */
     level?: string;
     levelChangedAgoMs?: number | null;
@@ -2104,7 +2476,8 @@ export function formatOffHardwareContext(f: OffHardwareFacts): string {
     const parts: string[] = [];
     if (f.width && f.height) parts.push(`${f.width}x${f.height}${f.width % 2 || f.height % 2 ? " (ímpar)" : ""}`);
     if (f.sourceWidth && f.sourceHeight)
-        parts.push(`captura ${f.sourceKind === "window" ? "janela " : f.sourceKind === "screen" ? "tela " : ""}${f.sourceWidth}x${f.sourceHeight}`);
+        parts.push(`captura ${f.sourceKind === "window" ? "janela " : f.sourceKind === "screen" ? "tela " : ""}${f.sourceWidth}x${f.sourceHeight}`
+            + (f.sentWidth && f.sentHeight ? ` (sai ${f.sentWidth}x${f.sentHeight})` : ""));
     if (f.level) parts.push(`nível ${f.level}${f.levelChangedAgoMs != null ? ` (trocou há ${formatDuration(f.levelChangedAgoMs)})` : ""}`);
     if (f.upMs != null) parts.push(`${formatDuration(f.upMs)} no ar`);
     if (f.framesEncoded != null) parts.push(`${f.framesEncoded} quadros`);
@@ -2117,10 +2490,13 @@ function offHardwareContext(peerId: PeerId, local: LocalCapture, send: ViewerSen
     try {
         const now = performance.now();
         const track = captureTrackOf(local)?.getSettings();
+        const out = captureSizeOf(local);
+        const padded = !!local.even && (out.width !== track?.width || out.height !== track?.height);
         const info = qualityOf(local)?.levelInfo(peerId);
         return formatOffHardwareContext({
             width: enc.width, height: enc.height,
             sourceWidth: track?.width, sourceHeight: track?.height, sourceKind: local.source.kind,
+            ...(padded ? { sentWidth: out.width, sentHeight: out.height } : {}),
             level: info?.level, levelChangedAgoMs: info?.changedAt != null ? now - info.changedAt : null,
             upMs: send.startedAt != null ? now - send.startedAt : null,
             framesEncoded: enc.framesEncoded, limitation: enc.limitation
@@ -2137,28 +2513,31 @@ function offHardwareContext(peerId: PeerId, local: LocalCapture, send: ViewerSen
  * placa, ele sai da live (moveOffHwOnly). O encoder no ar nao e o da placa (no AV1, o libaom), entao
  * trocar e seguro. Uma vez por espectador (send.fellBack). `why`: a frase do problema, sem ponto. `offHardware`: o Chromium
  * trocou a placa pelo software (checkHwOnly; so o AV1 tem software): conta como "offHw" (salvo na confirmacao, o botao da
- * placa limpa), nao "broken".
+ * placa limpa), nao "broken". `cause` (sizeCause; nunca com o envio parado): foi o tamanho da captura, entao o espectador
+ * sai do codec do mesmo jeito, mas nada e contado nem salvo.
  */
-function leaveHwOnly(codec: HwOnlyCodec, peerId: PeerId, local: LocalCapture, send: ViewerSend, why: string, offHardware = false, context?: { text: string; saved: string; },
-    stalled = false) {
+function leaveHwOnly(codec: HwOnlyCodec, peerId: PeerId, local: LocalCapture, send: ViewerSend, why: string, offHardware = false, context?: { text: string; saved?: string; },
+    stalled = false, cause: string | null = null) {
     if (send.fellBack) return;
     send.fellBack = true;
     const label = peerLabel(peerId);
     const name = HW_ONLY_LABEL[codec];
+    send.trace.stop(`o ${name} saiu da placa de vídeo`);
     const resize = resizeSuspect(send);
     // so o AV1 tem software no Chromium: la o "offHw" (sai da placa, o botao limpa); o resto (travou, H.265) fica "broken".
     // `context`: o que se sabe do momento da troca (offHardwareContext): vai no log e no detalhe salvo (que cabe ate 300 caracteres).
     // A 1a falha da sessao so tira este espectador (noteHwOnlySendFailure); a 2a desliga o codec de vez neste PC
-    const detail = context ? context.saved : `${why.slice(0, 120)} (${label})`;
+    const detail = context?.saved ?? `${why.slice(0, 120)} (${label})`;
     const verdict = offHardware && codec === "av1" ? "offHw" : "broken";
     // `stalled` (checkStall: o encoder sem soltar quadro, o espectador no preto): grava na hora, como sempre; a contagem leve e so
     // para o WebRTC trocar de codec e o AV1 cair no libaom sem envio parado
     let outcome: HwOnlyFailure | "stalled" = "stalled";
     if (stalled) noteHwOnlyFailed(codec, detail, verdict);
-    else outcome = noteHwOnlySendFailure(codec, detail, verdict);
-    moveOffHwOnly(codec, peerId, local, send, `a reserva do ${name}, que saiu da placa de vídeo`,
-        `${why}${context ? ` — no momento: ${context.text}` : ""}: ${hwOnlyFailureText(name, outcome, resize)}`, "warn",
-        `o ${name} para ele saiu da placa de vídeo`);
+    else if (!cause) outcome = noteHwOnlySendFailure(codec, detail, verdict);
+    const result = cause ? `${cause}; não é defeito da placa de vídeo, o ${name} continua ligado` : hwOnlyFailureText(name, outcome, resize);
+    moveOffHwOnly(codec, peerId, local, send, cause ? `a reserva do ${name}, por causa do tamanho da captura` : `a reserva do ${name}, que saiu da placa de vídeo`,
+        `${why}${context ? ` — no momento: ${context.text}` : ""}: ${result}`, "warn",
+        cause ?? `o ${name} para ele saiu da placa de vídeo`);
 }
 
 /**
@@ -2219,8 +2598,32 @@ function chooseWithout(codec: HwOnlyCodec, peerId: PeerId): GpuCodecChoice {
 }
 
 /**
- * Troca o codec de um envio no ar sem renegociar e sem reconectar o espectador: setParameters com encodings[0].codec,
- * escolhido entre os codecs ja negociados com ele (a negociacao sempre leva todos; so a ordem muda). Conferido num
+ * Com a lista curta (sdp.ts → gpuOnlyList) o codec novo nao esta entre os negociados: renegocia com o plano novo
+ * (peerConnection.ts → renegotiate) e espera ele entrar na lista. A faixa e a conexao sao as mesmas, e ele vira o 1o da lista,
+ * entao o Chromium ja passa a usa-lo sozinho (medido em 31/12: 190 a 317 ms). false = nao entrou em RENEGOTIATE_MS, ou o
+ * envio acabou.
+ */
+async function switchByOffer(peerId: PeerId, local: LocalCapture, send: ViewerSend, next: CodecDecision): Promise<boolean> {
+    const pc = getPc(peerId);
+    if (!pc) return false;
+    send.switching = true;
+    try {
+        renegotiate(pc);
+        for (let waited = 0; waited < RENEGOTIATE_MS; waited += RENEGOTIATE_POLL_MS) {
+            await new Promise(resolve => setTimeout(resolve, RENEGOTIATE_POLL_MS));
+            if (sends.get(peerId) !== send || send.stuck) return false;
+            if (pc.signalingState === "stable" && pickNegotiatedCodec(videoSender(peerId, local)?.getParameters().codecs ?? [], next)) return true;
+        }
+        return false;
+    } finally {
+        send.switching = false;
+    }
+}
+
+/**
+ * Troca o codec de um envio no ar sem reconectar o espectador. Com o codec novo fora da lista negociada (a lista curta), por
+ * uma renegociacao (switchByOffer); se ela nao der certo, ele sai da live (dropNoGpu), fora com o VP9 escolhido na mao.
+ * Com ele na lista, sem renegociar: setParameters com encodings[0].codec, escolhido entre os ja negociados. Conferido num
  * loopback no Chromium 152: H.264 → VP9 na hora, o receiver continua decodificando a mesma faixa e o codec fica nos
  * setParameters seguintes (qualidade automatica). Se o Chromium recusar (ex.: colidiu com um setParameters da
  * qualidade automatica), tenta mais uma vez (2 tentativas, 500 ms entre elas; o codec nao negociado com ele, 1 so); falhando
@@ -2232,10 +2635,12 @@ async function switchSendCodec(peerId: PeerId, local: LocalCapture, send: Viewer
     if (send.stuck || contained(peerId)) return false;
     const label = peerLabel(peerId);
     const name = next.codec.toUpperCase();
+    const from = codecLabelOf(send);
     // renegociacoes futuras (sendPlanFor) ja vao com o codec novo
     send.decision = next;
     send.expectedKind = expectedKindFor(next);
     let error = "";
+    let offerFailed = false;
     for (let attempt = 0; attempt < 2; attempt++) {
         if (attempt) await new Promise(resolve => setTimeout(resolve, 500));
         const sender = videoSender(peerId, local);
@@ -2245,15 +2650,26 @@ async function switchSendCodec(peerId: PeerId, local: LocalCapture, send: Viewer
         }
         if (send.stuck) return false;
         try {
-            const params = sender.getParameters();
-            const codec = pickNegotiatedCodec(params.codecs ?? [], next);
+            let params = sender.getParameters();
+            let codec = pickNegotiatedCodec(params.codecs ?? [], next);
+            const byOffer = !codec && shortListFor(local);
+            if (byOffer) {
+                offerFailed = !await switchByOffer(peerId, local, send, next);
+                params = sender.getParameters();
+                codec = offerFailed ? null : pickNegotiatedCodec(params.codecs ?? [], next);
+            }
             if (!codec || !params.encodings?.length) {
                 error = `${name} não foi negociado com ele`;
                 break;
             }
-            (params.encodings[0] as RTCRtpEncodingParameters & { codec?: RTCRtpCodec; }).codec = codec;
-            await sender.setParameters(params);
-            log.info(`${label} agora recebe ${name} (trocado sem reconectar)`);
+            const encoding = params.encodings[0] as RTCRtpEncodingParameters & { codec?: RTCRtpCodec; };
+            // renegociado, ele ja e o 1o da lista: so precisa do setParameters se uma troca de antes fixou outro
+            if (!byOffer || encoding.codec) {
+                encoding.codec = codec;
+                await sender.setParameters(params);
+            }
+            log.info(`${label} agora recebe ${name} (${byOffer ? "renegociado" : "trocado"} sem reconectar)`);
+            send.trace.changed(`codec ${from} → ${CODEC_LABEL[next.codec]}; ${next.reason}`, `video/${next.codec}`, !byOffer || !!encoding.codec);
             // o tick loga o encoder novo (depois de o Chromium trocar de fato)
             setTimeout(() => {
                 if (sends.get(peerId) === send) send.reportedCodec = undefined;
@@ -2265,10 +2681,10 @@ async function switchSendCodec(peerId: PeerId, local: LocalCapture, send: Viewer
     }
     // a 2a tentativa esperou o setParameters: nesse meio tempo a qualidade ou a fonte mudou (stopCapture + sendTo: um envio
     // novo e saudavel para ele) ou a transmissao parou. Este envio ja nao existe: nada de tirar o espectador do envio novo
-    if (sends.get(peerId) !== send || rt.local !== local) return false;
-    if (softwareInAir && !vp9ByHand()) {
-        log.warn(`Não deu para trocar ${label} para ${name} (${error}), e o encoder no ar é o do processador.`);
-        dropNoGpu(peerId, softwareInAir);
+    if (sends.get(peerId) !== send || rt.local !== local || send.stuck) return false;
+    if ((softwareInAir || offerFailed) && !vp9ByHand()) {
+        log.warn(`Não deu para trocar ${label} para ${name} (${error})${softwareInAir ? ", e o encoder no ar é o do processador" : ""}.`);
+        dropNoGpu(peerId, softwareInAir ?? `não deu para trocar o vídeo dele para ${CODEC_LABEL[next.codec]}`);
         return false;
     }
     log.warn(`Não deu para trocar ${label} para ${name} (${error}). Peça para ele parar de assistir e assistir de novo: vai receber ${name}.`);
@@ -2411,7 +2827,8 @@ export function onRoomClosing(reason: string) {
  * Uma vez por segundo: confere que todo espectador ainda pode receber (defesa extra: expulso, recusado,
  * identidade duplicada ou fora da call nunca fica recebendo), loga o codec que o encoder realmente usa
  * por espectador (uma vez), confere se um envio H.264 caiu no encoder por software (checkEncoder) ou nao sai do PC
- * (checkStall), se a captura mudou de tamanho (checkCaptureSize) e, a cada 2 s, roda a qualidade automatica.
+ * (checkStall) ou parou de sair (checkMuted), se a captura mudou de tamanho (checkCaptureSize) e, a cada 2 s, roda a
+ * qualidade automatica.
  */
 export function tick() {
     const { local } = rt;
@@ -2437,23 +2854,32 @@ export function tick() {
         // depois de logar o codec real, so o envio que esta de fato em H.264 continua sendo conferido (o Chromium pode
         // trocar o encoder da placa de video pelo OpenH264 no meio, ex.: quando o WebRTC reduz a resolucao; ver checkEncoder)
         // envio travado (containStuck): nao e mais lido nem conferido. Uma decisao pela placa com o VP8/VP9 no ar, sem o VP9 na
-        // mao, continua sendo lida ate dar para saber se e o libvpx (gpuDecisionOnVpx)
+        // mao, continua sendo lida ate dar para saber se e o libvpx (gpuDecisionOnVpx). Um que ja trocou de codec (fellBack) e
+        // segue na placa so continua sendo lido por causa do envio mudo (checkMuted)
         if (!send || send.stuck || (send.reportedCodec
-            && (send.fellBack || (!HW_SEND_MIME.test(send.reportedCodec) && !gpuDecisionOnVpx(send, send.reportedCodec))))) continue;
+            && ((send.fellBack && !(shortListFor(local) && HW_SEND_MIME.test(send.reportedCodec)))
+                || (!HW_SEND_MIME.test(send.reportedCodec) && !gpuDecisionOnVpx(send, send.reportedCodec))))) continue;
         const sender = videoSender(peerId, local);
         if (!sender) continue;
+        send.trace.ask();
         sender.getStats().then(report => {
             let out: any;
             let source: any;
+            let transport: any;
             report.forEach((s: any) => {
                 if (s.type === "outbound-rtp" && s.kind === "video") out = s;
                 else if (s.type === "media-source" && s.kind === "video") source = s;
+                else if (s.type === "transport") transport = s;
             });
             if (sends.get(peerId) !== send) return;
             const frames = capturedFrames(local, source);
             noteCapture(send, frames);
+            noteEncoded(send, counter(out?.framesEncoded));
+            const pair: any = report.get(transport?.selectedCandidatePairId);
+            noteLink(send, counter(pair?.responsesReceived));
             const codecStat: any = out?.codecId ? report.get(out.codecId) : undefined;
             const codec = codecStat?.mimeType;
+            send.trace.read(out ? { captured: frames, out, pair, mime: codec, state: getPc(peerId)?.connectionState } : null);
             if (!codec) return;
             const enc: EncoderReport = {
                 mimeType: codec, implementation: out.encoderImplementation, powerEfficient: out.powerEfficientEncoder, framesEncoded: out.framesEncoded,
@@ -2496,10 +2922,12 @@ export function tick() {
                     send.encoderKind = isHardwareEncoder(enc.powerEfficient, enc.implementation) ? "hardware" : "software";
             }
             // decisao H.264 (pela placa) com o VP8/VP9 no ar sem ninguem pedir (a negociacao caiu nele, ex.: o outro lado sem
-            // H.264): o processador, que so vale com o VP9 escolhido na mao. Ele sai da live sem culpar a placa (nao e queda). O
-            // libvpx no ar e de software: tirar o envio e seguro. So com o libvpx de fato soltando quadros: o VP9 pela placa (Intel,
-            // powerEfficientEncoder true) fica, e sem quadros ainda a proxima rodada confere de novo
-            if (send.decision.codec === "h264" && SOFTWARE_MIME.test(codec) && !vp9ByHand() && enc.powerEfficient !== true && (enc.framesEncoded ?? 0) > 0) {
+            // H.264), ou o AV1 por software (isSoftwareAv1): o processador, que so vale com o VP9 escolhido na mao. Ele sai
+            // da live sem culpar a placa (nao e queda). O libvpx e o libaom no ar sao de software: tirar o envio e seguro. So
+            // com eles de fato soltando quadros: o VP9 pela placa (Intel, powerEfficientEncoder true) fica, e sem quadros ainda
+            // a proxima rodada confere de novo
+            const libvpx = SOFTWARE_MIME.test(codec) && enc.powerEfficient !== true && (enc.framesEncoded ?? 0) > 0;
+            if (send.decision.codec === "h264" && (libvpx || isSoftwareAv1(enc)) && !vp9ByHand()) {
                 dropNoGpu(peerId, `o vídeo para ele ficou em ${codec.replace(/^video\//i, "").toUpperCase()}, pelo processador, em vez do H.264 da placa de vídeo`);
                 return;
             }
@@ -2511,7 +2939,9 @@ export function tick() {
             if (send.degradation && send.degradation.kind !== encoderKindOf(send) && (!HW_SEND_MIME.test(codec) || send.sending))
                 qualityOf(local)?.reapply(peerId);
             checkEncoder(peerId, local, send, enc);
-            checkStall(peerId, local, send, enc, frames, { frames: counter(out.framesSent), bytes: counter(out.bytesSent) });
+            const sent = { frames: counter(out.framesSent), bytes: counter(out.bytesSent) };
+            checkStall(peerId, local, send, enc, frames, sent);
+            checkMuted(peerId, local, send, enc, frames, sent, out.active === false || out.targetBitrate === 0);
         }).catch(() => { });
     }
 }

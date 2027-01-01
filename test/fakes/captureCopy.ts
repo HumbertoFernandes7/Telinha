@@ -80,8 +80,24 @@ export class FakeGenerator extends FakeMediaStreamTrack {
     }
 }
 
+/** A reader taken on the main side (evenTrack.ts → firstFrameSize): the track it reads and what it did. */
+export interface FakeFrameReader {
+    track: FakeMediaStreamTrack;
+    /** the frames it handed out */
+    frames: { closed: boolean; }[];
+    cancelled: boolean;
+    /** hands out a frame of this size to the pending read() */
+    push(width: number, height: number): void;
+}
+
 export interface FakeCopyEnv {
     env: CaptureCopyEnv;
+    readers: FakeFrameReader[];
+    /**
+     * what the first read() of a reader gives: "settings" = at once, a frame with the size in the track's getSettings();
+     * a size = at once, that one; "never" = nothing until push() or cancel(); "ended" = the track is over; "error" = read() rejects
+     */
+    firstFrame: "settings" | "never" | "ended" | "error" | { width: number; height: number; };
     workers: FakeCopyWorker[];
     /** the last worker created */
     readonly worker: FakeCopyWorker;
@@ -89,6 +105,8 @@ export interface FakeCopyEnv {
     generators: FakeGenerator[];
     /** the worker says "hello" when it loads (false = a worker that never runs, e.g. refused by the CSP) */
     hello: boolean;
+    /** the worker answers "run" once it is the one reading (evenTrack.ts waits for it) */
+    running: boolean;
     /** answer to "init": a method, or a failure text */
     method: "webgpu" | "canvas2d";
     adapter: string | null;
@@ -103,16 +121,19 @@ export interface FakeCopyEnv {
     script(worker: FakeCopyWorker, data: any): void;
 }
 
-export function fakeCopyEnv(over: Partial<Pick<FakeCopyEnv, "hello" | "method" | "adapter" | "initFails" | "mute" | "transferThrows">> = {}): FakeCopyEnv {
+export function fakeCopyEnv(over: Partial<Pick<FakeCopyEnv, "hello" | "running" | "method" | "adapter" | "initFails" | "mute" | "transferThrows">> = {}): FakeCopyEnv {
     const workers: FakeCopyWorker[] = [];
     const processors: FakeCopyEnv["processors"] = [];
     const generators: FakeGenerator[] = [];
     const env: FakeCopyEnv = {
         workers,
+        readers: [],
+        firstFrame: "settings",
         get worker() { return workers[workers.length - 1]; },
         processors,
         generators,
         hello: true,
+        running: true,
         method: "webgpu",
         adapter: "nvidia ampere",
         initFails: null,
@@ -125,6 +146,8 @@ export function fakeCopyEnv(over: Partial<Pick<FakeCopyEnv, "hello" | "method" |
             if (data?.op === "init") {
                 if (env.initFails) worker.emit({ type: "failed", error: env.initFails });
                 else worker.emit({ type: "ready", method: env.method, adapter: env.adapter });
+            } else if (data?.op === "run") {
+                if (env.running) worker.emit({ type: "running" });
             } else if (data?.op === "stats" && !env.mute) {
                 worker.emit({ type: "stats", ...zeroStats(env.method), ...env.stats });
             }
@@ -139,8 +162,9 @@ export function fakeCopyEnv(over: Partial<Pick<FakeCopyEnv, "hello" | "method" |
             }
         } as unknown as typeof Worker,
         MediaStreamTrackProcessor: class {
-            readonly readable = { fake: "readable" };
+            readonly readable: { fake: string; getReader(): unknown; };
             constructor(init: { track: MediaStreamTrack; maxBufferSize?: number; }) {
+                this.readable = { fake: "readable", getReader: () => frameReader(env, init.track as unknown as FakeMediaStreamTrack) };
                 processors.push({ ...init, readable: this.readable });
             }
         } as unknown as CaptureCopyEnv["MediaStreamTrackProcessor"],
@@ -160,6 +184,39 @@ export function fakeCopyEnv(over: Partial<Pick<FakeCopyEnv, "hello" | "method" |
         } as unknown as CaptureCopyEnv["RTCPeerConnection"]
     };
     return env;
+}
+
+function frameReader(env: FakeCopyEnv, track: FakeMediaStreamTrack) {
+    let pending: ((r: { done: boolean; value?: unknown; }) => void) | null = null;
+    const reader: FakeFrameReader = {
+        track,
+        frames: [],
+        cancelled: false,
+        push(width, height) {
+            const frame = { displayWidth: width, displayHeight: height, closed: false, close() { this.closed = true; } };
+            reader.frames.push(frame);
+            pending?.({ done: false, value: frame });
+            pending = null;
+        }
+    };
+    env.readers.push(reader);
+    return {
+        read: () => new Promise((resolve, reject) => {
+            const { firstFrame } = env;
+            pending = resolve;
+            if (firstFrame === "error") reject(new Error("fake read failed"));
+            else if (firstFrame === "ended") resolve({ done: true });
+            else if (firstFrame !== "never") {
+                const { width = 0, height = 0 } = firstFrame === "settings" ? track.getSettings() : firstFrame;
+                reader.push(width, height);
+            }
+        }),
+        cancel: async () => {
+            reader.cancelled = true;
+            pending?.({ done: true });
+            pending = null;
+        }
+    };
 }
 
 export function zeroStats(method: CaptureCopyStats["method"] = "webgpu"): CaptureCopyStats {

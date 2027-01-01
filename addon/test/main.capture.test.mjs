@@ -7,7 +7,8 @@
  * Unit tests of addon/loader/main.js, the capture flags (PAYLOAD.md section 6.1): %APPDATA%\Telinha\capture-flags.json
  * asks for Chromium's WGC texture capture (WebRtcAllowWgcUsingTexture) and/or the GPU's AV1 encoder for WebRTC
  * (WebRtcAV1HWEncode), which the loader adds to enable-features before app ready and keeps there when Discord's bootstrap
- * appends its own enable-features later.
+ * appends its own enable-features later. On Windows, with or without the file, the loader also puts
+ * KeepEncoderInstanceOnRelease in disable-features (a new encoder for each picture size).
  *
  *   node --test addon/test/main.capture.test.mjs        (also run by `pnpm test:addon`)
  *
@@ -27,6 +28,9 @@ import { loaderPayload, loaderScratch, makeLoaderTree, STUB_UPDATER, useWorld, v
 const BASE = loaderScratch("main-capture");
 const FEATURE = "WebRtcAllowWgcUsingTexture";
 const AV1 = "WebRtcAV1HWEncode";
+const KEEP = "KeepEncoderInstanceOnRelease";
+/** all that Windows gets on the command line when capture-flags.json asks for nothing */
+const ONLY_KEEP = [["disable-features", KEEP]];
 const tick = () => new Promise(r => setImmediate(r));
 
 /** Windows build `build` (os.release()) on win32, or another platform; `wayland`: a Linux Wayland session's variables. */
@@ -80,7 +84,8 @@ describe("capture-flags.json asks for the GPU capture (Windows 11 24H2+)", () =>
         assert.equal(features(), `${DISCORD_FEATURE},${FEATURE}`, "Discord's later call keeps ours (and replaces the rest, as without us)");
         assert.deepEqual({ ...state.capture, file: state.capture.file.toLowerCase() }, {
             file: flagsFile.toLowerCase(), build: 26300, wgcTexture: true, applied: null, enableFeatures: null, reason: null, av1HwEncode: false, av1Applied: null,
-            screenAudioInChromium: { asked: false, applied: null, disableFeatures: null, reason: null }
+            screenAudioInChromium: { asked: false, applied: null, disableFeatures: null, reason: null },
+            freshEncoder: { asked: true, applied: null, disableFeatures: null, reason: null }
         });
         assert.match(tree.mainLog(), new RegExp(`capture: GPU capture asked for: ${FEATURE} added to enable-features \\(Windows build 26300\\)`));
 
@@ -93,9 +98,9 @@ describe("capture-flags.json asks for the GPU capture (Windows 11 24H2+)", () =>
 
     test("other switches pass untouched; a value that already has the feature (by name) is not changed; '--Enable-Features' counts", t => {
         const { commandLine, features } = boot(t);
-        commandLine.appendSwitch("disable-features", "Foo");
+        commandLine.appendSwitch("force-fieldtrials", "Foo");
         commandLine.appendSwitch("enable-h264-mf-zero-copy");
-        assert.deepEqual(commandLine.appended.slice(-2), [["disable-features", "Foo"], ["enable-h264-mf-zero-copy", undefined]]);
+        assert.deepEqual(commandLine.appended.slice(-2), [["force-fieldtrials", "Foo"], ["enable-h264-mf-zero-copy", undefined]]);
         commandLine.appendSwitch("enable-features", `A, *${FEATURE}<Trial ,B`);
         assert.equal(features(), `A,*${FEATURE}<Trial,B`);
         commandLine.appendSwitch("--Enable-Features", "C");
@@ -231,7 +236,7 @@ describe("capture-flags.json asks for the GPU's AV1 encoder (AV1 pinned in the p
     for (const flags of [{ av1HwEncode: false }, { av1HwEncode: "true" }, { av1HwEncode: 1 }]) {
         test(`not asked for, or a value that is not true: ${JSON.stringify(flags)}`, t => {
             const { state, commandLine } = boot(t, { flags });
-            assert.deepEqual(commandLine.appended, []);
+            assert.deepEqual(commandLine.appended, ONLY_KEEP);
             assert.deepEqual([state.capture.av1HwEncode, state.capture.av1Applied], [false, null]);
         });
     }
@@ -246,12 +251,12 @@ describe("capture-flags.json asks for the screen's sound in Chromium (screenAudi
             flags: { format: 1, screenAudioInChromium: true },
             before: e => e.app.commandLine.appendSwitch("disable-features", "FromDiscord,Other")
         });
-        assert.equal(disabled(commandLine), `FromDiscord,Other,${SA.join(",")}`);
+        assert.equal(disabled(commandLine), `FromDiscord,Other,${KEEP},${SA.join(",")}`);
         assert.equal(commandLine.getSwitchValue("enable-features"), "", "enable-features untouched");
         assert.deepEqual(state.capture.screenAudioInChromium, { asked: true, applied: null, disableFeatures: null, reason: null });
         assert.match(tree.mainLog(), /capture: screen audio in Chromium asked for: AudioServiceOutOfProcess,RestrictOwnAudioAddChromiumBack added to disable-features/);
         await ready(electron);
-        assert.deepEqual(state.capture.screenAudioInChromium, { asked: true, applied: true, disableFeatures: `FromDiscord,Other,${SA.join(",")}`, reason: null });
+        assert.deepEqual(state.capture.screenAudioInChromium, { asked: true, applied: true, disableFeatures: `FromDiscord,Other,${KEEP},${SA.join(",")}`, reason: null });
         assert.match(tree.mainLog(), /-> screen audio in Chromium applied$/m);
         assert.deepEqual(state.errors, []);
     });
@@ -261,16 +266,16 @@ describe("capture-flags.json asks for the screen's sound in Chromium (screenAudi
             flags: { screenAudioInChromium: true },
             before: e => e.app.commandLine.appendSwitch("disable-features", `A,${SA[0]}`)
         });
-        assert.equal(disabled(commandLine), `A,${SA[0]},${SA[1]}`);
+        assert.equal(disabled(commandLine), `A,${SA[0]},${KEEP},${SA[1]}`);
     });
 
     test("a later disable-features from Discord's bootstrap keeps ours (and enable-features keeps its own)", async t => {
         const { state, electron, commandLine } = boot(t, { flags: { wgcTexture: true, screenAudioInChromium: true } });
         discordBootstrap(electron);
         commandLine.appendSwitch("disable-features", "DiscordOwn");
-        assert.equal(disabled(commandLine), `DiscordOwn,${SA.join(",")}`);
+        assert.equal(disabled(commandLine), `DiscordOwn,${KEEP},${SA.join(",")}`);
         assert.equal(commandLine.getSwitchValue("enable-features"), `${DISCORD_FEATURE},${FEATURE}`);
-        assert.deepEqual(commandLine.appendSwitch.telinhaKeepsDisabled, SA);
+        assert.deepEqual(commandLine.appendSwitch.telinhaKeepsDisabled, [KEEP, ...SA]);
         assert.deepEqual(commandLine.appendSwitch.telinhaKeeps, [FEATURE]);
         await ready(electron);
         assert.equal(state.capture.screenAudioInChromium.applied, true);
@@ -300,8 +305,8 @@ describe("capture-flags.json asks for the screen's sound in Chromium (screenAudi
     for (const flags of [{}, { screenAudioInChromium: false }, { screenAudioInChromium: "true" }, { screenAudioInChromium: 1 }]) {
         test(`not asked for, or a value that is not true: ${JSON.stringify(flags)} changes nothing`, t => {
             const { state, commandLine } = boot(t, { flags });
-            assert.deepEqual(commandLine.appended, []);
-            assert.equal(commandLine.appendSwitch.telinhaKeepsDisabled, undefined);
+            assert.deepEqual(commandLine.appended, ONLY_KEEP);
+            assert.deepEqual(commandLine.appendSwitch.telinhaKeepsDisabled, [KEEP]);
             assert.deepEqual(state.capture.screenAudioInChromium, { asked: false, applied: null, disableFeatures: null, reason: null });
         });
     }
@@ -314,31 +319,186 @@ describe("capture-flags.json asks for the screen's sound in Chromium (screenAudi
         const second = commandLine.appendSwitch;
         assert.notEqual(second, first);
         assert.deepEqual(second.telinhaKeeps, [FEATURE]);
-        assert.deepEqual(second.telinhaKeepsDisabled, SA);
+        assert.deepEqual(second.telinhaKeepsDisabled, [KEEP, ...SA]);
         assert.equal(second.telinhaOriginal, first.telinhaOriginal, "the original is not wrapped twice");
     });
 });
 
-describe("the GPU capture stays off", () => {
-    test("no capture-flags.json (the default): nothing appended, nothing logged", t => {
-        const { state, commandLine, tree } = boot(t, { flags: null });
+describe("Windows: a new encoder for each picture size (KeepEncoderInstanceOnRelease in disable-features)", () => {
+    const SA = ["AudioServiceOutOfProcess", "RestrictOwnAudioAddChromiumBack"];
+    const disabled = commandLine => commandLine.getSwitchValue("disable-features");
+    const IDLE = { asked: false, applied: null, disableFeatures: null, reason: null };
+    const captureLines = tree => tree.mainLog().split("\n").filter(l => l.includes("capture:")).map(l => l.slice(l.indexOf("capture:")));
+
+    test("no capture-flags.json: asked for, kept next to Discord's values from before and after, applied at ready, two lines in main.log", async t => {
+        const { state, electron, commandLine, tree } = boot(t, { flags: null, before: e => e.app.commandLine.appendSwitch("disable-features", "FromArgv,Other") });
+        assert.equal(disabled(commandLine), `FromArgv,Other,${KEEP}`);
+        assert.deepEqual(state.capture.freshEncoder, { ...IDLE, asked: true });
+        discordBootstrap(electron);
+        assert.equal(commandLine.getSwitchValue("enable-features"), DISCORD_FEATURE, "enable-features is none of its business");
+        commandLine.appendSwitch("disable-features", "DiscordOwn<Trial,Other:a/b");
+        assert.equal(disabled(commandLine), `DiscordOwn<Trial,Other:a/b,${KEEP}`, "a later call replaces the value, as without us, and keeps ours");
+        await ready(electron);
+        assert.deepEqual(state.capture.freshEncoder, { asked: true, applied: true, disableFeatures: `DiscordOwn<Trial,Other:a/b,${KEEP}`, reason: null });
+        assert.deepEqual(captureLines(tree), [
+            `capture: new encoder for each size asked for: ${KEEP} added to disable-features`,
+            `capture: disable-features at app ready: DiscordOwn<Trial,Other:a/b,${KEEP} -> new encoder for each size applied`
+        ]);
+        assert.deepEqual([state.capture.applied, state.capture.enableFeatures, state.capture.reason], [null, null, null], "the other options stay as if nothing was asked");
+        assert.deepEqual(state.errors, []);
+    });
+
+    test("already disabled by Discord: not repeated", t => {
+        const { commandLine } = boot(t, { flags: null, before: e => e.app.commandLine.appendSwitch("disable-features", `A,${KEEP},B`) });
+        assert.equal(disabled(commandLine), `A,${KEEP},B`);
+    });
+
+    test("a broken capture-flags.json: still asked for, and the broken file is still logged", async t => {
+        const { state, electron, commandLine, tree } = boot(t, { flags: "{ not json" });
+        assert.equal(disabled(commandLine), KEEP);
+        await ready(electron);
+        assert.equal(state.capture.freshEncoder.applied, true);
+        assert.equal(state.capture.freshEncoder.reason, null, "the file's problem is in capture.reason");
+        assert.match(state.capture.reason, /^capture-flags\.json ignored \(/);
+        assert.equal(captureLines(tree).filter(l => l.startsWith("capture: capture-flags.json ignored (")).length, 1);
+        assert.deepEqual(state.errors, []);
+    });
+
+    test("with the GPU capture and the screen audio: one wrapper keeps everything, and each one reports its own", async t => {
+        const { state, electron, commandLine, tree } = boot(t, { flags: { wgcTexture: true, screenAudioInChromium: true } });
+        assert.equal(disabled(commandLine), [KEEP, ...SA].join(","));
+        assert.equal(commandLine.appendSwitch.telinhaOriginal.telinhaKeeps, undefined, "the original is not one of our wrappers");
+        discordBootstrap(electron);
+        commandLine.appendSwitch("disable-features", "DiscordOwn");
+        await ready(electron);
+        const all = `DiscordOwn,${KEEP},${SA.join(",")}`;
+        assert.deepEqual(state.capture.freshEncoder, { asked: true, applied: true, disableFeatures: all, reason: null });
+        assert.deepEqual(state.capture.screenAudioInChromium, { asked: true, applied: true, disableFeatures: all, reason: null });
+        assert.equal(state.capture.applied, true);
+        assert.match(tree.mainLog(), new RegExp(`capture: enable-features at app ready: ${DISCORD_FEATURE},${FEATURE} -> GPU capture applied; screen audio in Chromium applied$`, "m"));
+    });
+
+    test("the way out (keepEncoderInstance: true): Chromium as it comes, the reason in the state and in main.log", async t => {
+        const { state, electron, commandLine, tree } = boot(t, { flags: { keepEncoderInstance: true } });
         assert.deepEqual(commandLine.appended, []);
-        assert.equal(commandLine.appendSwitch.telinhaKeeps, undefined, "no wrapper either");
+        assert.equal(commandLine.appendSwitch.telinhaKeepsDisabled, undefined, "no wrapper either");
+        await ready(electron);
+        assert.deepEqual(state.capture.freshEncoder, { ...IDLE, reason: "keepEncoderInstance is true in capture-flags.json" });
+        assert.deepEqual(captureLines(tree), ["capture: new encoder for each size not asked for (keepEncoderInstance is true in capture-flags.json)"]);
+    });
+
+    test("the way out leaves the screen audio's features alone", t => {
+        const { state, commandLine } = boot(t, { flags: { keepEncoderInstance: true, screenAudioInChromium: true } });
+        assert.equal(disabled(commandLine), SA.join(","));
+        assert.deepEqual(commandLine.appendSwitch.telinhaKeepsDisabled, SA);
+        assert.equal(state.capture.screenAudioInChromium.asked, true);
+    });
+
+    for (const flags of [{ keepEncoderInstance: false }, { keepEncoderInstance: "true" }, { keepEncoderInstance: 1 }, [], "null"]) {
+        test(`only true is the way out: ${JSON.stringify(flags)}`, t => {
+            const { state, commandLine } = boot(t, { flags });
+            assert.deepEqual(commandLine.appended, ONLY_KEEP);
+            assert.equal(state.capture.freshEncoder.asked, true);
+        });
+    }
+
+    for (const os of [{ platform: "linux" }, { platform: "linux", wayland: true }, { platform: "darwin" }]) {
+        test(`not Windows: nothing changes (${JSON.stringify(os)})`, async t => {
+            const { state, electron, commandLine, tree } = boot(t, { ...os, flags: null });
+            commandLine.appendSwitch("disable-features", "DiscordOwn");
+            await ready(electron);
+            assert.equal(disabled(commandLine), "DiscordOwn");
+            assert.deepEqual(state.capture.freshEncoder, IDLE);
+            assert.doesNotMatch(tree.mainLog(), /new encoder/);
+        });
+    }
+
+    test("any Windows build, also one too old for the GPU capture", t => {
+        assert.equal(disabled(boot(t, { build: 19045, flags: null }).commandLine), KEEP);
+    });
+
+    test("a second boot in the same process, and a wrapper left by a loader that did not know it: one wrapper, widened once", t => {
+        // what a 0.4.18 loader with the screen audio on leaves behind
+        let original;
+        const { commandLine, loader, tree } = boot(t, {
+            flags: null,
+            before: e => {
+                original = e.app.commandLine.appendSwitch;
+                const older = function appendSwitch(name, value) { return original.call(this, name, name === "disable-features" ? `${value},${SA.join(",")}` : value); };
+                e.app.commandLine.appendSwitch = Object.assign(older, { telinhaKeeps: [FEATURE], telinhaKeepsDisabled: SA, telinhaOriginal: original });
+            }
+        });
+        const wrapper = commandLine.appendSwitch;
+        assert.deepEqual([wrapper.telinhaKeeps, wrapper.telinhaKeepsDisabled], [[FEATURE], [...SA, KEEP]]);
+        assert.equal(wrapper.telinhaOriginal, original);
+        loader.boot({ vencordPatcher: tree.patcher, vanilla: t.mock.fn() });
+        assert.equal(commandLine.appendSwitch, wrapper, "nothing more to keep: the same wrapper");
+        commandLine.appendSwitch("disable-features", "X");
+        assert.equal(disabled(commandLine), `X,${SA.join(",")},${KEEP}`);
+    });
+
+    test("something replaces disable-features behind the wrapper: NOT applied, with the reason, no boot problem", async t => {
+        const { state, electron, commandLine, tree } = boot(t, { flags: null });
+        commandLine.switches.set("disable-features", "SomethingElse");
+        await ready(electron);
+        assert.deepEqual(state.capture.freshEncoder, { asked: true, applied: false, disableFeatures: "SomethingElse", reason: "disable-features was replaced after the loader added the feature" });
+        assert.match(tree.mainLog(), /capture: disable-features at app ready: SomethingElse -> new encoder for each size NOT applied/);
+        assert.deepEqual(state.errors, []);
+    });
+
+    test("disable-features empty at ready (the fake answers undefined): '(empty)', NOT applied", async t => {
+        const { state, electron, commandLine, tree } = boot(t, { flags: null });
+        commandLine.getSwitchValue = () => undefined;
+        await ready(electron);
+        assert.deepEqual([state.capture.freshEncoder.applied, state.capture.freshEncoder.disableFeatures], [false, ""]);
+        assert.match(tree.mainLog(), /disable-features at app ready: \(empty\) -> new encoder for each size NOT applied/);
+    });
+
+    test("app.commandLine missing: its own reason, nothing else touched, no boot problem, Vencord still loads", t => {
+        const { state, tree } = boot(t, { flags: null, before: e => delete e.app.commandLine });
+        assert.equal(state.capture.freshEncoder.applied, false);
+        assert.match(state.capture.freshEncoder.reason, /^could not turn it on \(/);
+        assert.deepEqual([state.capture.applied, state.capture.reason, state.capture.screenAudioInChromium], [null, null, IDLE]);
+        assert.match(tree.mainLog(), /capture: new encoder for each size not applied: could not turn it on/);
+        assert.deepEqual(state.errors, []);
+        assert.equal(state.vencordLoaded, true);
+    });
+
+    test("it fails but the GPU capture does not: the GPU capture still goes in", async t => {
+        const { state, electron, features } = boot(t, {
+            before: e => {
+                const real = e.app.commandLine.getSwitchValue;
+                e.app.commandLine.getSwitchValue = name => { if (name === "disable-features") throw new Error("no disable-features"); return real(name); };
+            }
+        });
+        assert.equal(features(), FEATURE);
+        await ready(electron);
+        assert.equal(state.capture.applied, true);
+        assert.equal(state.capture.freshEncoder.reason, "could not turn it on (no disable-features)");
+        assert.deepEqual(state.errors, []);
+    });
+});
+
+describe("the GPU capture stays off", () => {
+    test("no capture-flags.json (the default): nothing of it appended or logged", t => {
+        const { state, commandLine, tree } = boot(t, { flags: null });
+        assert.deepEqual(commandLine.appended, ONLY_KEEP);
+        assert.deepEqual(commandLine.appendSwitch.telinhaKeeps, [], "nothing kept in enable-features");
         assert.deepEqual([state.capture.wgcTexture, state.capture.applied, state.capture.reason], [false, null, null]);
-        assert.doesNotMatch(tree.mainLog(), /capture:/);
+        assert.doesNotMatch(tree.mainLog(), /GPU capture|enable-features/);
     });
 
     for (const flags of [{ wgcTexture: false }, { wgcTexture: "yes" }, [], "null"]) {
         test(`turned off in the plugin, or a value that is not true: ${JSON.stringify(flags)}`, t => {
             const { state, commandLine } = boot(t, { flags });
-            assert.deepEqual(commandLine.appended, []);
+            assert.deepEqual(commandLine.appended, ONLY_KEEP);
             assert.deepEqual([state.capture.wgcTexture, state.capture.reason], [false, null]);
         });
     }
 
     test("a broken file: ignored (off) and logged, never a boot problem", t => {
         const { state, commandLine, tree } = boot(t, { flags: "{ not json" });
-        assert.deepEqual(commandLine.appended, []);
+        assert.deepEqual(commandLine.appended, ONLY_KEEP);
         assert.match(state.capture.reason, /^capture-flags\.json ignored \(/);
         assert.match(tree.mainLog(), /capture: capture-flags\.json ignored \(/);
         assert.deepEqual(state.errors, []);
@@ -346,7 +506,7 @@ describe("the GPU capture stays off", () => {
 
     test("Windows older than 11 24H2: asked for but not applied, and the log says why", t => {
         const { state, commandLine, tree } = boot(t, { build: 22631 });
-        assert.deepEqual(commandLine.appended, []);
+        assert.deepEqual(commandLine.appended, ONLY_KEEP);
         assert.equal(state.capture.applied, false);
         assert.equal(state.capture.reason, `Windows build 22631: ${FEATURE} needs Windows 11 24H2 (build 26100) or newer`);
         assert.match(tree.mainLog(), /capture: GPU capture asked for but not applied \(Windows build 22631: /);

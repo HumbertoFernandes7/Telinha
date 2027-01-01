@@ -7,8 +7,8 @@
 // A migracao do registro do H.265/AV1 (core/stuckEncoder.ts → migrateHwOnlyRecords, no startLocalCaps): ate a v0.4.10 UMA
 // falha no envio (o WebRTC trocou sozinho de codec) gravava o "travou" do H.265 de vez, e num Discord sem H.264 (1.0.9269)
 // todo espectador novo ia para o VP9 por CPU. Agora a 1a falha so tira aquele espectador; o registro antigo de uma falha so
-// (source "stream", sem `v`) e descartado uma vez, e o do PC do dono (live de 18/11) volta a usar o H.265 da placa depois
-// da sonda. Ficam: o da sonda, o de um envio que travou, os com `v`, o "ok", e as chaves do H.264. Estado do modulo e do
+// (source "stream", `v` menor que o de agora) e descartado uma vez, e o do PC do dono (live de 18/11) volta a usar o H.265 da placa depois
+// da sonda. Ficam: o da sonda, o de um envio que travou, os da versao de agora, o "ok", e as chaves do H.264. Estado do modulo e do
 // processo: a ordem importa.
 // Rodar:  pnpm test:file src/plugins/telinha/core/stuckEncoder.migrate.test.ts  (todos: pnpm test:unit)
 
@@ -79,8 +79,8 @@ describe("o registro antigo de uma falha so no envio", () => {
         const lines: string[] = [];
         await startLocalCaps(line => lines.push(line));
         await eventually(() => lines.length === 1);
-        assert.ok(since().includes(`info: O H.265 da placa de vídeo estava desligado neste PC por uma falha só num envio (${LEGACY.detail}): agora uma falha tira só `
-            + "aquele espectador, então o registro foi descartado e o H.265 volta a ser usado (a sonda dele roda de novo)"), since().join("\n"));
+        assert.ok(since().includes("info: O H.265 da placa de vídeo estava desligado neste PC por um registro que podia ser engano (uma falha só num envio, ou o "
+            + `tamanho da janela): ${LEGACY.detail}. O registro foi descartado e o H.265 volta a ser usado (a sonda dele roda de novo)`), since().join("\n"));
         assert.deepEqual(workers.instances.map(w => configOf(w).codec), [CODEC], "a sonda do H.265 rodou de novo");
         assert.deepEqual({ ...h265ProbeRecord()!, at: 0 }, { at: 0, env: NV_ENV, verdict: "ok", detail: OK_DETAIL, codec: CODEC });
         assert.equal((pluginSettings.get("hwH265Probe") as { v?: number; }).v, HW_ONLY_RECORD_VERSION, "o registro novo leva a versao");
@@ -124,9 +124,41 @@ describe("o registro antigo de uma falha so no envio", () => {
         assert.equal(av1ProbeRecord(), null);
         assert.equal(h265ProbeRecord(), null);
         const lines = since();
-        assert.ok(lines.some(l => l.startsWith("info: O H.265 da placa de vídeo estava desligado neste PC por uma falha só num envio (sem detalhe)")), lines.join("\n"));
-        assert.ok(lines.some(l => l.startsWith("info: O AV1 da placa de vídeo estava desligado neste PC por uma falha só num envio (AV1 saiu da placa (libaom) p/ X: 1920x1080): ")
+        assert.ok(lines.some(l => l.startsWith("info: O H.265 da placa de vídeo estava desligado neste PC por um registro") && l.includes("da janela): sem detalhe. ")), lines.join("\n"));
+        assert.ok(lines.some(l => l.startsWith("info: O AV1 da placa de vídeo estava desligado neste PC por um registro") && l.includes("AV1 saiu da placa (libaom) p/ X: 1920x1080. ")
             && l.endsWith("o AV1 volta a ser usado (a sonda dele roda de novo)")), lines.join("\n"));
+    });
+
+    test("versao 2 (tamanho da janela, 2 espectadores) ou sem versao: o desligado por um envio que nao travou sai, mesmo confirmado", () => {
+        for (const record of [
+            { ...LEGACY, v: 2, detail: "o WebRTC trocou o H.265 por VP9 [2ª falha nesta sessão]" },
+            { ...LEGACY, v: 2, verdict: "offHw" },
+            { ...LEGACY, retest: true }
+        ]) {
+            pluginSettings.set("hwH265Probe", record);
+            assert.deepEqual(migrateHwOnlyRecords(), ["h265"], JSON.stringify(record));
+            assert.ok(!pluginSettings.get("hwH265Probe"), JSON.stringify(record));
+        }
+    });
+
+    test("registro antigo que fica perde so a suspeita (o retest continua); o que era so a suspeita vira nada; o da versao de agora fica inteiro", () => {
+        const suspect = { at: AT, env: NV_ENV, verdict: "broken", detail: "s" };
+        const ok = { at: AT, env: NV_ENV, verdict: "ok", detail: "x", codec: CODEC, source: "probe", v: 2 };
+        const stuck = { ...LEGACY, detail: "o encoder da placa de vídeo travou numa transmissão em H.265", v: 2, retest: true };
+        for (const record of [ok, stuck]) {
+            pluginSettings.set("hwH265Probe", { ...record, suspect });
+            assert.deepEqual(migrateHwOnlyRecords(), []);
+            assert.deepEqual(pluginSettings.get("hwH265Probe"), record);
+        }
+        pluginSettings.set("hwAv1Probe", { at: AT, env: NV_ENV, verdict: "unknown", detail: "", codec: null, source: "stream", v: 2, suspect });
+        assert.deepEqual(migrateHwOnlyRecords(), []);
+        assert.ok(!pluginSettings.get("hwAv1Probe"));
+
+        const current = { ...ok, v: HW_ONLY_RECORD_VERSION, suspect };
+        pluginSettings.set("hwH265Probe", current);
+        assert.deepEqual(migrateHwOnlyRecords(), []);
+        assert.deepEqual(pluginSettings.get("hwH265Probe"), current);
+        pluginSettings.set("hwH265Probe", null);
     });
 
     test("nunca toca no H.264: o travamento do Baseline, a sonda dele e o travou do High (mesmo de um envio) ficam", () => {

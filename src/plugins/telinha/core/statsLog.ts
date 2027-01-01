@@ -51,17 +51,17 @@ export const STATS_LINE_RE = /^(?:Envio p\/|Recepção de|Resumo do envio p\/|Re
 // #region formatacao
 
 /** Uma casa decimal com virgula, ex.: 29,8. */
-const dec = (v: number) => v.toFixed(1).replace(".", ",");
+export const dec = (v: number) => v.toFixed(1).replace(".", ",");
 const int = (v: number) => String(Math.round(v));
 const pct = (fraction: number) => `${Math.round(fraction * 100)}%`;
 
 /** O que esta presente, separado por `sep` (null, "" e false ficam de fora). */
-function join(parts: readonly (string | null | false)[], sep = " "): string {
+export function join(parts: readonly (string | null | false)[], sep = " "): string {
     return parts.filter(Boolean).join(sep);
 }
 
 /** `fn(v)` se `v` existe; senao null (o pedaco sai da linha). */
-function opt<T, R>(v: T | null | undefined, fn: (v: T) => R): R | null {
+export function opt<T, R>(v: T | null | undefined, fn: (v: T) => R): R | null {
     return v == null ? null : fn(v);
 }
 
@@ -69,7 +69,7 @@ function opt<T, R>(v: T | null | undefined, fn: (v: T) => R): R | null {
  * Codec, implementacao e "[hw]" quando roda na placa de video, ex.: "H264 NVIDIA H.264 Encoder MFT [hw]". O invólucro
  * do Media Foundation sai (so o fabricante entre parenteses, ou "MF") para a linha caber em ~300 caracteres.
  */
-function coder(mimeType: string | null, implementation: string | null, hardware: boolean | null): string {
+export function coder(mimeType: string | null, implementation: string | null, hardware: boolean | null): string {
     return join([
         opt(mimeType, m => m.replace(/^[a-z]+\//i, "").toUpperCase()),
         opt(implementation, i => i.replace(/^MediaFoundationVideo(?:En|De)codeAccelerator(?: \((.+)\))?$/, (_, vendor?: string) => vendor ?? "MF")),

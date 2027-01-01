@@ -25,13 +25,16 @@ import { after, afterEach, before, describe, test } from "node:test";
 import { getState } from "@plugins/telinha/store";
 import { pluginSettings } from "@test/fakes/vencord";
 import { DEFAULT_VIDEO_CODECS, EncoderSim, type FakeMediaStreamTrack, type FakeRTCPeerConnection, type FakeRTCRtpSender, negotiatedCodecs, type StatsEntry, videoSenderStats } from "@test/fakes/webrtc";
-import { connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, streamsTo, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
+import {
+    connectViewer, createRig, destroyRig, elapse, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, streamsTo, turns, videoSenderOf
+} from "@test/helpers/wpb-streaming";
 
 import { getLocalCaps } from "./codec";
 import { rt, setLastError } from "./context";
 import { scaledSize } from "./quality/levels";
+import { TRACE_LINE_RE } from "./sendTrace";
 import { STATS_LINE_RE } from "./statsLog";
-import { connectionInfo, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
+import { connectionInfo, RENEGOTIATE_MS, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
 
 const NVENC = "MediaFoundationVideoEncodeAccelerator (NVIDIA H.264 Encoder MFT)";
 
@@ -74,7 +77,7 @@ async function watcher(name: string, opts: { hw?: boolean; stats?: StatsEntry[];
 const codecOf = (v: TestViewer) => v.sender.encoding.codec;
 
 /** Linhas do log sobre este espectador, sem as de estatisticas a cada 10 s (statsLog.ts, testadas a parte). */
-const about = (lines: string[], v: TestViewer) => lines.filter(l => l.includes(v.label) && !STATS_LINE_RE.test(l));
+const about = (lines: string[], v: TestViewer) => lines.filter(l => l.includes(v.label) && !STATS_LINE_RE.test(l) && !TRACE_LINE_RE.test(l));
 
 before(async () => {
     rig = createRig({
@@ -123,7 +126,7 @@ describe("checagem do encoder H.264 no ar (tick)", () => {
 
     test("H.264 na placa de video: decidido pelos dois lados, o codec real e logado uma vez e nada muda", async () => {
         const v = early.gpu;
-        assert.deepEqual({ ...sendPlanFor(v.peerId), bitrate: undefined, label: undefined }, { codec: "h264", h264Profile: "42001f", bitrate: undefined, label: undefined });
+        assert.deepEqual({ ...sendPlanFor(v.peerId), bitrate: undefined, label: undefined }, { codec: "h264", h264Profile: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
         const since = logMark();
         await seconds(rig, 3);
         assert.deepEqual(about(since(), v), [`Codificando para ${v.label}: video/H264 (${NVENC}, hardware)`]);
@@ -430,12 +433,14 @@ describe("checagem do encoder H.264 no ar (tick)", () => {
         assert.equal(about(since(), v).filter(l => l.includes("trocando para")).length, 1, "uma vez por espectador");
     });
 
-    test("VP9 nao negociado com o espectador: nao da para trocar sem renegociar, e o aviso diz isso", async () => {
+    test("VP9 nao negociado com o espectador: renegocia; sem resposta, o aviso diz isso (e com o VP9 na mao ele fica)", async () => {
         const v = early.nocodec;
         v.sender.params.codecs = negotiatedCodecs(DEFAULT_VIDEO_CODECS.filter(c => c.mimeType !== "video/VP9"));
         v.sender.stats = softStats({ omit: ["encoderImplementation"] });
         const since = logMark();
         await seconds(rig, 1);
+        assert.equal(about(since(), v).length, 1, "esperando a resposta dele");
+        await elapse(rig, RENEGOTIATE_MS);
         assert.equal(v.sender.encoding.codec, undefined);
         assert.deepEqual(about(since(), v).slice(-1), [
             `Não deu para trocar ${v.label} para VP9 (VP9 não foi negociado com ele). Peça para ele parar de assistir e assistir de novo: vai receber VP9.`

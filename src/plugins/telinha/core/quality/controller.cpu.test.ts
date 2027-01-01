@@ -67,11 +67,12 @@ describe("CPU: o encoder nao mantem o fps da fonte", () => {
         const h = qualityHarness(clock, { A: new EncoderSim(SHORT) });
         await h.join("A");
         await h.runUntil(6000);
-        assert.deepEqual(h.controller.levelInfo("A"), { level: "1080p60", changedAt: null });
+        assert.deepEqual(h.controller.levelInfo("A"), { level: "1080p60", changedAt: null, why: null });
         await h.runUntil(8000);
         const info = h.controller.levelInfo("A");
         assert.equal(info.level, "720p60");
         assert.equal(typeof info.changedAt, "number");
+        assert.equal(info.why, "CPU");
         assert.equal(h.controller.levelInfo("nao-existe").changedAt, null);
     });
 
@@ -178,6 +179,34 @@ describe("CPU: subir de volta", () => {
         sim.set({ encodeBusy: 0.3 });
         await h.runUntil(74_000);
         assert.equal(h.controller.levelFor("A"), "1080p60");
+    });
+});
+
+describe("CPU: com o acerto do tamanho dos quadros (escalas de levels.scaleFamily)", () => {
+    test("o que sai abaixo da altura do degrau por causa da familia (996 → 664 no 720p) nao e o WebRTC reduzindo; abaixo disso, e", async t => {
+        const clock = useFakeClock(t);
+        const run = async (height: number, multiple?: number) => {
+            const h = qualityHarness(clock, { A: new EncoderSim({ width: Math.round(height * 16 / 9), height, limitation: "cpu" }) },
+                { ceiling: "720p60", captureSize: () => ({ width: 1776, height: 996, multiple }) });
+            await h.join("A");
+            return qualityLines(await logsDuring(() => h.runUntil(h.elapsed() + 8000)));
+        };
+        assert.deepEqual(await run(600, 12), []);
+        assert.match((await run(450, 12))[0] ?? "", /o WebRTC reduziu A para 450p por CPU \(degrau 664p\)/);
+        assert.match((await run(600))[0] ?? "", /o WebRTC reduziu A para 600p por CPU \(degrau 720p\)/, "sem o acerto, como sempre");
+    });
+
+    test("a previsao usa a escala que vai de fato: uma janela que cresceu para 1440 na familia 12 envia 1200 no 1080p", async t => {
+        const clock = useFakeClock(t);
+        const run = async (multiple?: number) => {
+            const h = qualityHarness(clock, { A: new EncoderSim({ encodeBusy: 3, width: 2140, height: 1200 }), B: new EncoderSim() },
+                { captureSize: () => ({ width: 2568, height: 1440, multiple }) });
+            await h.join("A");
+            await h.runUntil(h.elapsed() + 6000);
+            return qualityLines(await logsDuring(() => h.controller.addViewer("B")))[0] ?? "";
+        };
+        assert.match(await run(12), /previsão de 6\.0 núcleos/);
+        assert.match(await run(), /previsão de 4\.9 núcleos/, "sem o acerto, a conta de sempre (1080p)");
     });
 });
 
