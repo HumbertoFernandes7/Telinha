@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "live.h"
+
+#include <algorithm>
+
+#include "json.h"
+
+namespace {
+
+constexpr size_t kMaxInFlight = 2;                     // mais que isso so soma atraso
+constexpr Hns kSettle = kHnsPerSecond / 2;             // a janela parou de mudar de tamanho: hora de trocar o quadro de saida
+constexpr DWORD kFlushMs = 500;
+constexpr Hns kMinStep = kHnsPerMs;                    // entre dois quadros: menos que isso da a mesma hora no RTP (90 kHz)
+constexpr int kMaxSilentTicks = 4;                     // segundos com quadro esperando e nada saindo
+
+/**
+ * Intervalo do monitor mais rapido ligado. O Windows monta as imagens no ritmo dele, ate as de uma janela que esta num
+ * monitor de 60 Hz (medido: janela no de 60 Hz com o principal em 240 Hz, quadros em multiplos de 4,2 ms).
+ */
+Hns FastestRefresh() {
+    DWORD hz = 0;
+    DISPLAY_DEVICEW device = {};
+    device.cb = sizeof(device);
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &device, 0); i++) {
+        DEVMODEW mode = {};
+        mode.dmSize = sizeof(mode);
+        if ((device.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) && EnumDisplaySettingsW(device.DeviceName, ENUM_CURRENT_SETTINGS, &mode))
+            hz = std::max(hz, mode.dmDisplayFrequency);
+    }
+    return kHnsPerSecond / (hz > 1 ? hz : 60);   // 0 e 1 querem dizer "o padrao da placa"
+}
+
+}  // namespace
+
+void Live::Open() {
+    const HMONITOR monitor = options_.monitor ? options_.monitor : MonitorFromWindow(options_.window, MONITOR_DEFAULTTONEAREST);
+    const Hns refresh = FastestRefresh();
+    const Hns step = kHnsPerSecond / options_.fps;
+    pacer_.emplace(options_.fps, refresh);
+    gpu_.Open(monitor);
+    converter_.emplace(gpu_, encoderSignal_.get());
+
+    if (!options_.out.empty()) {
+        file_.attach(CreateFileW(options_.out.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (!file_) throw StageError{ "out", LastError() };
+    }
+
+    // meio intervalo do monitor a menos: o Windows entrega no primeiro quadro DEPOIS desse tempo, e tem de cair no certo
+    capture_.Open(gpu_, options_.monitor, options_.window, options_.throttle ? std::max<Hns>(step - refresh / 2, 0) : 0);
+    lastSource_ = capture_.SourceSize();
+    OpenEncoder(OutputSize(lastSource_, options_.maxHeight));
+
+    JsonLine("ready").Str("gpu", gpu_.name).Str("encoder", encoder_.Name()).Str("encoderRefused", encoder_.Refused())
+        .Int("srcW", lastSource_.w).Int("srcH", lastSource_.h)
+        .Int("w", converter_->Canvas().w).Int("h", converter_->Canvas().h)
+        .Int("fps", options_.fps).Int("kbps", options_.kbps).Num("monitorHz", static_cast<double>(kHnsPerSecond) / static_cast<double>(refresh), 0)
+        .Bool("borderOff", capture_.BorderOff()).Bool("throttled", capture_.Throttled())
+        .Send();
+}
+
+void Live::OpenEncoder(Size canvas) {
+    encoder_.Open(gpu_, { canvas, options_.fps, options_.kbps, options_.speed });
+    converter_->Resize(canvas);
+    parameters_ = {};   // os cabecalhos guardados sao do tamanho antigo
+    key_ = true;
+}
+
+void Live::Run() {
+    control_.Start();
+    Open();
+    const char* reason = Loop();
+    // o que ja estava na placa termina de sair
+    const Hns limit = Now() + kFlushMs * kHnsPerMs;
+    while (!inFlight_.empty() && Now() < limit) {
+        WaitForSingleObject(encoderSignal_.get(), 50);
+        CollectOutput();
+    }
+    // o aviso sai antes de fechar: se o driver travar no fechamento, quem abriu ja sabe o motivo e encerra o processo
+    if (options_.stats) stats_.SendTotal(reason);
+    else JsonLine("end").Str("reason", reason).Send();
+    pending_.Release();
+    while (!inFlight_.empty()) DropOldest();
+    capture_.Close();
+    encoder_.Close();
+}
+
+const char* Live::Loop() {
+    winrt::handle parent;
+    if (options_.parent) {
+        parent.attach(OpenProcess(SYNCHRONIZE, FALSE, options_.parent));
+        if (!parent) return "parent-gone";
+    }
+    const Hns deadline = options_.seconds > 0 ? Now() + static_cast<Hns>(options_.seconds * kHnsPerSecond) : 0;
+    tick_.Every(1000);
+
+    enum : DWORD { kStop, kEncoder, kFrame, kPace, kCommand, kTick, kParent };
+    const HANDLE waits[] = { control_.stop.get(), encoderSignal_.get(), capture_.arrived.get(), pace_.get(), control_.changed.get(), tick_.get(), parent.get() };
+    const DWORD count = parent ? kParent + 1 : kParent;
+    for (;;) {
+        const DWORD woke = WaitForMultipleObjects(count, waits, FALSE, INFINITE) - WAIT_OBJECT_0;
+        switch (woke) {
+        case kStop: return "stop";
+        case kParent: return "parent-gone";
+        case kEncoder: CollectOutput(); break;
+        case kFrame: TakeFrames(); break;
+        case kCommand: ApplyCommands(); break;
+        case kPace: break;
+        case kTick:
+            CheckEncoder();
+            if (options_.stats && !stats_.SendSecond(converter_->Canvas())) return "stdout-closed";
+            if (deadline && Now() >= deadline) return "seconds";
+            break;
+        default: throw StageError{ "wait", LastError() };
+        }
+        if (outputBroken_) return "out-closed";
+        if (!SourceAlive()) return "source-closed";
+        Pump();
+    }
+}
+
+bool Live::SourceAlive() const {
+    // o aviso do Windows pode falhar: confere tambem na mao (a volta do laco acontece no minimo uma vez por segundo)
+    return !capture_.Closed() && (!options_.window || IsWindow(options_.window));
+}
+
+/** Uma vez por segundo: a placa sumiu, ou o codificador tem quadro na mao e nao entrega nada (ha driver que para sem dar erro). */
+void Live::CheckEncoder() {
+    Check(gpu_.device->GetDeviceRemovedReason(), "gpu-lost");
+    const bool waiting = pending_ || !inFlight_.empty();
+    silentTicks_ = waiting && !delivered_ ? silentTicks_ + 1 : 0;
+    delivered_ = false;
+    if (silentTicks_ >= kMaxSilentTicks) throw StageError{ "encoder-stuck", HRESULT_FROM_WIN32(ERROR_TIMEOUT) };
+}
+
+void Live::ApplyCommands() {
+    if (control_.keyframe.exchange(false)) key_ = true;
+    if (const UINT kbps = control_.kbps.exchange(0)) {
+        options_.kbps = kbps;
+        encoder_.SetBitrate(kbps);
+        JsonLine("bitrate").Int("kbps", kbps).Send();
+    }
+}
+
+void Live::TakeFrames() {
+    const bool waiting = static_cast<bool>(pending_);
+    const UINT count = capture_.Latest(pending_);
+    if (!count) return;
+    stats_.Captured(count);
+    stats_.Skipped(count - 1 + (waiting ? 1 : 0));
+    const Size source = capture_.SourceSize();
+    if (source == lastSource_) return;
+    lastSource_ = source;
+    sourceChanged_ = pending_.composed;
+}
+
+void Live::Pump() {
+    if (!pending_) {
+        // tela parada e alguem pediu imagem completa: refaz o ultimo quadro
+        if (key_ && converter_->HasImage() && encoder_.Wants() && inFlight_.empty()) Encode(true);
+        return;
+    }
+    if (const Hns hold = pacer_->Hold(pending_.composed)) {
+        const Hns wait = pending_.arrived + hold - Now();
+        if (wait > 0) {
+            pace_.In(wait);
+            return;
+        }
+    }
+    const Size canvas = OutputSize(lastSource_, options_.maxHeight);
+    if (canvas != converter_->Canvas() && pending_.composed - sourceChanged_ >= kSettle) {
+        if (!inFlight_.empty()) return;   // espera os que estao na placa; o aviso do codificador volta aqui
+        OpenEncoder(canvas);
+        JsonLine("size").Int("srcW", lastSource_.w).Int("srcH", lastSource_.h).Int("w", canvas.w).Int("h", canvas.h).Send();
+    }
+    if (!encoder_.Wants() || inFlight_.size() >= kMaxInFlight || !converter_->Draw(pending_)) return;
+    Encode(false);
+}
+
+void Live::Encode(bool repeat) {
+    const Hns now = Now();
+    const Hns composed = repeat ? now : pending_.composed;
+    const Hns time = std::max(composed, lastTime_ + kMinStep);
+    lastTime_ = time;
+    const auto sample = converter_->Sample(time, kHnsPerSecond / options_.fps);
+    encoder_.Submit(sample.get(), key_);
+    key_ = false;
+    inFlight_.push_back({ {}, time, composed, repeat ? now : pending_.arrived, now, repeat });
+    if (repeat) return;
+    pacer_->Took(composed);
+    std::swap(inFlight_.back().source, pending_);
+}
+
+void Live::DropOldest() {
+    inFlight_.front().source.Release();
+    inFlight_.pop_front();
+}
+
+void Live::CollectOutput() {
+    encoder_.Collect([this](const BYTE* data, size_t size, Hns time) {
+        delivered_ = true;
+        bool key = false;
+        const auto& prefix = parameters_.Inspect(data, size, key);
+        if (!prefix.empty()) Write(prefix.data(), prefix.size());
+        Write(data, size);
+        // o codificador pode pular um quadro para caber na taxa: sem isto ele ocuparia a vaga para sempre
+        while (inFlight_.size() > 1 && inFlight_[1].time <= time + kMinStep / 2) {
+            DropOldest();
+            stats_.Skipped(1);
+        }
+        if (inFlight_.empty()) return;
+        const InFlight& f = inFlight_.front();
+        stats_.Encoded(f.composed, f.arrived, f.submitted, Now(), size + prefix.size(), key, f.repeated);
+        DropOldest();
+    });
+}
+
+void Live::Write(const BYTE* data, size_t size) {
+    DWORD written = 0;
+    if (file_ && (!WriteFile(file_.get(), data, static_cast<DWORD>(size), &written, nullptr) || written != size)) outputBroken_ = true;
+}
