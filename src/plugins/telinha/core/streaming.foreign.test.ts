@@ -23,6 +23,7 @@ import { connectViewer, createRig, destroyRig, enterCall, logMark, repliesTo, sc
 
 import { getLocalCaps } from "./codec";
 import { isContained } from "./peerConnection";
+import { TRACE_LINE_RE } from "./sendTrace";
 import { STATS_LINE_RE } from "./statsLog";
 import { H264_STALL_MS, QUALITY_LOCK_STARTING, QUALITY_LOCK_STUCK, qualityChangeBlocked, sendPlanFor, SENT_MIN_BYTES, startStreaming, stopStreaming } from "./streaming";
 import { stuckNoticeUnknown, stuckRecord } from "./stuckEncoder";
@@ -64,7 +65,7 @@ const sendingStats = () => {
     return entries;
 };
 
-const about = (lines: string[], v: TestViewer) => lines.filter(l => l.includes(v.label) && !STATS_LINE_RE.test(l));
+const about = (lines: string[], v: TestViewer) => lines.filter(l => l.includes(v.label) && !STATS_LINE_RE.test(l) && !TRACE_LINE_RE.test(l));
 
 before(async () => {
     rig = createRig({

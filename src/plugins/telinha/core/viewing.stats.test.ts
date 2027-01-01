@@ -19,6 +19,7 @@ import { FRIEND_ID } from "@test/fakes/vencord";
 import { audioReceiverStats, type FakeMediaStreamTrack, type FakeRTCPeerConnection, videoReceiverStats } from "@test/fakes/webrtc";
 import { addStreamer, closeRoom, incomingStream, logMark, openRoom, receiveOn, viewerOf } from "@test/helpers/wpc-viewing";
 
+import { TRACE_LINE_RE } from "./sendTrace";
 import { ReceiverLog, STATS_LINE_RE } from "./statsLog";
 import { onPeerStream, onPresence, sampleStats, unwatch, watch } from "./viewing";
 
@@ -102,6 +103,26 @@ test("o amigo para de transmitir: o resumo sai uma vez, e nada mais depois", asy
     unwatch("peerA");
     await every2s(clock, 6);
     assert.deepEqual(lines().filter(l => STATS_LINE_RE.test(l)).length, 1);
+});
+
+test("a imagem para de chegar e volta (core/sendTrace.ts): uma linha cada, com o tamanho antes e depois", async t => {
+    const clock = useFakeClock(t);
+    const pc = addStreamer(room, "peerA");
+    watch("peerA");
+    playing(clock, pc);
+    await every2s(clock, 3);
+    const lines = logMark();
+    const video = pc.getReceivers().find(r => r.track.kind === "video")!;
+    const live = video.stats as () => ReturnType<typeof videoReceiverStats>;
+    const last = live();
+    video.stats = () => last;
+    await every2s(clock, 3);
+    video.stats = () => live().map(s => (s.type === "inbound-rtp" ? { ...s, frameWidth: 1920, frameHeight: 1080 } : s));
+    await every2s(clock, 2);
+    assert.deepEqual(lines().filter(l => TRACE_LINE_RE.test(l)), [
+        "Imagem de amigo (peerA): parou de chegar há pelo menos 2 s (estava em 1280x720): nenhum quadro chegou, 0 pacotes de vídeo",
+        "Imagem de amigo (peerA): voltou depois de 6 a 8 s (antes 1280x720, agora 1920x1080)"
+    ]);
 });
 
 test("sem transmissao assistida: nenhuma linha", async t => {
