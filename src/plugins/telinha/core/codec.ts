@@ -42,6 +42,9 @@
 // placa (h264HwOff: travou, sonda rodando). Sem reserva H.264, o VP9 vai logo depois do H.265 na negociacao
 // (sortCodecs, sdp.ts): se o outro lado nao negociar H.265, fica o VP9 que o automatico escolheria, nunca o VP8.
 //
+// Com a lista curta (sdp.ts → gpuOnlyList), essas reservas so entram no que o outro lado lista quando falta o codec decidido, e
+// so as da placa (o H.264): o VP9 sai da lista, e sem nada da placa o espectador fica de fora.
+//
 // AV1 (Main, depois da v0.3.3): o mesmo desenho do H.265 (so MANUAL, "AV1" no formato de video; as mesmas redes de
 // seguranca e a mesma reserva H.264), com duas diferencas. (1) O Chromium TEM AV1 por software (libaom), pesado demais para
 // 1080p60 com um jogo: o AV1 so vai com o encoder da placa confirmado (encodingInfo "video/AV1;<fmtp Main do sender>"
@@ -61,7 +64,7 @@ import { H264_PROBE, HW_DECODE_CAPS_VERSION, type HwDecodeCaps } from "@plugins/
 import type { CodecSetting } from "@plugins/telinha/settings";
 
 import {
-    CODEC_RTP_NAME, h264ProfileLevelId, h264Rank, type HwOnlyCodec, hwOnlyRank, isAv1Main, isH264High, isH265Main, isHwOnlyCodec, isPacketizationMode1, sameH264Profile,
+    CODEC_RTP_NAME, gpuOnlyList, h264ProfileLevelId, h264Rank, type HwOnlyCodec, hwOnlyRank, isAv1Main, isH264High, isH265Main, isHwOnlyCodec, isPacketizationMode1, sameH264Profile,
     type VideoCodecName
 } from "./sdp";
 
@@ -498,7 +501,7 @@ export function noteH264Fallback(): number {
  * H.265 ok, o H.264 da placa ligado), com o H.264 que o automatico escolheria como reserva na negociacao; sem elas, o que o
  * automatico escolheria, e o motivo diz isso. Sem H.264 neste Discord (h264Unavailable; decisao do dono, 18/11): o
  * automatico vai de H.265 com as mesmas redes de seguranca (as travas reais da placa no lugar do h264HwEncode) antes do VP9
- * por software, sem reserva H.264 (o VP9 logo depois na negociacao); sem elas, VP9, e o motivo diz que este Discord nao
+ * por software, sem reserva H.264; sem elas, VP9, e o motivo diz que este Discord nao
  * oferece H.264 e por que o H.265 nao foi. AV1 (whyNoHwOnly): o mesmo do H.265 com H.264, so com o AV1 fixado; sem as
  * redes de seguranca, o que o automatico escolheria (nunca o AV1 por software). AUTO_HW_ONLY (vazio) e a lista dos que o
  * automatico tentaria antes.
@@ -602,13 +605,13 @@ export const HW_ONLY_LABEL: Record<HwOnlyCodec, string> = { h265: "H.265", av1: 
 /**
  * A decisao H.265/AV1 com as redes de seguranca ja conferidas: `auto` (o que o automatico escolheria) vira a reserva H.264
  * na negociacao quando e o H.264 da placa; senao, sem reserva H.264 (o espectador sem H.264 na placa ainda decodifica o
- * codec na placa; no H.265, o VP9 vai logo depois na negociacao: sortCodecs). `how`: "fixado nas configurações" ou
- * "automático..."
+ * codec na placa; no H.265 sem a lista curta, o VP9 vai logo depois na negociacao: sortCodecs). `how`: "fixado nas
+ * configurações" ou "automático..."
  */
 function hwOnlyDecision(codec: HwOnlyCodec, auto: CodecDecision, how: string): CodecDecision {
     const label = HW_ONLY_LABEL[codec];
     if (auto.codec !== "h264") {
-        const next = codec === "h265" && auto.codec === "vp9" ? "; o VP9 logo depois na negociação" : " para este espectador";
+        const next = codec === "h265" && auto.codec === "vp9" && !gpuOnlyList() ? "; o VP9 logo depois na negociação" : " para este espectador";
         return { codec, reason: `${how} (${label} por hardware nos dois lados, com a sonda do ${label} ok; sem reserva H.264 na placa${next})` };
     }
     return {
@@ -782,7 +785,8 @@ export function applyCodecPreferences(transceiver: RTCRtpTransceiver, codec: Vid
             const first = h264ProfileLevelId(sorted[0].sdpFmtpLine ?? "");
             const firstOk = codec === "h264" && isPacketizationMode1(sorted[0].sdpFmtpLine ?? "");
             if (isHwOnlyCodec(codec)) {
-                const vp9Next = codec === "h265" && caps.some(c => /^video\/vp9$/i.test(c.mimeType));
+                // com a lista curta (sdp.ts) o VP9 desta ordem nao chega a valer para o nosso envio: nao promete no log
+                const vp9Next = codec === "h265" && !gpuOnlyList() && caps.some(c => /^video\/vp9$/i.test(c.mimeType));
                 const reserve = h264Profile ? `reserva H.264 perfil ${h264Profile}${h264Backup ? `/${h264Backup}` : ""} logo depois`
                     : vp9Next ? "sem reserva H.264; VP9 logo depois" : "sem reserva H.264";
                 return `${CODEC_RTP_NAME[codec]} primeiro (${matched} variante(s), capacidades do ${name}; ${reserve})`;

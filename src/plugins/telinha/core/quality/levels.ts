@@ -186,13 +186,75 @@ export function evenScale(width: number, height: number, targetHeight: number): 
     return plain;
 }
 
+/** O tamanho que os encoders recebem. `multiple`: so com o acerto do tamanho (core/evenTrack.ts), o multiplo dos dois lados. */
+export interface CaptureSize {
+    width: number;
+    height: number;
+    multiple?: number;
+}
+
+/**
+ * De que multiplo o acerto do tamanho completa os quadros (core/evenTrack.ts), pela altura da captura quando ela comeca:
+ * - 12 (÷1,5, ÷2 e ÷3): 1080p → 720p e 4K → 1440p, 1080p e 720p exatos; 1920x1080, 1920x1032 (a janela maximizada) e
+ *   3840x2160 passam intactos;
+ * - 8 entre 1200 e 1800 (÷4/3 e ÷2): 1440p → 1080p e 720p exatos; 2560x1440 e 3440x1440 passam intactos.
+ * Nao muda ate a captura acabar: escala de uma familia num tamanho da outra pode dar impar (scaleFamily).
+ */
+export function frameMultiple(captureHeight: number): number {
+    return captureHeight > 1200 && captureHeight < 1800 ? 8 : 12;
+}
+
+/** A maior escala da familia (scaleFamily): quanto maior ela, mais preto numa janela pequena (minSide). */
+const MAX_FAMILY_SCALE = 3;
+
+/**
+ * As unicas escalas usadas com o acerto do tamanho: N/(2k), ate MAX_FAMILY_SCALE (8: 1 · 4/3 · 2; 12: 1 · 1,2 · 1,5 · 2 · 3).
+ * Com os lados multiplos de N, lado ÷ N/(2k) = 2k × (lado/N): SEMPRE par, em qualquer tamanho. E o que segura o H.265 da
+ * placa (impar derruba o Discord de quem transmite): a escala nova demora a valer (o setParameters espera um quadro), e ate
+ * la a antiga continua no tamanho novo. Nunca arredondar: 3840 ÷ 1,333 = 2881.
+ */
+export function scaleFamily(multiple: number): number[] {
+    return Array.from({ length: multiple / 2 }, (_, i) => multiple / (multiple - 2 * i)).filter(s => s <= MAX_FAMILY_SCALE);
+}
+
+/**
+ * O menor lado que pode chegar ao encoder. Medido (Electron 152, RTX 3070): H.265 com 124 linhas ou menos trava o
+ * decodificador de quem assiste PARA SEMPRE (nem voltar ao tamanho normal resolve), e largura 120 o encoder recusa.
+ */
+export const MIN_ENCODED_SIDE = 144;
+
+/**
+ * Com o acerto do tamanho, o menor lado do que sai dele: MIN_ENCODED_SIDE com a maior escala da familia (12: 432; 8: 288,
+ * os dois multiplos de N). Assim nem a escala antiga, no tamanho novo de uma janela que ficou minuscula, passa do minimo.
+ */
+export function minSide(multiple: number): number {
+    return MIN_ENCODED_SIDE * Math.max(...scaleFamily(multiple));
+}
+
+/** O lado que o acerto do tamanho entrega para um lado `side` da captura (o Worker faz a mesma conta: evenTrackWorker.ts). */
+export function paddedSide(side: number, multiple: number): number {
+    return Math.max(Math.ceil(side / multiple) * multiple, minSide(multiple));
+}
+
+/** Com o acerto do tamanho, ate quanto acima da altura do degrau pode sair (as escalas sao poucas): 900p no 720p = 750. */
+const FAMILY_SLACK = 1.15;
+
+/** A menor escala da familia que chega na altura do degrau (com FAMILY_SLACK); nenhuma chega: a maior. */
+function familyScale(multiple: number, height: number, targetHeight: number): number {
+    const family = scaleFamily(multiple);
+    return family.find(s => height / s <= targetHeight * FAMILY_SLACK) ?? family[family.length - 1];
+}
+
 /**
  * Parametros do encoding para o degrau, relativos ao tamanho real da captura. A reducao (scaleResolutionDownBy) sai
- * em tamanho par sempre que possivel (evenScale), para o H.264 continuar na placa de video.
+ * em tamanho par sempre que possivel (evenScale), para o H.264 continuar na placa de video. Com o acerto do tamanho
+ * (`multiple`, CaptureSize), ela sai da familia fixa dele (scaleFamily): par sempre.
  */
-export function encodingFor(level: QualityLevel, captureWidth: number, captureHeight: number): EncodingTarget {
+export function encodingFor(level: QualityLevel, captureWidth: number, captureHeight: number, multiple?: number): EncodingTarget {
     const spec = LEVELS[level];
-    const scale = captureHeight > spec.height * SOURCE_SLACK ? evenScale(captureWidth, captureHeight, spec.height) : 1;
+    let scale = 1;
+    if (captureHeight > spec.height * SOURCE_SLACK)
+        scale = multiple ? familyScale(multiple, captureHeight, spec.height) : evenScale(captureWidth, captureHeight, spec.height);
     return {
         maxBitrate: spec.maxKbps * 1000,
         maxFramerate: spec.fps,
@@ -201,8 +263,8 @@ export function encodingFor(level: QualityLevel, captureWidth: number, captureHe
 }
 
 /** Pixels por segundo que o encoder processa no degrau (custo de CPU ~ proporcional). */
-export function pixelRate(level: QualityLevel, captureWidth: number, captureHeight: number): number {
-    const { scaleResolutionDownBy: s, maxFramerate } = encodingFor(level, captureWidth, captureHeight);
+export function pixelRate(level: QualityLevel, captureWidth: number, captureHeight: number, multiple?: number): number {
+    const { scaleResolutionDownBy: s, maxFramerate } = encodingFor(level, captureWidth, captureHeight, multiple);
     return (captureWidth / s) * (captureHeight / s) * maxFramerate;
 }
 

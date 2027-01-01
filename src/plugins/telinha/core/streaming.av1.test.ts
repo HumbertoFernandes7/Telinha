@@ -20,7 +20,7 @@ import { after, before, beforeEach, test } from "node:test";
 
 import { changeStreamQuality } from "@plugins/telinha/actions";
 import { pluginSettings } from "@test/fakes/vencord";
-import { DEFAULT_VIDEO_CODECS, negotiatedCodecs, rtpCapabilities, videoSenderStats } from "@test/fakes/webrtc";
+import { DEFAULT_VIDEO_CODECS, type FakeMediaStreamTrack, negotiatedCodecs, rtpCapabilities, videoSenderStats } from "@test/fakes/webrtc";
 import { connectViewer, createRig, destroyRig, enterCall, logMark, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
 
 import { getLocalCaps, setAv1HwFeature, setAv1ProbeOk, setH264HighProbeOk, setH264HwStuck } from "./codec";
@@ -109,8 +109,8 @@ test("AV1 fixado: so para quem anuncia AV1 na placa (com o High de reserva); a v
     const both = await watcher("ambos", BOTH);
     const old = await watcher("antes", { v: 1, h264High: true, h265: true });
     const lines = since();
-    assert.deepEqual(plan(both.peerId), { codec: "av1", h264Profile: "640032", h264Backup: "42001f", bitrate: undefined, label: undefined });
-    assert.deepEqual(plan(old.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(both.peerId), { codec: "av1", h264Profile: "640032", h264Backup: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(old.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
     assert.ok(lines.includes(`Enviando para ${both.label}: codec AV1 (fixado nas configurações (AV1 por hardware nos dois lados: este PC codifica AV1 na placa, `
         + "com a sonda do AV1 ok, e o espectador decodifica AV1 na placa; reserva H.264 perfil 640032/42001f))"), lines.join("\n"));
     assert.ok(lines.some(l => l.startsWith(`Enviando para ${old.label}: codec H264 (AV1 fixado nas configurações, mas o espectador não anuncia AV1 por hardware `)), lines.join("\n"));
@@ -120,7 +120,7 @@ test("AV1 fixado: so para quem anuncia AV1 na placa (com o High de reserva); a v
 test("no automatico, nunca AV1 (nem com tudo ok): o High de antes", async () => {
     pluginSettings.set("codec", "auto");
     const v = await watcher("auto", BOTH);
-    assert.deepEqual(plan(v.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(v.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
 });
 
 test("Codificando para: o AV1 negociado, com o nivel e o perfil (sem os x-google-*), na placa", async () => {
@@ -161,6 +161,8 @@ test("o libaom de novo na mesma sessao (2a falha): offHw salvo com o contexto da
     a.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom" });
     await seconds(rig, 2);
     assert.equal(av1ProbeRecord()?.verdict, "ok");
+    // mais de 15 s depois: outra falha, nao a mesma
+    await seconds(rig, 16);
     const b = await watcher("libaom2", BOTH);
     assert.equal(plan(b.peerId).codec, "av1");
     b.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom" });
@@ -180,18 +182,41 @@ test("o libaom de novo na mesma sessao (2a falha): offHw salvo com o contexto da
     assert.equal(plan(next.peerId).codec, "h264", "o AV1 desligado: os proximos vao no High");
 });
 
-test("o libaom com tamanho impar (2a falha da sessao): o aviso e o detalhe salvo trazem o tamanho (ímpar), o nivel e o tempo no ar, e o detalhe sobrevive a releitura", async () => {
+test("o libaom (2a falha da sessao): o aviso e o detalhe salvo trazem o tamanho, o nivel e o tempo no ar, e o detalhe sobrevive a releitura", async () => {
     // a 1a falha do AV1 nesta sessao ja aconteceu: esta confirma e salva
     assert.equal(noteHwOnlySendFailure("av1", "o AV1 para outro saiu da placa (libaom)", "offHw"), "first");
-    const v = await watcher("impar", BOTH);
-    v.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom", frameWidth: 1917, frameHeight: 1079, framesEncoded: 7800 });
+    await seconds(rig, 16);
+    const v = await watcher("par", BOTH);
+    v.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom", framesEncoded: 7800 });
     const since = logMark();
     await seconds(rig, 2);
     const warn = since().find(l => l.includes("— no momento:")) ?? "";
-    assert.match(warn, /— no momento: 1917x1079 \(ímpar\), .*nível 1080p60, \d+ s no ar, 7800 quadros: é a 2ª falha do AV1 nesta sessão: o AV1 fica desligado/, warn);
+    assert.match(warn, /— no momento: 1920x1080, .*nível 1080p60, \d+ s no ar, 7800 quadros: é a 2ª falha do AV1 nesta sessão: o AV1 fica desligado/, warn);
     const saved = av1ProbeRecord()?.detail ?? "";
-    assert.ok(saved.includes("1917x1079 (ímpar)") && saved.includes("7800 quadros") && saved.length <= 300, saved);
+    assert.ok(saved.includes("1920x1080") && !saved.includes("(ímpar)") && saved.includes("7800 quadros") && saved.length <= 300, saved);
     assert.equal(av1ProbeRecord()?.verdict, "offHw");
+});
+
+test("o libaom com a captura impar: vai para a reserva sem culpa do AV1 (nem contado: a falha seguinte no par ainda e a 1a)", async () => {
+    const v = await watcher("impar", BOTH);
+    const track = rt.local!.stream.getVideoTracks()[0] as FakeMediaStreamTrack;
+    try {
+        track.setSettings({ width: 1917, height: 1079 });
+        await seconds(rig, 7);
+        v.sender.stats = av1Stats({ powerEfficientEncoder: false, encoderImplementation: "libaom", frameWidth: 1917, frameHeight: 1079, framesEncoded: 7800 });
+        const since = logMark();
+        await seconds(rig, 2);
+        const warn = since().find(l => l.includes("— no momento:")) ?? "";
+        assert.match(warn, /— no momento: 1917x1079 \(ímpar\), captura tela 1917x1079, .*7800 quadros: a tela está em 1917x1079, e a placa de vídeo só aceita tamanho par; não é defeito/, warn);
+        assert.equal(plan(v.peerId).codec, "h264");
+        assert.equal(av1ProbeRecord()?.verdict, "ok");
+        assert.ok(!(pluginSettings.get("hwAv1Probe") as { suspect?: unknown; }).suspect, "nada salvo");
+        assert.equal(getLocalCaps().av1ProbeOk, true);
+    } finally {
+        track.setSettings({ width: 1920, height: 1080 });
+        await seconds(rig, 6);
+    }
+    assert.equal(noteHwOnlySendFailure("av1", "o AV1 para outro saiu da placa (libaom)", "offHw"), "first");
 });
 
 test("formatOffHardwareContext: impar + troca de nivel recente; par sem troca nao diz ímpar nem trocou há; pecas ausentes somem", () => {
@@ -200,6 +225,7 @@ test("formatOffHardwareContext: impar + troca de nivel recente; par sem troca na
     }), "1917x1079 (ímpar), captura janela 1917x1079, nível 1080p60 (trocou há 3 s), 2 min 10 s no ar, 7800 quadros");
     const even = formatOffHardwareContext({ width: 1920, height: 1080, level: "1080p60", levelChangedAgoMs: null, limitation: "cpu" });
     assert.equal(even, "1920x1080, nível 1080p60, limitação cpu");
+    assert.equal(formatOffHardwareContext({ sourceWidth: 1219, sourceHeight: 800, sourceKind: "window", sentWidth: 1220, sentHeight: 800 }), "captura janela 1219x800 (sai 1220x800)");
     assert.equal(formatOffHardwareContext({ width: 1920, height: 1080, limitation: "none" }), "1920x1080");
     assert.equal(formatOffHardwareContext({}), "");
 });
@@ -335,7 +361,7 @@ test("o outro lado nao negociou AV1 (H.264 no ar, o AV1 nem na lista negociada):
     await seconds(rig, 2);
     const lines = since();
     assert.ok(lines.includes(`${v.label} não negociou AV1: o vídeo para ele vai em H264 (a reserva); nada fica marcado neste PC`), lines.join("\n"));
-    assert.deepEqual(plan(v.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(v.peerId), { codec: "h264", h264Profile: "640032", h264Backup: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
     assert.equal(av1ProbeRecord()?.verdict, "ok");
     assert.equal(getLocalCaps().av1ProbeOk, true);
 });
@@ -347,12 +373,13 @@ test("o WebRTC trocou do AV1 para o H.264 (ou o AV1 so presente na lista negocia
     const since = logMark();
     await seconds(rig, 4);
     const lines = since();
-    assert.ok(lines.includes(`O AV1 para ${v.label} saiu do ar: o WebRTC trocou sozinho para H264 (o encoder AV1 da placa de vídeo falhou). ${capitalize(FIRST)}.`), lines.join("\n"));
+    assert.ok(lines.some(l => l.startsWith(`O AV1 para ${v.label} saiu do ar: o WebRTC trocou sozinho para H264 (o encoder AV1 da placa de vídeo falhou). ${capitalize(FIRST)}. No momento: `)), lines.join("\n"));
     await turns();
     assert.equal(av1ProbeRecord()?.verdict, "ok", "uma falha so: nada salvo");
     assert.equal(stuckRecord(), null);
     assert.equal(plan(v.peerId).codec, "h264");
 
+    await seconds(rig, 16);
     const w = await watcher("presente", BOTH);
     assert.equal(plan(w.peerId).codec, "av1", "o proximo ainda recebe AV1");
     const h264First = VIDEO.filter(c => c.mimeType === "video/H264").concat(VIDEO.filter(c => c.mimeType !== "video/H264"));
@@ -386,7 +413,7 @@ test("quem assiste nao decodificou o AV1 e pediu VP9: vai a reserva H.264 so par
 
 test("AV1 com o Baseline da placa de reserva (o espectador decodifica H.264 por software) fora da placa antes de soltar algo (checkStall): envio parado grava na hora (sem a contagem leve), vai o H.264 Baseline da placa", async () => {
     const v = await watcher("semres", { v: 1, av1: true }, false);
-    assert.deepEqual(plan(v.peerId), { codec: "av1", h264Profile: "42001f", bitrate: undefined, label: undefined });
+    assert.deepEqual(plan(v.peerId), { codec: "av1", h264Profile: "42001f", gpuOnly: true, bitrate: undefined, label: undefined });
     let source = 0;
     v.sender.stats = () => videoSenderStats({ mimeType: "video/AV1", powerEfficientEncoder: false, encoderImplementation: "libaom", framesEncoded: 0, bytesSent: 0, sourceFrames: (source += 60), sourceFps: 60 });
     const since = logMark();
@@ -424,6 +451,24 @@ test("AV1 por software abaixo de 270p parado (checkStall): o libaom e de proposi
     assert.equal(rt.lastError, null);
 });
 
+test("o AV1 decidido: o libaom abaixo de 270p, soltando quadros, continua no ar, sem culpa; acima disso vai para a reserva e fica na live enquanto o libaom ainda aparece", async () => {
+    const small = await watcher("miudo", BOTH);
+    const full = await watcher("inteiro", BOTH);
+    const libaom = { powerEfficientEncoder: false, encoderImplementation: "libaom" };
+    let frames = 600;
+    small.sender.stats = () => av1Stats({ ...libaom, frameWidth: 426, frameHeight: 240, framesEncoded: (frames += 60) });
+    full.sender.stats = () => av1Stats({ ...libaom, framesEncoded: (frames += 60) });
+    await seconds(rig, 6);
+    await turns();
+    assert.deepEqual([small, full].map(v => [rt.local!.viewers.has(v.peerId), plan(v.peerId).codec]), [[true, "av1"], [true, "h264"]]);
+    assert.equal(small.sender.encoding.codec, undefined, "nenhuma troca de codec");
+    assert.equal(getLocalCaps().av1ProbeOk, true, "1 falha so, a do inteiro");
+    assert.equal(rt.lastError, null);
+    // os testes seguintes sao de um envio sem outro saudavel ao lado (otherSendHealthy)
+    for (const v of [small, full]) rig.room.receive("watch", { op: "stop" }, v.peerId);
+    await turns();
+});
+
 test("um envio em AV1 que trava (nada sai, o encoder da placa): contido; marca o AV1, nunca o H.264; o aviso diz que da proxima vez vai sem o AV1", async () => {
     pluginSettings.set("hwAv1Probe", { at: AT, env: {}, verdict: "ok", detail: OK, codec: "av01.0.05M.08" });
     const v = await watcher("travaav1", BOTH);
@@ -431,7 +476,8 @@ test("um envio em AV1 que trava (nada sai, o encoder da placa): contido; marca o
     let source = 0;
     v.sender.stats = () => videoSenderStats({
         mimeType: "video/AV1", framesEncoded: 0, bytesSent: 0, sourceFrames: (source += 60), sourceFps: 60,
-        omit: ["encoderImplementation", "powerEfficientEncoder", "frameWidth", "frameHeight"]
+        // com o nome: a placa abriu o encoder e ele parou (sem nome ele nem abriu: streaming.gpuOnly.test.ts)
+        encoderImplementation: NVENC_AV1, powerEfficientEncoder: true, omit: ["frameWidth", "frameHeight"]
     });
     const since = logMark();
     await seconds(rig, H264_STALL_MS / 1000 + 2);

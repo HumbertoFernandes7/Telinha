@@ -5,7 +5,7 @@
  */
 
 // H.265 no envio num Discord sem H.264 no sender (1.0.9269 no Windows, sem o OpenH264), no AUTOMATICO: o H.265 da placa vai
-// sem reserva H.264 (so o VP9 logo depois na negociacao). Regra do dono (19/12): no meio da live, sem outro formato pela
+// sem reserva H.264. Regra do dono (19/12): no meio da live, sem outro formato pela
 // placa, quem assiste SAI da live (aviso dos dois lados) em vez de ir sozinho para o VP9 por software; com o VP9 escolhido
 // na mao em "Formato de vídeo", ele vai para o VP9. A culpa do H.265 (noteHwOnlySendFailure) segue como sempre.
 // Rodar:  pnpm test:file src/plugins/telinha/core/streaming.h265NoH264.test.ts  (todos: pnpm test:unit)
@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
 
 import { pluginSettings } from "@test/fakes/vencord";
-import { negotiatedCodecs, rtpCapabilities, videoSenderStats } from "@test/fakes/webrtc";
+import { type FakeMediaStreamTrack, negotiatedCodecs, rtpCapabilities, videoSenderStats } from "@test/fakes/webrtc";
 import { connectViewer, createRig, destroyRig, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf } from "@test/helpers/wpb-streaming";
 
 import { getLocalCaps, NO_GPU_SEND_TEXT, setH264HwProbing, setH265ProbeOk } from "./codec";
@@ -110,7 +110,7 @@ test("H.265 fora da placa (powerEfficientEncoder false) sem reserva H.264: ele s
     const since = logMark();
     await seconds(rig, 2);
     const lines = since();
-    assert.ok(lines.includes(`O H.265 para ${v.label} não está sendo codificado pela placa de vídeo (?): ${FIRST}.`), lines.join("\n"));
+    assert.ok(lines.some(l => l.startsWith(`O H.265 para ${v.label} não está sendo codificado pela placa de vídeo (?) — no momento: `) && l.endsWith(`: ${FIRST}.`)), lines.join("\n"));
     assert.ok(lines.includes(`${v.label} saiu da live: o H.265 para ele saiu da placa de vídeo${NO_GPU_TAIL}`), lines.join("\n"));
     assert.ok(!lines.some(l => l.includes("trocando para")), lines.join("\n"));
     assertLeft(v, "o H.265 para ele saiu da placa de vídeo");
@@ -121,6 +121,36 @@ test("H.265 fora da placa (powerEfficientEncoder false) sem reserva H.264: ele s
     assert.ok(rt.local?.viewers.has(next.peerId), "os proximos ainda recebem H.265");
 });
 
+test("sem reserva H.264 e com a captura impar (fora da placa, ou o WebRTC no VP9): ele sai da live pelo tamanho, sem culpa do H.265 (o par: os testes ao lado)", async () => {
+    const off = await watcher("foraimpar");
+    const swap = await watcher("trocouimpar");
+    let swapped = false;
+    swap.sender.stats = () => (swapped ? vp9Stats() : h265Stats());
+    const track = rt.local!.stream.getVideoTracks()[0] as FakeMediaStreamTrack;
+    const cause = "a tela está em 1920x1079, e a placa de vídeo só aceita tamanho par";
+    try {
+        track.setSettings({ width: 1920, height: 1079 });
+        await seconds(rig, 7);
+        off.sender.stats = h265Stats({ powerEfficientEncoder: false, encoderImplementation: "?" });
+        await seconds(rig, 2);
+        assertLeft(off, cause);
+
+        rt.lastError = null;
+        const since = logMark();
+        swapped = true;
+        await seconds(rig, 2);
+        assertLeft(swap, `${cause}, e o WebRTC passou o envio para VP9, pelo processador`);
+        assert.ok(since().some(l => l.startsWith(`O H.265 para ${swap.label} saiu do ar: o WebRTC trocou sozinho para VP9 porque ${cause}; `
+            + "não é defeito da placa de vídeo, o H.265 continua ligado. No momento: ")), since().join("\n"));
+        await turns();
+        assert.ok(!(pluginSettings.get("hwH265Probe") as { suspect?: unknown; }).suspect, "nada salvo");
+        assert.equal(getLocalCaps().h265ProbeOk, true);
+    } finally {
+        track.setSettings({ width: 1920, height: 1080 });
+        await seconds(rig, 6);
+    }
+});
+
 test("com o VP9 escolhido na mao: o H.265 fora da placa vai para o VP9 so para ele, sem reconectar", async () => {
     const v = await watcher("foramao");
     vp9ByHand();
@@ -128,7 +158,8 @@ test("com o VP9 escolhido na mao: o H.265 fora da placa vai para o VP9 so para e
     const since = logMark();
     await seconds(rig, 2);
     const lines = since();
-    assert.ok(lines.includes(`O H.265 para ${v.label} não está sendo codificado pela placa de vídeo (?): ${FIRST}; trocando para VP9 só para ${v.label}.`), lines.join("\n"));
+    assert.ok(lines.some(l => l.startsWith(`O H.265 para ${v.label} não está sendo codificado pela placa de vídeo (?) — no momento: `)
+        && l.endsWith(`: ${FIRST}; trocando para VP9 só para ${v.label}.`)), lines.join("\n"));
     assert.equal(v.sender.encoding.codec?.mimeType, "video/VP9", "trocado com setParameters");
     assert.equal(sendPlanFor(v.peerId)?.codec, "vp9");
     assert.ok(rt.local?.viewers.has(v.peerId), "continua assistindo");
@@ -147,7 +178,7 @@ test("o WebRTC trocou sozinho do H.265 para o VP9 (o processador): culpa do H.26
     const lines = since();
     const blamed = `O H.265 para ${v.label} saiu do ar: o WebRTC trocou sozinho para VP9 (o encoder H.265 da placa de vídeo falhou). `
         + "Só este espectador sai do H.265 (1ª falha nesta sessão: os próximos continuam recebendo H.265); desliga de vez só se falhar de novo.";
-    assert.ok(lines.includes(blamed), lines.join("\n"));
+    assert.ok(lines.some(l => l.startsWith(`${blamed} No momento: `)), lines.join("\n"));
     const why = "o H.265 para ele saiu da placa de vídeo e o WebRTC passou o envio para VP9, pelo processador";
     assert.ok(lines.includes(`${v.label} saiu da live: ${why}${NO_GPU_TAIL}`), lines.join("\n"));
     assertLeft(v, why);

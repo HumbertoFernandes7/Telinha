@@ -111,8 +111,9 @@
 // 10. Placa de video travada (v0.2.9, adicionado sem mudar PROTOCOL_VERSION): na acao "watch", transmissor →
 //    espectador, { op: "stuck" }: a placa de video de quem transmite travou no envio para esse espectador (o encoder
 //    H.264 nao solta nada; core/streaming.ts → containStuck) e nada vai chegar ate o transmissor reiniciar o Discord.
-//    Tambem e a resposta a um "start" ou a um pedido de codec enquanto isso durar. O espectador para de esperar e mostra
-//    "A placa de vídeo de X travou; ele precisa reiniciar o Discord." em vez do aviso generico de 45 s.
+//    Tambem e a resposta a um "start" ou a um pedido de codec enquanto isso durar, e vale para um video que ja chegava e
+//    parou no meio (checkMuted). O espectador para de esperar e mostra "A placa de vídeo de X travou; ele precisa reiniciar
+//    o Discord." em vez do aviso generico de 45 s (ate a 0.4.18, com a imagem ja na tela ele ignorava).
 //    Compatibilidade: versoes antigas ignoram o op desconhecido (parseWatchReply devolve null) e caem no aviso de 45 s.
 // 11. Decodificacao por hardware por perfil (depois da v0.3.2, adicionado sem mudar PROTOCOL_VERSION): a presenca pode
 //    trazer `caps.hwDecode`, um objeto VERSIONADO: { v: HW_DECODE_CAPS_VERSION, h264High?: true, h265?: true, av1?: true }.

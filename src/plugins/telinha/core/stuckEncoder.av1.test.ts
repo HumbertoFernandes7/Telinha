@@ -394,7 +394,8 @@ describe("falhas no ar e o botao", () => {
 });
 
 describe("falhas no envio sem travar (noteHwOnlySendFailure): o AV1 como o H.265", () => {
-    test("1a falha (libaom, offHw): so nesta sessao, o AV1 continua; 2a (o WebRTC trocou, broken): travou salvo, porque uma delas foi broken", async () => {
+    test("1a falha (libaom, offHw): so nesta sessao, o AV1 continua; 2a (o WebRTC trocou, broken): travou salvo, porque uma delas foi broken", async t => {
+        t.mock.timers.enable({ apis: ["Date"], now: AT });
         resetHwOnlySendFailuresForTests();
         pluginSettings.set("hwAv1Probe", { at: AT, env: NV_ENV, verdict: "ok", detail: "x", codec: CODEC });
         settleAv1(NV_ENV, 0);
@@ -404,6 +405,7 @@ describe("falhas no envio sem travar (noteHwOnlySendFailure): o AV1 como o H.265
         await new Promise(resolve => setTimeout(resolve, 20));
         assert.equal(av1ProbeRecord()?.verdict, "ok", "nada salvo");
         assert.match(av1Line()!, /sonda WebCodecs AV1: falhou uma vez num envio nesta sessão \(AV1 saiu da placa \(libaom\) p\/ X: 1920x1080\); só aquele espectador saiu, desliga de vez se falhar de novo; /);
+        t.mock.timers.tick(16_000);
         assert.equal(noteHwOnlySendFailure("av1", "o WebRTC trocou o AV1 por H264 numa transmissão (Y)"), "confirmed");
         assert.equal(getLocalCaps().av1ProbeOk, false);
         await eventually(() => av1ProbeRecord()?.verdict === "broken");
@@ -412,10 +414,12 @@ describe("falhas no envio sem travar (noteHwOnlySendFailure): o AV1 como o H.265
         assert.equal(stuckRecord(), null, "o H.264 nao leva a culpa");
     });
 
-    test("duas falhas so por software (offHw + offHw): salvo saiu da placa (o botao da placa limpa)", async () => {
+    test("duas falhas so por software (offHw + offHw): salvo saiu da placa (o botao da placa limpa)", async t => {
+        t.mock.timers.enable({ apis: ["Date"], now: AT });
         resetHwOnlySendFailuresForTests();
         pluginSettings.set("hwAv1Probe", { at: AT, env: NV_ENV, verdict: "ok", detail: "x", codec: CODEC });
         assert.equal(noteHwOnlySendFailure("av1", "libaom 1", "offHw"), "first");
+        t.mock.timers.tick(16_000);
         assert.equal(noteHwOnlySendFailure("av1", "libaom 2", "offHw"), "confirmed");
         await eventually(() => av1ProbeRecord()?.verdict === "offHw");
         assert.equal(av1ProbeRecord()?.detail, "libaom 2 [2ª falha nesta sessão]");

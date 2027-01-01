@@ -153,6 +153,14 @@ export async function seconds(rig: StreamingRig, n = 1) {
     }
 }
 
+/** `ms` in short steps, for code that polls with its own timeouts (a codec switch waiting for an answer: RENEGOTIATE_MS). */
+export async function elapse(rig: StreamingRig, ms: number, step = 250) {
+    for (let t = 0; t < ms; t += step) {
+        rig.clock.tick(step);
+        await turns();
+    }
+}
+
 /** Stream options: the whole screen at 1080p60, no audio, "Todos da call" (override any field). */
 export function screenOptions(over: Partial<StreamOptions> = {}): StreamOptions {
     return { source: { id: "screen:0:0", name: "Tela inteira", kind: "screen" }, quality: "1080p60", withAudio: false, access: "all", ...over };
