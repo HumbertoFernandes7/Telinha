@@ -119,6 +119,7 @@ must not rename files: `main.js` resolves its siblings by these names.
                        "Tempo real" goes through Discord's GPU boost (since 0.3.9, default since 0.4.0)
     capture-flags.json <- Chromium features the user turned on in the plugin, for the NEXT Discord start (section 6.1);
                        written by the plugin's natives (native.ts setGpuCapture), read by main.js; absent = all off
+                       (on Windows the loader's own fix, a new encoder for each picture size, does not need it)
 ```
 
 `<FlavorDir>` is the folder name under `%LOCALAPPDATA%` (`Discord`, `DiscordPTB`, `DiscordCanary`,
@@ -266,6 +267,7 @@ installer's Repair/Install replaced our stub with its own (kind `vencord-stub` a
 | `%APPDATA%\Vencord\dist` is a Vencord build that already contains Telinha (our fork) | addon stays passive: the bundled Telinha wins, ours refuses the duplicate (logged) |
 | `--vanilla` command-line flag | handed to Vencord unchanged; no update swap or rollback either; `capture-flags.json` is not read |
 | `capture-flags.json` asks for the GPU capture | `WebRtcAllowWgcUsingTexture` added to `enable-features` before ready (Windows 11 24H2+), logged `capture: …` (section 6.1) |
+| any start on Windows without `--vanilla`, with or without `capture-flags.json` | `KeepEncoderInstanceOnRelease` added to `disable-features` before ready, unless that file has `"keepEncoderInstance": true` (section 6.1) |
 | `addon.new` holds a newer, verified version | swapped in before anything of ours runs, then the new loader boots (section 8.3) |
 | the version swapped in at the previous start never confirmed a good start | rolled back to `addon.prev` and marked bad (section 8.4) |
 | the swapped-in loader throws while loading | rolled back in that same start; the previous version boots (section 8.4) |
@@ -313,7 +315,8 @@ Chromium's 50 % rule on top, the capture fell to ~10 fps). WGC screen capture, a
   start and `applied` / `av1Applied` = the feature was in `enable-features` at ready (`null` = not asked for). The plugin
   takes a boolean `av1HwEncode` as "this loader knows the AV1 key"; an older loader has no such field, and the plugin then
   treats the AV1 feature as unknown.
-- **`main.log`**: nothing when the file is absent. When the GPU capture is on, `capture: GPU capture asked for:
+- **`main.log`**: nothing of these options when the file is absent (the new encoder for each size has its own two lines,
+  below). When the GPU capture is on, `capture: GPU capture asked for:
   WebRtcAllowWgcUsingTexture added to enable-features (Windows build N)`; when AV1 is pinned, `capture: AV1 hardware
   encode asked for: WebRtcAV1HWEncode added to enable-features`. Then one `capture: enable-features at app ready: … ->
   GPU capture applied; AV1 hardware encode applied` line, with only the parts that were asked for (or `NOT applied`). On an
@@ -330,6 +333,36 @@ Chromium's 50 % rule on top, the capture fell to ~10 fps). WGC screen capture, a
 
 The plugin shows the result next to the option: on, "restart Discord", or "does nothing on this PC". It also logs the
 capture mode at the start of every stream (`Modo da captura: …`), and "Copiar diagnóstico" has a line for it.
+
+**`KeepEncoderInstanceOnRelease` off (a new encoder for each picture size).** The one flag nobody has to ask for: on Windows the
+loader always adds it to `disable-features` (`applyFreshEncoder`), even with no `capture-flags.json` or a broken one.
+
+- **Why:** with the feature on (Chromium 152's default), a change of the picture size does not create an encoder. The running one
+  is drained and restarted with bigger output buffers (`rtc_video_encoder.cc`, `DrainEncoderAndUpdateFrameSize`). The renderer may
+  have just sent one of the old buffers back (`UseOutputBitstreamBuffer`); when it reaches the GPU process after the change,
+  `mojo_video_encode_accelerator_service.cc` finds it smaller than it needs, reports `kInvalidOutputBuffer`
+  (`bitstream_buffer_id=2 has a size of 1384448B, different from expected 3112448B`) and the encoder is gone. WebRTC then looks for
+  another codec, and H.265 has no software encoder (`Encoder failed but no fallback codec is available`): the video stops for good,
+  with no event the plugin could see. Only going **up** in size does it. Reproduced in Chrome with the same H.265 encoder, NVIDIA,
+  720p to 1080p; a live stopped the same way on 2027-01-01. With the feature off, `RTCVideoEncoder` destroys the old encoder
+  (`ReleaseImpl`) and creates another one with its own buffers, the same path as the start of a stream.
+- **Scope:** every codec of the GPU's encoders (H.264, H.265, AV1, VP9), and only the sending side.
+- **Cost:** creating an encoder at every size change instead of restarting one. Creating one also waits for the driver (the first
+  `METransformNeedInput`), as every stream start already does. Measured on 2027-01-01 (RTX 3070, 720p to 1080p and back): 0 stops in
+  699 changes (2 in 700 without it), and about 0.2 s without a new picture per change instead of 0.02 s; the other viewers wait
+  those 0.2 s too (the encoders share the GPU process), and four viewers changing at once wait about 0.9 s. GPU and system memory
+  stay flat. Dragging a window's border is ~30 sizes per second, so the plugin holds the size until it settles
+  (`core/evenTrack.ts`, `SIZE_SETTLE_MS`).
+- **Way out:** `"keepEncoderInstance": true` in `capture-flags.json` leaves Chromium as it comes, from the next Discord start. It is
+  written by hand: the plugin has no option for it, and keeps it when it writes the file for one of the options above
+  (`writeCaptureFlags`).
+- **State:** `capture.freshEncoder = { asked, applied, disableFeatures, reason }`, like `screenAudioInChromium`: `asked` = Windows and
+  no way out; `applied` = the feature was in `disable-features` at ready (`null` = not asked for, or not ready yet); `reason` = why it
+  is not applied, or that the way out is on. An older loader has no such field.
+- **`main.log`:** `capture: new encoder for each size asked for: KeepEncoderInstanceOnRelease added to disable-features`, then
+  `capture: disable-features at app ready: … -> new encoder for each size applied` (or `NOT applied`); with the way out,
+  `capture: new encoder for each size not asked for (…)`. Chromium hands `disable-features` to its child processes: the command
+  line of Discord's `--type=renderer` process, where WebRTC reads the feature, shows it too.
 
 **`WebRtcAV1HWEncode` (the GPU's AV1 encoder).** Chromium 152's WebRTC only uses the GPU's AV1 encoder with this feature.
 It is off by default on Windows and on elsewhere (`media/webrtc/webrtc_features.cc`). While it is off,

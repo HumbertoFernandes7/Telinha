@@ -124,15 +124,17 @@ export interface CaptureFlags {
     screenAudioInChromium: boolean;
     /** o usuario desligou o som da tela pelo Chromium no interruptor: a ligacao automatica nao religa (so o plugin le; o loader ignora) */
     screenAudioInChromiumUserOff: boolean;
+    /** posta a mao: o loader deixa o Chromium reaproveitar o encoder na troca de tamanho (o plugin so a conserva) */
+    keepEncoderInstance: boolean;
 }
 
 /** O capture-flags.json agora (ausente, ilegivel ou sem `true` = desligado). */
 export function readCaptureFlags(file: string): CaptureFlags {
     try {
         const raw = JSON.parse(readFileSync(file, "utf8"));
-        return { wgcTexture: raw?.wgcTexture === true, av1HwEncode: raw?.av1HwEncode === true, screenAudioInChromium: raw?.screenAudioInChromium === true, screenAudioInChromiumUserOff: raw?.screenAudioInChromiumUserOff === true };
+        return { wgcTexture: raw?.wgcTexture === true, av1HwEncode: raw?.av1HwEncode === true, screenAudioInChromium: raw?.screenAudioInChromium === true, screenAudioInChromiumUserOff: raw?.screenAudioInChromiumUserOff === true, keepEncoderInstance: raw?.keepEncoderInstance === true };
     } catch {
-        return { wgcTexture: false, av1HwEncode: false, screenAudioInChromium: false, screenAudioInChromiumUserOff: false };
+        return { wgcTexture: false, av1HwEncode: false, screenAudioInChromium: false, screenAudioInChromiumUserOff: false, keepEncoderInstance: false };
     }
 }
 
@@ -145,7 +147,7 @@ export function writeCaptureFlags(file: string, patch: Partial<CaptureFlags>) {
     const tmp = `${file}.${process.pid}.tmp`;
     try {
         // a chave do som da tela so entra quando ligada (ausente = desligada): um arquivo sem ela fica como sempre foi
-        const out = { format: 1, wgcTexture: next.wgcTexture === true, av1HwEncode: next.av1HwEncode === true, ...(next.screenAudioInChromium === true ? { screenAudioInChromium: true } : {}), ...(next.screenAudioInChromiumUserOff === true ? { screenAudioInChromiumUserOff: true } : {}) };
+        const out = { format: 1, wgcTexture: next.wgcTexture === true, av1HwEncode: next.av1HwEncode === true, ...(next.screenAudioInChromium === true ? { screenAudioInChromium: true } : {}), ...(next.screenAudioInChromiumUserOff === true ? { screenAudioInChromiumUserOff: true } : {}), ...(next.keepEncoderInstance === true ? { keepEncoderInstance: true } : {}) };
         writeFileSync(tmp, JSON.stringify(out) + "\n");
         renameSync(tmp, file);
     } catch (e) {

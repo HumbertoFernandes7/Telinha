@@ -27,7 +27,8 @@
  *   4. Dormant fallback: a BrowserWindow subclass under Vencord's, which swaps in our preload only when
  *      the renderer hook never fired (e.g. a future Vencord renamed the channel)
  *   5. Chromium features the user turned on in the plugin (capture-flags.json, PAYLOAD.md section 6.1: the GPU capture and
- *      the GPU's AV1 encoder), which only take effect when they are on the command line before app ready
+ *      the GPU's AV1 encoder), which only take effect when they are on the command line before app ready; and, on Windows
+ *      with or without that file, a new encoder for each picture size (KEEP_ENCODER_FEATURE)
  *
  * Any failure in our part is logged and Vencord/Discord still load. If Vencord itself fails before Discord was
  * required, Discord is started vanilla instead of not starting at all. Contract: addon/PAYLOAD.md.
@@ -405,6 +406,15 @@ const AV1_HW_ENCODE_FEATURE = "WebRtcAV1HWEncode";
 const SCREEN_AUDIO_DISABLE_FEATURES = ["AudioServiceOutOfProcess", "RestrictOwnAudioAddChromiumBack"];
 
 /**
+ * By default Chromium 152 keeps the running encoder when the picture size changes (the automatic quality going 720p -> 1080p) and
+ * asks for bigger output buffers. An old, smaller buffer can still be on its way back to the GPU process at that moment: it arrives
+ * after the change, MojoVideoEncodeAcceleratorService reports it as an error ("has a size of 1384448B, different from expected
+ * 3112448B") and the encoder is dropped. H.265 has no software encoder to fall back to, so the video stops for good. Reproduced
+ * outside Discord on 2027-01-01. With this feature in `disable-features` each size gets a new encoder with its own buffers.
+ */
+const KEEP_ENCODER_FEATURE = "KeepEncoderInstanceOnRelease";
+
+/**
  * Linux under Wayland: Chromium only reaches screens and windows through PipeWire (the system's xdg-desktop-portal picker),
  * and Discord does not turn that capturer on, so desktopCapturer.getSources() finds nothing. Vesktop turns it on too.
  */
@@ -453,6 +463,39 @@ function keepFeaturesOnAppend(commandLine, features, disableFeatures = []) {
 }
 
 /**
+ * Windows: asks for a new encoder for each picture size (KEEP_ENCODER_FEATURE), with or without capture-flags.json. Way out,
+ * for a driver that does worse with it: `"keepEncoderInstance": true` in that file leaves Chromium as it comes. Apart from the
+ * other options (own try, own lines in main.log): a failure on either side does not touch the other. Never throws, and never a
+ * boot problem.
+ */
+function applyFreshEncoder(fresh, flags) {
+    if (process.platform !== "win32") return;
+    if (flags?.keepEncoderInstance === true) {
+        fresh.reason = "keepEncoderInstance is true in capture-flags.json";
+        log(`capture: new encoder for each size not asked for (${fresh.reason})`);
+        return;
+    }
+    fresh.asked = true;
+    try {
+        const { app } = require("electron");
+        const commandLine = app.commandLine;
+        commandLine.appendSwitch("disable-features", withFeature(commandLine.getSwitchValue("disable-features"), KEEP_ENCODER_FEATURE));
+        keepFeaturesOnAppend(commandLine, [], [KEEP_ENCODER_FEATURE]);
+        log(`capture: new encoder for each size asked for: ${KEEP_ENCODER_FEATURE} added to disable-features`);
+        app.whenReady().then(() => {
+            fresh.disableFeatures = String(commandLine.getSwitchValue("disable-features") ?? "");
+            fresh.applied = featureNames(fresh.disableFeatures).includes(KEEP_ENCODER_FEATURE);
+            if (!fresh.applied) fresh.reason = "disable-features was replaced after the loader added the feature";
+            log(`capture: disable-features at app ready: ${fresh.disableFeatures || "(empty)"} -> new encoder for each size ${fresh.applied ? "applied" : "NOT applied"}`);
+        }).catch(() => { });
+    } catch (err) {
+        fresh.applied = false;
+        fresh.reason = `could not turn it on (${firstLine(err)})`;
+        log(`capture: new encoder for each size not applied: ${fresh.reason}`);
+    }
+}
+
+/**
  * Turns on what capture-flags.json asks for. Never throws, and nothing here is a boot problem (state.errors would make the
  * updater roll a good version back): a broken file only means the option stays off, and that is logged.
  */
@@ -471,7 +514,9 @@ function applyCaptureFlags() {
         av1Applied: null,
         // "Som da tela pelo Chromium": asked = the file asked for it at this start; applied = both features were in
         // disable-features at app ready (null = not asked for); disableFeatures = the final value
-        screenAudioInChromium: { asked: false, applied: null, disableFeatures: null, reason: null }
+        screenAudioInChromium: { asked: false, applied: null, disableFeatures: null, reason: null },
+        // a new encoder for each picture size (applyFreshEncoder): the same four fields; asked = Windows, without the way out
+        freshEncoder: { asked: false, applied: null, disableFeatures: null, reason: null }
     };
     state.capture = capture;
     try {
@@ -481,6 +526,7 @@ function applyCaptureFlags() {
         } catch (err) {
             if (err?.code !== "ENOENT") capture.reason = `capture-flags.json ignored (${firstLine(err)})`;
         }
+        applyFreshEncoder(capture.freshEncoder, flags);
         capture.wgcTexture = flags?.wgcTexture === true;
         capture.av1HwEncode = flags?.av1HwEncode === true;
         capture.screenAudioInChromium.asked = flags?.screenAudioInChromium === true;

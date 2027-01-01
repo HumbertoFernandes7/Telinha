@@ -32,6 +32,7 @@ import {
 import { getLocalCaps } from "./codec";
 import { rt, setLastError } from "./context";
 import { scaledSize } from "./quality/levels";
+import { TRACE_LINE_RE } from "./sendTrace";
 import { STATS_LINE_RE } from "./statsLog";
 import { connectionInfo, RENEGOTIATE_MS, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
 
@@ -76,7 +77,7 @@ async function watcher(name: string, opts: { hw?: boolean; stats?: StatsEntry[];
 const codecOf = (v: TestViewer) => v.sender.encoding.codec;
 
 /** Linhas do log sobre este espectador, sem as de estatisticas a cada 10 s (statsLog.ts, testadas a parte). */
-const about = (lines: string[], v: TestViewer) => lines.filter(l => l.includes(v.label) && !STATS_LINE_RE.test(l));
+const about = (lines: string[], v: TestViewer) => lines.filter(l => l.includes(v.label) && !STATS_LINE_RE.test(l) && !TRACE_LINE_RE.test(l));
 
 before(async () => {
     rig = createRig({

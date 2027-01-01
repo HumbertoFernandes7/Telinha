@@ -433,6 +433,8 @@ interface ViewerState {
     changeWhy: string | null;
     /** performance.now() da ultima troca de degrau deste envio (noteLevels); null = nunca trocou */
     levelChangedAt: number | null;
+    /** o motivo curto dela, ex.: "banda: estável" */
+    levelWhy: string | null;
 }
 
 type Active = ViewerState & { metrics: WindowMetrics; };
@@ -523,9 +525,10 @@ export class QualityController {
         return v ? meet(this.global, v.bwLevel) : this.global;
     }
 
-    /** So diagnostico: o degrau do espectador e quando (performance.now()) ele trocou pela ultima vez (null = nunca trocou). */
-    levelInfo(peerId: PeerId): { level: QualityLevel; changedAt: number | null; } {
-        return { level: this.levelFor(peerId), changedAt: this.viewers.get(peerId)?.levelChangedAt ?? null };
+    /** So diagnostico: o degrau do espectador, quando (performance.now()) ele trocou pela ultima vez e por que (null = nunca trocou). */
+    levelInfo(peerId: PeerId): { level: QualityLevel; changedAt: number | null; why: string | null; } {
+        const v = this.viewers.get(peerId);
+        return { level: this.levelFor(peerId), changedAt: v?.levelChangedAt ?? null, why: v?.levelWhy ?? null };
     }
 
     /**
@@ -540,7 +543,7 @@ export class QualityController {
         this.viewers.set(peerId, {
             peerId, ready: false, readyAt: Infinity, ignoreUntil: now + WARMUP_MS, prev: null, metrics: null, fresh: false,
             bwLevel: this.top, bwHeld: false, bwHold: newHold(now, BW_HOLD), net: newNet(), applied: null, applying: false, resized: false, expectGpu: gpu,
-            log: new SenderLog(now), changeWhy: null, levelChangedAt: null
+            log: new SenderLog(now), changeWhy: null, levelChangedAt: null, levelWhy: null
         });
         if (this.deps.enabled()) {
             const before = this.global;
@@ -704,9 +707,13 @@ export class QualityController {
         const now = performance.now();
         for (const v of this.viewers.values()) {
             guardStatsLog(() => {
-                const changed = v.log.trackLevel(this.levelFor(v.peerId), now, v.changeWhy);
+                const why = v.changeWhy;
+                const changed = v.log.trackLevel(this.levelFor(v.peerId), now, why);
                 v.changeWhy = null;
-                if (changed) v.levelChangedAt = now;
+                if (changed) {
+                    v.levelChangedAt = now;
+                    v.levelWhy = why;
+                }
                 const line = changed && v.prev && v.log.line(v.prev, this.deps.label(v.peerId), this.levelsOf(v), true);
                 if (line) log.info(line);
             });

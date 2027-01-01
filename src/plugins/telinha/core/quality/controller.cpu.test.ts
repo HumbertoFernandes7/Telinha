@@ -67,11 +67,12 @@ describe("CPU: o encoder nao mantem o fps da fonte", () => {
         const h = qualityHarness(clock, { A: new EncoderSim(SHORT) });
         await h.join("A");
         await h.runUntil(6000);
-        assert.deepEqual(h.controller.levelInfo("A"), { level: "1080p60", changedAt: null });
+        assert.deepEqual(h.controller.levelInfo("A"), { level: "1080p60", changedAt: null, why: null });
         await h.runUntil(8000);
         const info = h.controller.levelInfo("A");
         assert.equal(info.level, "720p60");
         assert.equal(typeof info.changedAt, "number");
+        assert.equal(info.why, "CPU");
         assert.equal(h.controller.levelInfo("nao-existe").changedAt, null);
     });
 
