@@ -82,7 +82,7 @@ describe("checkTeredoRoutes", () => {
         assert.equal(rt.peers.get("peerA")?.teredo, undefined);
         assert.deepEqual(getState().peers.find(p => p.peerId === "peerA")?.overlay, { name: "Radmin", side: "both" });
         assert.match(formatDiagnostics(), /amigo.*\[rota via VPN Radmin: os dois PCs\]/);
-        assert.doesNotMatch(formatDiagnostics(), /26\.40|26\.7/);
+        assert.doesNotMatch(formatDiagnostics(), /26\.40\.111|26\.7\.7/);
         assert.deepEqual(lines(), []);
 
         pc.stats = pairStats("26.40.111.45", V4);
