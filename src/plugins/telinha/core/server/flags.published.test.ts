@@ -17,4 +17,7 @@ test("um endereco publicado inteiro", async () => {
     const { parseServerAddress, PROJECT_SERVER, serverAddressInUse } = await import("./flags");
     assert.equal(parseServerAddress(PROJECT_SERVER)?.kind, "relay", PROJECT_SERVER);
     assert.equal(serverAddressInUse("  "), PROJECT_SERVER);
+    // o que a versao de teste deixou no campo nao vale aqui
+    assert.equal(serverAddressInUse(" http://127.0.0.1:8787#umTokenDeTeste "), PROJECT_SERVER);
+    assert.equal(serverAddressInUse("TL1-torto"), "TL1-torto");
 });

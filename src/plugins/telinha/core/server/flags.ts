@@ -41,5 +41,9 @@ declare const TELINHA_PROJECT_SERVER: string | undefined;
  */
 export const PROJECT_SERVER: string = typeof TELINHA_PROJECT_SERVER === "undefined" ? "TL1-ib2__j02dvFsmwONpg5reH3--MPpXBqlH8kR7G9g3myMuBKR" : TELINHA_PROJECT_SERVER;
 
-/** O endereco que vale: o salvo (liveServerAddress: so o que foi colado ou entregue) ou, sem ele, o do servidor do Telinha. */
-export const serverAddressInUse = (saved: string) => saved.trim() || PROJECT_SERVER;
+/**
+ * O endereco que vale: o salvo (liveServerAddress: so o que foi colado ou entregue) ou, sem ele, o do servidor do Telinha. O do
+ * tunel, que ficou no campo de quem usou a versao de teste, e como nenhum: sem isto ele veria "não é válido" ate apagar.
+ */
+export const serverAddressInUse = (saved: string) =>
+    !TEST_SERVER && TUNNEL_ADDRESS_RE.test(saved.trim()) ? PROJECT_SERVER : saved.trim() || PROJECT_SERVER;
