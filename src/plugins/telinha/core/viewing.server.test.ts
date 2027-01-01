@@ -478,6 +478,42 @@ describe("cair e voltar", () => {
         }
     });
 
+    test("{ op: \"server\" } de novo zera a contagem: a falha seguinte espera 1 s, nao 3", async t => {
+        const { clock, pc } = await playing(t);
+        await clock.tickAsync(5000);
+        // uma tentativa ja contada
+        pc.setConnectionState("failed");
+        serverReply();
+        await nextOffer(clock, 2);
+        await refuse("wait");
+        await clock.tickAsync(1000, 50);
+        await nextOffer(clock, 3);
+    });
+
+    test("voltar sozinha zera a contagem: cair de novo espera 1 s, nao 3", async t => {
+        const { clock, pc } = await playing(t);
+        await clock.tickAsync(5000);
+        pc.setConnectionState("failed");
+        pc.setConnectionState("connected");
+        pc.setConnectionState("failed");
+        await clock.tickAsync(1000, 50);
+        await nextOffer(clock, 2);
+    });
+
+    test("a imagem cai com a oferta nova ja no ar: nao abre uma terceira por cima", async t => {
+        const { clock, pc } = await playing(t);
+        await clock.tickAsync(5000);
+        serverReply();
+        const second = await nextOffer(clock, 2);
+        pc.setConnectionState("failed");
+        await clock.tickAsync(5000, 50);
+        assert.equal(ServerPc.all().length, 2);
+        await answer();
+        second.play();
+        await clock.tickAsync(150, 50);
+        assert.ok(ServerPc.open().length === 1 && ServerPc.open()[0] === second);
+    });
+
     test("conectou de novo mas a imagem nao veio em 15 s: outra tentativa", async t => {
         const { clock, pc } = await playing(t);
         pc.setConnectionState("failed");
@@ -573,6 +609,26 @@ describe("respostas", () => {
         assert.equal(pc.descriptionCalls.length, 1);
         await clock.tickAsync(1000);
         await nextOffer(clock, 2);
+    });
+
+    test("resposta velha com a conexao nova ainda sendo montada: nao entra nela", async t => {
+        const { clock, pc } = await playing(t);
+        ServerPc.gathering = "gathering";
+        pc.setConnectionState("failed");
+        await clock.tickAsync(1001, 50);
+        const second = await eventually(() => ServerPc.all().length === 2 && last().localDescription && last());
+        assert.equal(offers().length, 1);
+        // a ultima oferta mandada ainda e a 1, mas a conexao em andamento ja e outra
+        await answer();
+        assert.equal(second.descriptionCalls.length, 1, "so a oferta local");
+        await refuse("wait");
+        assert.notEqual(second.connectionState, "closed");
+        await clock.tickAsync(2000, 50);
+        assert.equal(offers().length, 2);
+        await answer();
+        second.play();
+        await clock.tickAsync(150, 50);
+        assert.ok(ServerPc.open().length === 1 && ServerPc.open()[0] === second);
     });
 
     test("sem resposta em 20 s: avisa, para e fecha", async t => {
@@ -779,6 +835,57 @@ describe("fim", () => {
         unwatch(PEER);
         await clock.tickAsync(5000);
         assert.equal(ServerPc.all().length, 1);
+    });
+
+    test("parar com o envio da oferta pendente, que depois falha: nada novo", async t => {
+        const clock = useFakeClock(t);
+        const real = rt.serverAction!;
+        let reject = (_: Error) => { };
+        rt.serverAction = { ...real, send: () => new Promise((_, r) => reject = r) } as typeof rt.serverAction;
+        watch(PEER);
+        serverReply();
+        await clock.tickAsync(1, 1);
+        await eventually(() => ServerPc.all().length === 1);
+        await flushPromises();
+        unwatch(PEER);
+        rt.serverAction = real;
+        reject(new Error("canal fechado"));
+        await clock.tickAsync(60_000, 500);
+        assert.equal(ServerPc.all().length, 1);
+        assert.equal(offers().length, 0);
+    });
+
+    test("parar com a resposta sendo aplicada, que depois falha: nada novo", async t => {
+        const clock = useFakeClock(t);
+        watch(PEER);
+        serverReply();
+        const pc = await nextOffer(clock, 1);
+        let reject = (_: Error) => { };
+        pc.setRemoteDescriptionImpl = () => new Promise((_, r) => reject = r);
+        await answer();
+        unwatch(PEER);
+        reject(new DOMException("closed", "InvalidStateError"));
+        await clock.tickAsync(60_000, 500);
+        assert.equal(ServerPc.all().length, 1);
+        assert.equal(offers().length, 1);
+    });
+
+    test("expulso com a leitura do 1o quadro pendente: a sessao nao volta a ter imagem", async t => {
+        const clock = useFakeClock(t);
+        watch(PEER);
+        serverReply();
+        const pc = await nextOffer(clock, 1);
+        let release = () => { };
+        const real = pc.receiver.getStats.bind(pc.receiver);
+        pc.receiver.stats = videoReceiverStats({ framesDecoded: 30, mimeType: "video/H265" });
+        pc.receiver.getStats = () => new Promise(r => release = () => r(real() as never));
+        await answer();
+        onWatchReply(PEER, { op: "denied", reason: "kicked" });
+        release();
+        await clock.tickAsync(1000, 50);
+        const v = await viewerOf(PEER);
+        assert.equal(v?.status, "error");
+        assert.ok(!v?.stream);
     });
 
     test("tentar de novo depois do aviso de 45 s: para a anterior antes de pedir", async t => {
