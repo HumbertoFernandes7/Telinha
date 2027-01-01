@@ -29,7 +29,7 @@ import { getEventLog, getState } from "@plugins/telinha/store";
 import type { StreamOptions } from "@plugins/telinha/types";
 import { installWebAudio } from "@test/fakes/audio";
 import { eventually } from "@test/fakes/clock";
-import { dataStoreData, FRIEND_ID, ME_ID, OTHER_ID, pluginSettings } from "@test/fakes/vencord";
+import { dataStoreData, FRIEND_ID, makeUser, ME_ID, OTHER_ID, pluginSettings, UserStore } from "@test/fakes/vencord";
 import { FakeRTCPeerConnection } from "@test/fakes/webrtc";
 import { envelope, FakeLiveRelay } from "@test/helpers/live-relay";
 import {
@@ -49,6 +49,7 @@ const LATE_ENDED = "O servidor da live não voltou em 2 minutos e a transmissão
 const RETRYING = "A conexão com o servidor caiu. Tentando de novo…";
 const REOPENING = "Reconectando ao servidor da live…";
 const OTHER_LIVE = "fedcba9876543210";
+const DIRECT = " Clique em Transmitir para mandar direto do seu PC.";
 
 const ready = (over: Partial<EventOf<"ready">> = {}): LiveEvent => ({
     ev: "ready", gpu: "AMD Radeon RX 7800 XT", encoder: "AMDh265Encoder", encoderRefused: "", srcW: 2560, srcH: 1440, w: 1920, h: 1080,
@@ -420,7 +421,7 @@ describe("transmitir pelo servidor", () => {
     });
 
     test("servidor ocupado ou que recusa: nada a encerrar la", async () => {
-        for (const [motivo, text] of [["ocupado", SERVER_START_ERRORS.busy], ["versao", SERVER_START_ERRORS.noReply]]) {
+        for (const [motivo, text] of [["ocupado", SERVER_START_ERRORS.busy], ["versao", "Atualize o Telinha para usar o servidor." + DIRECT]]) {
             server.refuse = { iniciar: motivo };
             assert.equal(await failedStart(), text);
             await turns();
@@ -1579,9 +1580,18 @@ describe("transmitir pelo servidor", () => {
 
         test("o servidor recusa a pessoa: nao comeca, e nao ha live a encerrar la", async () => {
             relay.reply = { v: 1, op: "erro", motivo: "naoLiberado" };
-            assert.equal(await failedStart(), SERVER_START_ERRORS.noReply);
+            assert.equal(await failedStart(), "Você não está mais liberado neste servidor." + DIRECT);
             await turns();
             assert.deepEqual([relay.asked.length, pcs()[0].connectionState], [1, "closed"]);
+            assertNothingLeft();
+        });
+
+        test("outra pessoa entrou entre a resposta e o clique: o erro diz quem e, e a live dela fica la", async () => {
+            UserStore.addUsers(makeUser(OTHER_ID, "caio", { globalName: "Caio" }));
+            relay.answer = ({ n }) => ({ v: 1, n, op: "erro", motivo: "ocupado", quem: OTHER_ID });
+            assert.equal(await failedStart(), "Servidor ocupado: Caio está transmitindo." + DIRECT);
+            await turns();
+            assert.deepEqual(server.ops(), [], "nada a encerrar");
             assertNothingLeft();
         });
 

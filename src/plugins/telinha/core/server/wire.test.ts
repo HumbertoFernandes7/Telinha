@@ -28,7 +28,7 @@ import { FRIEND_ID, joinVoice, OTHER_ID, pluginSettings, RelationshipStore, VOIC
 import { DEFAULT_VIDEO_CODECS, installWebRtc, rtpCapabilities, type WebRtcEnv } from "@test/fakes/webrtc";
 import { hello, logged, logMark, macrotask, presence } from "@test/helpers/wpa-session";
 
-import { SERVER_OFFER_INTERVAL_MS, setServerHandlers } from "./wire";
+import { checkEarlyAddresses, SERVER_OFFER_INTERVAL_MS, setServerHandlers } from "./wire";
 
 const LIVE = "0123456789abcdef";
 const OTHER_LIVE = "fedcba9876543210";
@@ -260,6 +260,46 @@ describe("dentro da sala", () => {
         } finally {
             RelationshipStore.isFriend = isFriend;
         }
+    });
+
+    test("endereco antes da prova do dono: espera, e vale quando ele e amigo com a identidade verificada; o de quem nao prova, nunca", () => {
+        const amigo = rt.peers.get("peerAmigo1")!;
+        const outro = rt.peers.get("peerOutro1")!;
+        amigo.identity = "pending";
+        outro.identity = "invalid";
+        for (const peerId of ["peerAmigo1", "peerAmigo1", "peerOutro1"]) room.receive(ACTION_SERVER, { op: "address", address: ADDRESS }, peerId);
+        checkEarlyAddresses();
+        amigo.identity = "unverified";
+        checkEarlyAddresses();
+        assert.deepEqual(received, []);
+        amigo.identity = "verified";
+        amigo.admitted = false;
+        checkEarlyAddresses();
+        amigo.admitted = true;
+        assert.deepEqual(received, [], "nao admitido");
+        checkEarlyAddresses();
+        checkEarlyAddresses();
+        assert.deepEqual(received.splice(0), [["peerAmigo1", "address"]], "uma vez so");
+
+        outro.identity = "verified";
+        checkEarlyAddresses();
+        assert.deepEqual(received, [], "verificado, mas nao e amigo");
+        const { isFriend } = RelationshipStore;
+        RelationshipStore.isFriend = () => true;
+        try {
+            checkEarlyAddresses();
+            assert.deepEqual(received.splice(0), [["peerOutro1", "address"]], "viraram amigos no meio da call");
+        } finally {
+            RelationshipStore.isFriend = isFriend;
+        }
+
+        // o que esperava ja foi passado por outro mais novo
+        amigo.identity = "pending";
+        room.receive(ACTION_SERVER, { op: "address", address: ADDRESS }, "peerAmigo1");
+        amigo.identity = "verified";
+        room.receive(ACTION_SERVER, { op: "address", address: ADDRESS }, "peerAmigo1");
+        checkEarlyAddresses();
+        assert.deepEqual(received.splice(0), [["peerAmigo1", "address"]]);
     });
 
     test("mensagem torta, peer nao admitido ou handler que lanca: nada sai do handler", async () => {

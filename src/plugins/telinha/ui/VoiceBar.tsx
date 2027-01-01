@@ -18,6 +18,7 @@
 //   ⚠ <capture warning>                     black image / frozen window (clears itself)
 //   [ Parar transmissão ]
 //   ◉ Ana está transmitindo · Assistir      someone else streams (1 → opens it, 2+ → list)
+//   Humberto liberou você no servidor…  Ligar  Agora não   a server owner allowed you (core/server/owner.ts; until answered)
 //   Autorize o Telinha no Discord…  Autorizar ×   Discord identity not authorized (only with a Client ID)
 //   ⚠ <last error>  ×                       core reported an error
 
@@ -25,6 +26,8 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import { changeStreamQuality, clearLastError, stopStreaming } from "@plugins/telinha/actions";
 import { ACCESS_LABEL } from "@plugins/telinha/core/access";
 import { qualityLabel } from "@plugins/telinha/core/quality/choice";
+import { answerServerInvite, pendingServerInvite } from "@plugins/telinha/core/server/owner";
+import { settings } from "@plugins/telinha/settings";
 import { useTelinhaState } from "@plugins/telinha/store";
 import type { AccessMode, Quality, QualityReason } from "@plugins/telinha/types";
 import { SelectedChannelStore, showToast, Tooltip, useRef, useState, useStateFromStores } from "@webpack/common";
@@ -95,6 +98,29 @@ function LiveQuality({ quality, sizeNote, lock }: { quality: Quality; sizeNote?:
             </span>
             <span className={cl("bar-row-action")}>Mudar</span>
         </button>
+    );
+}
+
+/**
+ * "Humberto liberou você no servidor de live dele  Ligar  Agora não": the address is already saved; Ligar turns the option
+ * on (if it already is, there is only "Entendi"). The name is the verified account's, never what the message says.
+ */
+function ServerInvite() {
+    const { liveServer } = settings.use(["liveServer", "liveServerAddress", "liveServerInfo"]);
+    const owner = pendingServerInvite();
+    if (!owner) return null;
+
+    const name = displayName(owner.id, owner.nome);
+    return (
+        <div
+            className={cl("bar-request", "bar-invite")}
+            role="status"
+            title={`Aparece "Enviar por" na tela de transmitir. Pelo servidor, a imagem sai uma vez só do seu PC. O aparelho de ${name} repassa e consegue ver a imagem.`}
+        >
+            <span className={cl("bar-row-text")}>{name} liberou você no servidor de live dele</span>
+            {!liveServer && <button className={cl("bar-request-btn", "bar-request-allow")} onClick={() => settings.store.liveServer = true}>Ligar</button>}
+            <button className={cl("bar-request-btn")} onClick={answerServerInvite}>{liveServer ? "Entendi" : "Agora não"}</button>
+        </div>
     );
 }
 
@@ -233,6 +259,8 @@ function VoiceBarInner() {
                 )}
 
             {streamersRow}
+
+            <ServerInvite />
 
             <IdentityBanner />
 

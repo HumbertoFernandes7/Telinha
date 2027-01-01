@@ -29,7 +29,8 @@ import { getNativeOrNull } from "./nativeApi";
 import { getPeerConnectionClass, setPcHooks } from "./peerConnection";
 import { computeAdmitted, me, selfHello, sendPresence } from "./presence";
 import { SERVER_SEND_RELEASED, TEST_SERVER } from "./server/flags";
-import { canReceiveServerLive, receiveServerMessage, receiveServerWatchReply } from "./server/wire";
+import { deliverServerAddress } from "./server/owner";
+import { canReceiveServerLive, checkEarlyAddresses, receiveServerMessage, receiveServerWatchReply } from "./server/wire";
 import * as streaming from "./streaming";
 import { startLocalCaps } from "./stuckEncoder";
 import { checkTeredoRoutes, TEREDO_CHECK_MS } from "./teredoWatch";
@@ -726,6 +727,8 @@ function tick() {
     diag.tickDiagShare();
     if (tickCount % 2 === 0) viewing.sampleStats();
     if (rt.room && tickCount % (TEREDO_CHECK_MS / 1000) === 0) void checkTeredoRoutes();
+    checkEarlyAddresses();
+    deliverServerAddress();
 }
 
 function peerIdOfPc(pc: RTCPeerConnection): PeerId | null {

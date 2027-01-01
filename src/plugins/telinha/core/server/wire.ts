@@ -30,6 +30,8 @@ export interface ServerHandlers {
 let handlers: ServerHandlers = {};
 /** ultima oferta aceita de cada conexao (a entrada some quando ela sai da sala) */
 const lastOffer = new WeakMap<PeerEntry, { live: string; n: number; at: number; }>();
+/** o endereco que chegou antes de a identidade do dono ser conferida (ou da amizade): ele o manda uma vez so por conexao */
+const earlyAddress = new WeakMap<PeerEntry, ServerViewerMessage>();
 
 export function setServerHandlers(next: ServerHandlers) {
     handlers = { ...handlers, ...next };
@@ -45,6 +47,19 @@ function isFriend(discordUserId: string): boolean {
         return RelationshipStore?.isFriend?.(discordUserId) === true;
     } catch {
         return false;
+    }
+}
+
+/** Quem controla o servidor ve a tela de quem transmite por ele: o endereco so vale de amigo com a identidade verificada. */
+const canGiveAddress = (entry: PeerEntry) => entry.identity === "verified" && isFriend(entry.hello!.discordUserId);
+
+/** A cada segundo (session.ts): o endereco que chegou cedo vale quando quem o mandou provar quem e. */
+export function checkEarlyAddresses() {
+    for (const entry of rt.peers.values()) {
+        const msg = earlyAddress.get(entry);
+        if (!msg || !entry.admitted || !canGiveAddress(entry)) continue;
+        earlyAddress.delete(entry);
+        handlers.viewer?.(entry.peerId, msg);
     }
 }
 
@@ -75,8 +90,8 @@ export function receiveServerMessage(peerId: PeerId, data: unknown) {
         return;
     }
     if (msg.op === "address") {
-        // quem controla o servidor ve a tela de quem transmite por ele: so amigo com a identidade verificada
-        if (entry.identity !== "verified" || !isFriend(entry.hello.discordUserId)) return;
+        if (!canGiveAddress(entry)) return void earlyAddress.set(entry, msg);
+        earlyAddress.delete(entry);
     } else if (!rt.viewing.has(peerId)) return;
     handlers.viewer?.(peerId, msg);
 }

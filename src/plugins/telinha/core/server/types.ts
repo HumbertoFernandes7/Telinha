@@ -48,7 +48,8 @@ export type LiveCommand =
 
 /** Resposta do servidor a um pedido; "erro" nao chega aqui (vira ServerError). */
 export type ServerReply = { v: 1; n: number; } & (
-    | { op: "estado"; live: string; max: number; tetoKbps: number; }
+    /** `quem`: o ID de quem transmite, so se a live nao for deste PC ("" = o servidor nao diz quem) */
+    | { op: "estado"; live: string; max: number; tetoKbps: number; quem?: string; }
     | { op: "pronto"; rotas: string[]; sid: number; sobe: string; desce: string; salSobe: string; salDesce: string; tetoKbps: number; maxAmigos: number; }
     | { op: "entrou"; amigo: PeerId; resposta: string; }
     | { op: "ok"; }

@@ -41,6 +41,8 @@ export function openTunnelLink(address: ServerAddress): ServerLink | null {
             if (notice?.op === "aviso") for (const cb of listeners) cb(notice);
         }
         if (reply.op === "erro") throw new ServerError(reply.motivo, reply.quem);
+        // o modo de teste nao tem conta: a live que estiver la pode ser de outro PC
+        if (reply.op === "estado" && reply.live) reply.quem = "";
         return reply;
     };
 

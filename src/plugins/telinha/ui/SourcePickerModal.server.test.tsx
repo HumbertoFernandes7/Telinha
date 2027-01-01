@@ -18,14 +18,17 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import { rt } from "@plugins/telinha/core/context";
 import { resetScreenAudioChromiumForTests } from "@plugins/telinha/core/screenAudioChromium";
 import { SERVER_START_ERRORS, setServerLinkOpener } from "@plugins/telinha/core/server/availability";
-import { ServerError, type ServerReply } from "@plugins/telinha/core/server/types";
+import { ServerError, type ServerNotice, type ServerReply } from "@plugins/telinha/core/server/types";
 import { settings } from "@plugins/telinha/settings";
 import { getState, resetState, setState } from "@plugins/telinha/store";
 import type { StreamOptions } from "@plugins/telinha/types";
 import { useFakeClock } from "@test/fakes/clock";
 import { installNative, type NativeEnv } from "@test/fakes/native";
 import { act, cleanup, fireEvent, render, screen, settle } from "@test/fakes/render";
-import { caughtErrors, ME_ID, modals, pluginSettings, resetVencordFakes, SelectedChannelStore, toasts, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
+import {
+    caughtErrors, FRIEND_ID, makeUser, ME_ID, modals, OTHER_ID, pluginSettings, RelationshipStore, resetVencordFakes, SelectedChannelStore, toasts, UserStore,
+    VOICE_CHANNEL_ID, VoiceStateStore
+} from "@test/fakes/vencord";
 import { captureStream, FakeMediaStream } from "@test/fakes/webrtc";
 import { openInHost } from "@test/helpers/wpf-modal";
 
@@ -48,14 +51,20 @@ const SERVER_SUBTITLE = "Escolha o que seus amigos na call vão ver. A imagem va
 const CHECKING = "Conferindo o servidor…";
 const CHOSEN = "A imagem sai uma vez do seu PC e passa pelo servidor.";
 
-const state = (live = ""): ServerReply => ({ v: 1, n: 1, op: "estado", live, max: 5, tetoKbps: 20000 });
+const DIRECT = " Clique em Transmitir para mandar direto do seu PC.";
+
+const LIVE = "0123456789abcdef";
+const state = (live = "", quem?: string): ServerReply => ({ v: 1, n: 1, op: "estado", live, max: 5, tetoKbps: 20000, quem });
+const busy = (quem: string) => state(LIVE, quem);
 
 describe("Enviar por", () => {
     let native: NativeEnv;
     let opened: number;
     let closed: number;
+    let asked: number;
     let reply: (r: ServerReply) => void;
     let fail: (e: Error) => void;
+    let notify: (n: ServerNotice) => void;
     let open: typeof import("./SourcePickerModal").openSourcePicker;
     const userAgent = Object.getOwnPropertyDescriptor(navigator, "userAgent");
     const setUserAgent = (value: string) => Object.defineProperty(navigator, "userAgent", { configurable: true, value });
@@ -80,15 +89,27 @@ describe("Enviar por", () => {
         pluginSettings.load({ liveServer: true, liveServerAddress: ADDRESS });
         started.length = 0;
         startImpl = async () => { };
-        opened = closed = 0;
+        opened = closed = asked = 0;
         setServerLinkOpener(() => {
             opened++;
-            const answer = new Promise<ServerReply>((resolve, reject) => {
-                reply = resolve;
-                fail = reject;
-            });
-            return { ask: () => answer, onNotice: () => () => { }, close: () => void closed++ };
+            return {
+                ask: () => {
+                    asked++;
+                    return new Promise<ServerReply>((resolve, reject) => {
+                        reply = resolve;
+                        fail = reject;
+                    });
+                },
+                onNotice: cb => {
+                    notify = cb;
+                    return () => { };
+                },
+                close: () => void closed++
+            };
         });
+        UserStore.addUsers(makeUser(FRIEND_ID, "ana.b", { globalName: "Ana" }), makeUser(OTHER_ID, "caio"));
+        RelationshipStore.setFriends(FRIEND_ID);
+        VoiceStateStore.setUsersInChannel(VOICE_CHANNEL_ID, [ME_ID, OTHER_ID]);
         native = installNative({ listSources: async () => ({ sources: [{ id: "window:1234:0", name: "Jogo", kind: "window" }] }) });
     });
 
@@ -114,6 +135,9 @@ describe("Enviar por", () => {
         await act(async () => r instanceof Error ? fail(r) : reply(r));
         await settle();
     }
+
+    /** O servidor avisa que a live dele mudou. */
+    const changed = (live: string) => act(async () => notify({ v: 1, op: "aviso", que: "mudou", live }));
 
     const transmit = async (modal: Awaited<ReturnType<typeof openPicker>>) => {
         modal.click("Transmitir");
@@ -174,12 +198,31 @@ describe("Enviar por", () => {
         assert.ok(modal.text().includes(CHOSEN));
         assert.ok(modal.text().includes(SERVER_SUBTITLE));
         assert.equal(opened, 1);
-        assert.equal(closed, 1, "o cano fecha depois da resposta");
+    });
+
+    test("com o nome de quem entregou o endereco, a dica diz de quem e o servidor", async () => {
+        settings.store.liveServerInfo = { via: "server", dono: { id: FRIEND_ID, nome: "Humberto", para: ME_ID } };
+        const modal = await openPicker();
+        await answer(state());
+        assert.ok(modal.text().includes("A imagem sai uma vez do seu PC e passa pelo servidor de Humberto."));
+        await transmit(modal);
+        assert.deepEqual(settings.store.liveServerInfo, { via: "server", dono: { id: FRIEND_ID, nome: "Humberto", para: ME_ID } }, "lembrar a escolha nao apaga o dono");
     });
 
     for (const [name, result, hint] of [
-        ["ocupado", state("0123456789abcdef"), "Servidor ocupado."],
-        ["sem resposta", new ServerError("semResposta"), "O servidor não respondeu."]
+        ["ocupado por um amigo", busy(FRIEND_ID), "Servidor ocupado: Ana está transmitindo."],
+        ["ocupado por alguem da call", busy(OTHER_ID), "Servidor ocupado: caio está transmitindo."],
+        ["ocupado por um desconhecido", busy("999999999999999999"), "Servidor ocupado: outra pessoa está transmitindo."],
+        ["ocupado por voce em outro PC", busy(ME_ID), "Servidor ocupado: você já transmite por ele em outro PC."],
+        ["sem resposta", new ServerError("semResposta"), "O servidor não respondeu."],
+        ["saiu da lista", new ServerError("naoLiberado"), "Você não está mais liberado neste servidor."],
+        ["sem autorizacao", new ServerError("semProva"), "Autorize o Telinha no Discord para usar o servidor."],
+        ["autorizacao vencida", new ServerError("provaVencida"), "Autorize o Telinha no Discord para usar o servidor."],
+        ["servidor sem as chaves do Discord", new ServerError("semChaves"), "O servidor não conseguiu conferir você agora."],
+        ["relogio errado", new ServerError("relogio"), "O servidor não conseguiu conferir você agora."],
+        ["pedidos demais", new ServerError("muitosPedidos"), "O servidor não conseguiu conferir você agora."],
+        ["prova recusada", new ServerError("provaErrada"), "O servidor não conseguiu conferir você agora."],
+        ["Telinha antigo", new ServerError("versao"), "Atualize o Telinha para usar o servidor."]
     ] as const) {
         test(`${name}: "Pelo servidor" desligado, o campo mostra "Direto" e a escolha salva fica`, async () => {
             settings.store.liveServerInfo = { via: "server" };
@@ -242,7 +285,9 @@ describe("Enviar por", () => {
     });
 
     for (const [name, result, text] of [
-        ["ocupado", state("0123456789abcdef"), SERVER_START_ERRORS.busy],
+        ["ocupado por um desconhecido", busy("999999999999999999"), SERVER_START_ERRORS.busy],
+        ["ocupado por um amigo", busy(FRIEND_ID), "Servidor ocupado: Ana está transmitindo." + DIRECT],
+        ["sem autorizacao", new ServerError("semProva"), "Autorize o Telinha no Discord para usar o servidor." + DIRECT],
         ["sem resposta", new ServerError("semResposta"), SERVER_START_ERRORS.noReply]
     ] as const) {
         test(`clicou esperando e veio ${name}: avisa, nao cai para o direto sozinha e o segundo clique vai direto`, async () => {
@@ -300,22 +345,95 @@ describe("Enviar por", () => {
         });
     }
 
-    test("fechar a tela antes da resposta fecha o cano", async () => {
+    for (const when of ["antes", "depois"]) {
+        test(`fechar a tela ${when} da resposta fecha o cano; ate ai ele fica aberto`, async () => {
+            const modal = await openPicker();
+            if (when === "depois") await answer(state());
+            assert.equal(closed, 0);
+            modal.click("Cancelar");
+            await settle();
+            assert.deepEqual([opened, closed], [1, 1]);
+        });
+    }
+
+    test("livre, ocupado e livre de novo com a tela aberta: acompanha sozinha, no mesmo cano, e volta a escolha", async () => {
         const modal = await openPicker();
-        assert.equal(closed, 0);
-        modal.click("Cancelar");
-        await settle();
-        assert.equal(closed, 1);
+        await answer(state());
+        choose("server");
+
+        await changed(LIVE);
+        assert.ok(modal.text().includes(CHOSEN), "a resposta de antes fica ate a nova chegar");
+        await answer(busy(FRIEND_ID));
+        assert.ok(modal.text().includes("Servidor ocupado: Ana está transmitindo."));
+        assert.deepEqual([serverOption().disabled, viaSelect()!.value], [true, "direct"]);
+
+        await changed("");
+        await answer(state());
+        assert.ok(modal.text().includes(CHOSEN));
+        assert.deepEqual([serverOption().disabled, viaSelect()!.value], [false, "server"]);
+        assert.deepEqual([opened, asked], [1, 3]);
+        await transmit(modal);
+        assert.equal(started[0].via, "server");
     });
 
-    for (const [name, result] of [["ocupado", state("0123456789abcdef")], ["sem resposta", new ServerError("semResposta")]] as const) {
+    test("dois avisos seguidos com as respostas trocadas: vale a do ultimo", async () => {
+        const modal = await openPicker();
+        await answer(state());
+        await changed(LIVE);
+        const first = reply;
+        await changed("");
+        await answer(state());
+        await act(async () => first(busy(FRIEND_ID)));
+        await settle();
+        assert.ok(!modal.text().includes("ocupado"));
+    });
+
+    test("outro aviso do servidor nao pergunta nada", async () => {
+        await openPicker();
+        await answer(state());
+        await act(async () => notify({ v: 1, op: "aviso", que: "amigoEntrou", amigo: "peerA" }));
+        assert.equal(asked, 1);
+    });
+
+    test("ficou ocupado e o clique veio antes da resposta: diz quem ocupa, sem chegar a comecar", async () => {
+        const modal = await openPicker();
+        await answer(state());
+        choose("server");
+        await changed(LIVE);
+        await transmit(modal);
+        assert.equal(started.length, 0, "espera a resposta nova");
+        await answer(busy(FRIEND_ID));
+        assert.equal(modal.notice(), "Não foi possível começar a transmissão: Servidor ocupado: Ana está transmitindo." + DIRECT);
+        assert.equal(started.length, 0);
+        assert.equal(viaSelect()!.value, "direct");
+    });
+
+    test("a propria live comecando tambem muda o servidor: a tela nao diz que ele esta ocupado", async () => {
+        let begin!: () => void;
+        startImpl = () => new Promise<void>(resolve => {
+            begin = resolve;
+        });
+        const modal = await openPicker();
+        await answer(state());
+        choose("server");
+        await transmit(modal);
+        await changed(LIVE);
+        await answer(state(LIVE));
+        assert.ok(modal.text().includes(CHOSEN));
+        assert.equal(viaSelect()!.value, "server");
+        await act(async () => begin());
+        await settle();
+        assert.equal(modals.list().length, 0);
+    });
+
+    for (const [name, result] of [["ocupado", busy(FRIEND_ID)], ["sem resposta", new ServerError("semResposta")]] as const) {
         test(`${name}: "Atualizar lista" pergunta de novo`, async () => {
             settings.store.liveServerInfo = { via: "server" };
             const modal = await openPicker();
             await answer(result);
             modal.click("Atualizar lista");
             await settle();
-            assert.equal(opened, 2);
+            assert.deepEqual([opened, asked], [1, 2], "no mesmo cano: outro gastaria a cota de pedidos da pessoa no servidor");
             assert.ok(modal.text().includes(CHECKING));
             await answer(state());
             assert.equal(serverOption().disabled, false);
@@ -328,7 +446,7 @@ describe("Enviar por", () => {
         await answer(state());
         modal.click("Atualizar lista");
         await settle();
-        assert.equal(opened, 1);
+        assert.equal(asked, 1);
     });
 
     test("trocar o campo apaga o aviso de erro", async () => {

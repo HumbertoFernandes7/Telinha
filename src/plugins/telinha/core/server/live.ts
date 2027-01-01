@@ -25,7 +25,7 @@ import { type ServerErrorReason, type ServerViewerMessage, STREAM_KIND_AUDIO, ty
 import { settings } from "@plugins/telinha/settings";
 import type { CaptureSource, PeerId, Quality } from "@plugins/telinha/types";
 
-import { openServerLink, SERVER_START_ERRORS, serverSendSupported } from "./availability";
+import { openServerLink, SERVER_START_ERRORS, serverSendSupported, serverStartError } from "./availability";
 import { SERVER_KBPS } from "./rates";
 import { type LiveEvent, ServerError, type ServerLink, type ServerLive, type ServerMotivo, type ServerNotice, type ServerOffer, type ServerReply } from "./types";
 import { setServerHandlers } from "./wire";
@@ -287,7 +287,7 @@ class ProgramLive implements ServerLive {
     private startErrorText(e: unknown): string {
         if (e instanceof StartError) return e.message;
         log.warn(`A live pelo servidor não abriu: ${errorText(e)}`);
-        if (e instanceof ServerError) return e.motivo === "ocupado" ? SERVER_START_ERRORS.busy : SERVER_START_ERRORS.noReply;
+        if (e instanceof ServerError) return serverStartError(e);
         return SERVER_START_ERRORS.failed;
     }
 

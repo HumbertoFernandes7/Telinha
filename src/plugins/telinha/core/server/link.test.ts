@@ -60,6 +60,14 @@ describe("cano pelo tunel de teste", () => {
         await assert.rejects(link.ask("iniciar"), e => refusedWith("ocupado")(e) && (e as ServerError).quem === "111");
     });
 
+    test("\"estado\" com live: conta como de outra pessoa, porque o modo de teste nao diz de quem e; sem live, nao ha quem", async () => {
+        const state = { v: 1, op: "estado", max: 5, tetoKbps: 20_000 };
+        for (const [live, more] of [["0123456789abcdef", { quem: "" }], ["", {}]] as const) {
+            server = ({ n }) => ({ ...state, n, live });
+            assert.deepEqual(await link.ask("estado"), { ...state, n: asked.length, live, ...more });
+        }
+    });
+
     test("fora do ar, HTTP diferente de 200, texto solto, outro n ou outra versao: sem resposta, e o log nao leva o token", async () => {
         const replies: ((r: any) => unknown)[] = [
             () => Promise.reject(new Error("connect ECONNREFUSED")), () => 401, () => "<html>", () => null, ({ n }) => ({ v: 1, n: n + 1, op: "ok" }),

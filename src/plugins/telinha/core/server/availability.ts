@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// A live pelo servidor antes de começar: ela existe neste PC? O servidor esta livre? (ui/SourcePickerModal.tsx)
+// A live pelo servidor antes de começar: ela existe neste PC? O servidor esta livre? E o que dizer quando nao da
+// (ui/SourcePickerModal.tsx e live.ts).
+
+import { RelationshipStore, SelectedChannelStore, UserStore, VoiceStateStore } from "@webpack/common";
 
 import { parseServerAddress, SERVER_SEND_RELEASED, type ServerAddress, TEST_SERVER } from "./flags";
 import { ServerError, type ServerLink } from "./types";
@@ -13,7 +16,8 @@ import { ServerError, type ServerLink } from "./types";
 export const ANSWER_TIMEOUT_MS = 8000;
 
 export type ServerVia = "direct" | "server";
-export type ServerAnswer = "free" | "busy" | "noReply";
+/** livre, ou o que impede */
+export type ServerAnswer = "free" | ServerError;
 
 /** Os erros de comecar pelo servidor, como saem na tela depois de "Não foi possível começar a transmissão: ". */
 export const SERVER_START_ERRORS = {
@@ -43,7 +47,7 @@ export function openServerLink(enabled: boolean, addressText: string): ServerLin
     return address && opener ? opener(address) : null;
 }
 
-/** Pergunta se o servidor esta livre e fecha o cano. Nunca rejeita; responde em ate ANSWER_TIMEOUT_MS. */
+/** Pergunta se o servidor esta livre. Nunca rejeita; responde em ate ANSWER_TIMEOUT_MS. */
 export async function askAvailability(link: ServerLink): Promise<ServerAnswer> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
@@ -51,12 +55,49 @@ export async function askAvailability(link: ServerLink): Promise<ServerAnswer> {
     });
     try {
         const reply = await Promise.race([link.ask("estado", {}, ANSWER_TIMEOUT_MS), late]);
-        if (reply.op === "estado") return reply.live ? "busy" : "free";
+        // sem `quem`, a live que esta la e deste PC (sobrou de antes, ou esta comecando agora): o "iniciar" toma o lugar dela
+        if (reply.op === "estado") return reply.quem === undefined ? "free" : new ServerError("ocupado", reply.quem);
     } catch (e) {
-        if (e instanceof ServerError && e.motivo === "ocupado") return "busy";
+        if (e instanceof ServerError) return e;
     } finally {
         clearTimeout(timer);
-        link.close();
     }
-    return "noReply";
+    return new ServerError("semResposta");
+}
+
+/** Quem esta com o servidor, se for alguem que esta pessoa conhece (amigo ou alguem da call); senao, null. */
+function occupant(userId = ""): string | null {
+    if (userId === UserStore.getCurrentUser()?.id) return "você já transmite por ele em outro PC.";
+    const channelId = SelectedChannelStore.getVoiceChannelId();
+    const inCall = channelId != null && Object.hasOwn(VoiceStateStore.getVoiceStatesForChannel(channelId) ?? {}, userId);
+    const user = inCall || RelationshipStore.isFriend(userId) ? UserStore.getUser(userId) : undefined;
+    return user ? `${user.globalName || user.username} está transmitindo.` : null;
+}
+
+/** Por que nao da para transmitir pelo servidor agora: a dica de "Enviar por". */
+export function serverProblem({ motivo, quem }: ServerError): string {
+    switch (motivo) {
+        case "ocupado":
+            return `Servidor ocupado: ${occupant(quem) ?? "outra pessoa está transmitindo."}`;
+        case "naoLiberado":
+            return "Você não está mais liberado neste servidor.";
+        case "semProva":
+        case "provaVencida":
+            return "Autorize o Telinha no Discord para usar o servidor.";
+        case "semChaves":
+        case "relogio":
+        case "muitosPedidos":
+        case "provaErrada":
+            return "O servidor não conseguiu conferir você agora.";
+        case "versao":
+            return "Atualize o Telinha para usar o servidor.";
+        default:
+            return "O servidor não respondeu.";
+    }
+}
+
+/** O mesmo, como erro de comecar. */
+export function serverStartError(e: ServerError): string {
+    if (e.motivo === "ocupado" && !occupant(e.quem)) return SERVER_START_ERRORS.busy;
+    return `${serverProblem(e)} Clique em Transmitir para mandar direto do seu PC.`;
 }

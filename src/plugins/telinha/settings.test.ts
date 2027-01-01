@@ -34,7 +34,7 @@ import { migrateAccessSettings, migrateCodecSettings, migrateGpuCaptureSettings,
 const STORED_KEYS = [
     "groupPassword", "rejectOutsiders", "defaultAccess", "requireVerifiedIdentity", "defaultResolution", "defaultFps", "autoQuality", "jitterCushion",
     "shareAudioByDefault", "playSounds", "codec", "codecStatus", "autoUpdate", "shareDiagnostics", "gpuCapture", "gpuPriorityMode", "captureBoostStatus",
-    "screenAudioChromium", "liveServer", "liveServerAddress", "liveServerInfo"
+    "screenAudioChromium", "liveServer", "liveServerAddress", "liveServerList", "liveServerInfo"
 ];
 
 describe("as opcoes", () => {

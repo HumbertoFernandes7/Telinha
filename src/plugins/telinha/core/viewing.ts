@@ -25,6 +25,7 @@ import { discordHwAccelSetting } from "./hwAccel";
 import { errorText, log, logThrottled } from "./log";
 import { me } from "./presence";
 import { ArrivalTrace } from "./sendTrace";
+import { receiveServerAddress } from "./server/owner";
 import { ServerView } from "./server/watch";
 import { setServerHandlers } from "./server/wire";
 import { emptyReceiverCounters, guardStatsLog, readAudioInbound, readVideoInbound, ReceiverLog, type ReceiverSample } from "./statsLog";
@@ -423,7 +424,14 @@ function onServerReply(peerId: PeerId, msg: ServerViewerMessage) {
     else denied(v, "noh265");
 }
 
-setServerHandlers({ viewer: (peerId, msg) => msg.op === "server" ? onWatchReply(peerId, msg) : onServerReply(peerId, msg) });
+setServerHandlers({
+    viewer(peerId, msg) {
+        if (msg.op === "server") onWatchReply(peerId, msg);
+        // vem do dono do servidor, assistindo ou nao
+        else if (msg.op === "address") receiveServerAddress(peerId, msg.address);
+        else onServerReply(peerId, msg);
+    }
+});
 
 // #endregion
 
