@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -31,9 +30,6 @@ const (
 	maxToken       = 8192
 )
 
-// Provas já conferidas que ficam guardadas: a mesma pessoa religando não gasta outra conta RSA.
-const maxFeitas = 256
-
 var (
 	errSemProva     = errors.New("sem a prova de identidade")
 	errProvaErrada  = errors.New("a prova não é desta pessoa, desta conexão ou do Discord")
@@ -41,6 +37,9 @@ var (
 	errRelogio      = errors.New("a prova é do futuro: o relógio daqui ou o do Discord está errado")
 	errSemChaves    = errors.New("sem a chave do Discord que assinou a prova")
 	errNaoLiberado  = errors.New("a pessoa não está na lista")
+
+	// separada das outras erradas porque o "ligar" não responde a ela: quem inventa provas está sondando
+	errAssinatura = fmt.Errorf("%w: a assinatura não é dele", errProvaErrada)
 )
 
 var (
@@ -74,8 +73,7 @@ func nonceDa(impressao string) string {
 	return base64.RawURLEncoding.EncodeToString(r[:])
 }
 
-// b64 recusa o que o Go deixaria passar: quebra de linha no meio e bits soltos no fim. Senão a mesma prova teria várias
-// escritas, e cada uma custaria uma conta RSA nova.
+// b64 recusa o que o Go deixaria passar: quebra de linha no meio, como no verify.ts, e bits soltos no fim.
 func b64(s string) ([]byte, error) {
 	if s == "" || strings.ContainsAny(s, "\r\n") {
 		return nil, errors.New("base64url inválido")
@@ -103,21 +101,16 @@ type conferente struct {
 	pode   func(id string) bool              // a lista, na hora da pergunta
 	chaves func(kid string) []*rsa.PublicKey // vazio: o Discord não tem essa chave, ou não respondeu
 	agora  func() time.Time
-
-	mu     sync.Mutex
-	feitas map[[sha256.Size]byte]bool // o resumo do token inteiro
-	ordem  [][sha256.Size]byte        // da mais velha para a mais nova
 }
 
 // confere devolve o ID de quem apresentou a prova, se ela vale nesta conexão e a pessoa está na lista. Aprova o mesmo que
 // o verify.ts, mas pergunta do mais barato para o mais caro: a conta RSA é a última.
 //
 // `quem` é o ID que foi anunciado; vazio só quando ninguém anunciou nenhum (ligar). `impressao` vem de impressaoUnica.
-// `cota` é chamada antes de cada conta RSA, e o erro dela sai como veio; nil, sem limite.
 //
 // Quem está fora da lista passa pelas mesmas perguntas, e só ouve errNaoLiberado depois de provar quem é. Responder antes
 // contaria quem está na lista a qualquer um que inventasse um token.
-func (c *conferente) confere(token, quem, impressao string, cota func(id string, liberado bool) error) (string, error) {
+func (c *conferente) confere(token, quem, impressao string) (string, error) {
 	if token == "" {
 		return "", errSemProva
 	}
@@ -148,48 +141,19 @@ func (c *conferente) confere(token, quem, impressao string, cota func(id string,
 		return "", errRelogio
 	}
 
-	resumo := sha256.Sum256([]byte(token))
-	c.mu.Lock()
-	feita := c.feitas[resumo]
-	c.mu.Unlock()
-	if !feita {
-		if cota != nil {
-			if err := cota(id, c.pode(id)); err != nil {
-				return "", err
-			}
-		}
-		kid, _ := cab["kid"].(string)
-		chaves := c.chaves(kid)
-		if len(chaves) == 0 {
-			return "", errSemChaves
-		}
-		assinado := sha256.Sum256([]byte(p[0] + "." + p[1]))
-		if !slices.ContainsFunc(chaves, func(k *rsa.PublicKey) bool {
-			return rsa.VerifyPKCS1v15(k, crypto.SHA256, assinado[:], assinatura) == nil
-		}) {
-			return "", errProvaErrada
-		}
-		c.guarda(resumo)
+	kid, _ := cab["kid"].(string)
+	chaves := c.chaves(kid)
+	if len(chaves) == 0 {
+		return "", errSemChaves
+	}
+	assinado := sha256.Sum256([]byte(p[0] + "." + p[1]))
+	if !slices.ContainsFunc(chaves, func(k *rsa.PublicKey) bool {
+		return rsa.VerifyPKCS1v15(k, crypto.SHA256, assinado[:], assinatura) == nil
+	}) {
+		return "", errAssinatura
 	}
 	if !c.pode(id) { // perguntada aqui no fim: buscar a chave pode levar segundos, e o dono pode ter tirado a pessoa
 		return "", errNaoLiberado
 	}
 	return id, nil
-}
-
-func (c *conferente) guarda(resumo [sha256.Size]byte) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.feitas[resumo] {
-		return // a mesma prova em dois pedidos ao mesmo tempo
-	}
-	if c.feitas == nil {
-		c.feitas = map[[sha256.Size]byte]bool{}
-	}
-	if len(c.ordem) == maxFeitas {
-		delete(c.feitas, c.ordem[0])
-		c.ordem = c.ordem[1:]
-	}
-	c.feitas[resumo] = true
-	c.ordem = append(c.ordem, resumo)
 }

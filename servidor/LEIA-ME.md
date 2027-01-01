@@ -1,8 +1,8 @@
 # Telinha: servidor da live (protótipo)
 
-Recebe **uma** live por WebRTC e repassa para alguns amigos, sem recodificar. Quem transmite manda uma cópia só.
-Protótipo para a rede de casa: a combinação é por HTTP (WHIP para transmitir, WHEP para assistir). O encontro por
-código, pelos relays do Telinha, vem numa etapa seguinte.
+Recebe **uma** live e repassa para alguns amigos, sem recodificar. Quem transmite manda uma cópia só. Ele está na lista do dono
+e chega pelos relays do Telinha, de qualquer lugar. No modo de teste não há lista, e a combinação é por HTTP (WHIP para
+transmitir, WHEP para assistir).
 
 ## Compilar
 
@@ -22,7 +22,8 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../
 ./telinha-servidor -ip 192.168.0.110 -token-arquivo token -modo-teste
 ```
 
-Sem `-modo-teste` só o `/estado` responde: as mensagens, o WHIP, o WHEP e a página não existem.
+Sem `-modo-teste` vale a lista de [quem pode usar](#quem-pode-usar), que precisa estar preparada, e por HTTP só o `/estado`
+responde: as mensagens, o WHIP, o WHEP e a página não existem.
 
 `-ip` é o endereço do aparelho na rede de casa e a única porta de vídeo abre só nele (8788/udp). A combinação fica em
 `127.0.0.1:8787`, que só o próprio aparelho alcança. Para usar do PC, abra um túnel e deixe a janela aberta:
@@ -47,13 +48,15 @@ node teste/ponte.mjs servidor.log ssh -T usuario@192.168.0.110 "./telinha-servid
 | `-stun` | vazio | servidor STUN (`endereço:porta`), para quem assiste de fora de casa |
 | `-http`, `-porta-video` | `127.0.0.1:8787`, 8788 | `0.0.0.0` é recusado; `-` (só com `-modo-teste`) fala pela entrada e saída do programa |
 | `-modo-teste` | desligado | liga as mensagens, o WHIP, o WHEP e a página; exige `-http` em `127.0.0.1` ou `-` |
+| `-dados` | `/var/lib/telinha-servidor` | pasta feita pelo comando `prepara`; não convive com `-modo-teste` |
+| `-relays` | os 8 do Telinha | outros relays Nostr (`wss://`), separados por vírgula; não convive com `-modo-teste` |
 | `-prazo-conectar` | 15s | quanto uma oferta pode demorar a conectar, só com `-modo-teste` (resposta copiada à mão: `180s`) |
 
 O teto de quem transmite é o total, menos uns 10% de cabeçalhos, dividido por quem assiste (3 = 13,6 Mbps, 4 = 10,2). Se
 ficaria abaixo de 8 Mbps, o próximo é recusado. O token também pode vir em `TELINHA_TOKEN`; ele nunca aparece no log.
 
 Com `-stun`, a resposta leva também o endereço público, pela mesma porta UDP: nada se abre no roteador. Não resolve
-roteador com NAT simétrico. Quem está de fora precisa de um STUN do lado dele, e a combinação ainda não chega lá fora.
+roteador com NAT simétrico. Quem está de fora precisa de um STUN do lado dele.
 
 ## Ligado junto com o aparelho
 
@@ -70,18 +73,42 @@ programa para uma pasta do aparelho e rode `sudo sh instalar.sh`. Repetir atuali
 
 Estado: `systemctl status telinha-servidor` e `journalctl -u telinha-servidor`.
 
-## Mensagens (modo de teste)
+## Mensagens
 
-`POST /mensagem`, com o token e `Content-Type: application/json`, até 32 KB:
-`{"v":1,"n":7,"op":"iniciar",…}`. Operações: `estado`, `iniciar`, `entrar`, `tirar`, `encerrar`. A resposta repete o
-`n`, vem com 200 mesmo quando `op` é `erro`, e traz em `avisos` o que aconteceu desde a anterior. Sem mensagem por 15 s,
-a live de um `iniciar` acaba.
+Um JSON de até 32 KB: `{"v":1,"n":7,"op":"iniciar",…}`. A resposta repete o `n`; recusado, `op` é `erro` e `motivo` diz por quê.
+Operações: `estado`, `iniciar`, `entrar`, `tirar`, `encerrar`. Sem mensagem de quem transmite por 15 s, a live acaba.
+
+- **Pelo canal** (`telinha-live`, um canal de dados WebRTC): ao abrir, o servidor manda um `oi`; os avisos vêm na hora. Só o
+  dono pode `lista`, `liberar`, `remover` e `trocarEndereco`. `entrar`, `tirar` e `encerrar` dizem em `live` de qual falam: se
+  não é a que está no ar, a resposta é `semLive`. Cada pessoa tem até 4 canais abertos (o quinto fecha o mais parado), e quem
+  não lê o que recebe perde o canal.
+- **No modo de teste:** `POST /mensagem`, com o token e `Content-Type: application/json`. A resposta vem com 200 mesmo no
+  `erro`, e traz em `avisos` o que aconteceu desde a anterior.
+
+O canal abre com um pedido só, o `ligar`, que passa pelos relays cifrado para este servidor: leva a prova de quem é e a oferta
+da conexão, e volta a resposta ou o motivo. Mais nada passa por lá. Quem pede repete o pedido, e ouve a mesma resposta no máximo
+4 vezes.
 
 ## Quem pode usar
 
-Ainda não vale para as lives: por enquanto só os comandos existem. O servidor vai saber quem é a pessoa pela prova
-assinada do Discord, e só aceitar quem está nesta lista. Os comandos mexem nos arquivos de `/var/lib/telinha-servidor`
-(outra pasta: `-dados <pasta>`, logo depois do nome do comando):
+Sem `-modo-teste`, só transmite quem está nesta lista. O servidor sabe quem é a pessoa pela prova assinada do Discord, e
+combina a live com ela por um canal cifrado, com as mesmas mensagens de cima. A live é da conta naquele PC: outra conta, ou a
+mesma em outro PC, não mexe nela. Quem assiste não precisa estar na lista.
+
+Os pedidos chegam por 8 relays públicos, os mesmos do Telinha. O servidor é que liga neles (TCP 443): nenhuma porta se abre para
+isso, e basta um no ar. Eles só servem para ligar: se todos caírem, a live e quem assiste continuam. O log diz quando um
+conecta ou cai.
+
+O endereço (`TL1-…`) não é segredo, porque quem não está na lista não usa. Mas um estranho que o tenha pode mandar pedidos
+falsos. O limite de pedidos é de cada relay, e nunca de uma pessoa: o ID dela é público, e qualquer um gastaria a vez dela. Para
+calar alguém ele precisa encher todos os relays sem parar. Com a live no ar, um relay que traga mais de 1000 mensagens ou 2 MB
+em 10 s fica de fora por 5 min. Saem no máximo 4 ao mesmo tempo (ou a metade, com menos de 8); os outros esperam os 10 s
+acabarem. Se o log disser que há pedidos sem resposta e ninguém conseguir ligar, troque o endereço (`endereco -novo`) e passe o
+novo a quem está na lista.
+
+Os comandos mexem nos arquivos de `/var/lib/telinha-servidor` (outra pasta: `-dados <pasta>`, logo depois do nome do comando).
+Com o servidor ligado, o que eles mudam passa a valer em uns 2 s: quem sai perde a live e o canal, e trocar o endereço não
+derruba quem já está no canal.
 
 ```sh
 telinha-servidor prepara -dono <ID>      # uma vez só: cria a chave e a lista, e mostra o endereço

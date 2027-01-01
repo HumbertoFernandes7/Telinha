@@ -73,10 +73,7 @@ func comando(args []string, saida io.Writer, usuario int) error {
 		k, err := prepara(*pasta, dono)
 		return mostraEndereco(saida, k, err)
 	}
-	l, err := abreAcesso(*pasta)
-	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("não há servidor preparado em %s: use o comando prepara, ou diga a pasta com -dados", *pasta)
-	}
+	l, err := abrePreparada(*pasta)
 	if err != nil {
 		return err
 	}
@@ -115,6 +112,14 @@ func comando(args []string, saida io.Writer, usuario int) error {
 	}
 	_, err = fmt.Fprintln(saida, texto)
 	return err
+}
+
+func abrePreparada(pasta string) (*acesso, error) {
+	l, err := abreAcesso(pasta)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("não há servidor preparado em %s: use o comando prepara, ou diga a pasta com -dados", pasta)
+	}
+	return l, err
 }
 
 // prepara cria o que falta e nunca troca o que já existe: outra chave mudaria o endereço de todo mundo.

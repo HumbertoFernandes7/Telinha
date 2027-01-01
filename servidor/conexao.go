@@ -109,16 +109,7 @@ func (s *servidor) novaConexao(entrada bool, video formato, audio *formato) (*we
 		reg.Add(relata)
 	}
 
-	var aj webrtc.SettingEngine
-	aj.SetICEUDPMux(s.mux.UDPMuxDefault)
-	aj.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
-	testes := s.cfg.ip.IsLoopback()
-	aj.SetIncludeLoopbackCandidate(testes)
-	aj.SetRemoteIPFilter(func(ip net.IP) bool { return enderecoAceito(ip, testes) })
-	// O mDNS do Pion abriria a porta 5353 em todas as interfaces. Sem ele, um endereço .local na oferta é ignorado, e a
-	// conexão só fecha se o pacote do navegador conseguir entrar: no G5S o firewall barra. Por isso a página pede o
-	// microfone, e o Chrome passa a dar o IP.
-	aj.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	aj := s.ajustes()
 	aj.SetICETimeouts(semContato, semContato, 2*time.Second)
 	// Com a resposta copiada a mao (-prazo-conectar), o amigo demora a comecar. O Pion desistiria em 10 s, e pararia de
 	// testar o endereco dele depois de 7 tentativas: sao esses pacotes que mantem o firewall daqui aberto para a volta.
@@ -131,6 +122,31 @@ func (s *servidor) novaConexao(entrada bool, video formato, audio *formato) (*we
 
 	return webrtc.NewAPI(webrtc.WithMediaEngine(motor), webrtc.WithInterceptorRegistry(reg), webrtc.WithSettingEngine(aj)).
 		NewPeerConnection(webrtc.Configuration{})
+}
+
+// conexaoDeCanal monta a de quem liga para transmitir: só o canal de dados, sem vídeo nem som. Ela espera 15 s sem contato,
+// porque um engasgo do Wi-Fi não pode custar outro pedido pelos relays.
+func (s *servidor) conexaoDeCanal() (*webrtc.PeerConnection, error) {
+	aj := s.ajustes()
+	aj.SetICETimeouts(semContato, 2*semContato, 2*time.Second)
+	aj.SetSCTPMaxMessageSize(maxMensagem)
+	// vazios de propósito: sem eles, o Pion poria os codecs e os interceptadores de costume
+	return webrtc.NewAPI(webrtc.WithMediaEngine(&webrtc.MediaEngine{}), webrtc.WithInterceptorRegistry(&interceptor.Registry{}),
+		webrtc.WithSettingEngine(aj)).NewPeerConnection(webrtc.Configuration{})
+}
+
+// ajustes é o que toda conexão tem: a porta única, só IPv4, e nada para endereço que não se aceita.
+func (s *servidor) ajustes() (aj webrtc.SettingEngine) {
+	aj.SetICEUDPMux(s.mux.UDPMuxDefault)
+	aj.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	testes := s.cfg.ip.IsLoopback()
+	aj.SetIncludeLoopbackCandidate(testes)
+	aj.SetRemoteIPFilter(func(ip net.IP) bool { return enderecoAceito(ip, testes) })
+	// O mDNS do Pion abriria a porta 5353 em todas as interfaces. Sem ele, um endereço .local na oferta é ignorado, e a
+	// conexão só fecha se o pacote do navegador conseguir entrar: no G5S o firewall barra. Por isso a página pede o
+	// microfone, e o Chrome passa a dar o IP.
+	aj.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	return aj
 }
 
 func aplica(pc *webrtc.PeerConnection, oferta string) error {

@@ -437,7 +437,7 @@ func abre(t *testing.T, muda func(*config), exe string, args ...string) *program
 	casa := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), porta)
 	p.ponte.programa.Store(&casa)
 	var err error
-	if p.l, p.k, err = p.s.inicia([]netip.AddrPort{p.ponte.srv.LocalAddr().(*net.UDPAddr).AddrPort()}, h265Programa); err != nil {
+	if p.l, p.k, err = p.s.inicia(titular{}, novoID(), []netip.AddrPort{p.ponte.srv.LocalAddr().(*net.UDPAddr).AddrPort()}, h265Programa); err != nil {
 		t.Fatal(err)
 	}
 	p.ponte.roda(p.k)

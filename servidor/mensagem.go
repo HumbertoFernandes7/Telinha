@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,7 +18,7 @@ import (
 )
 
 // Quem transmite combina a live por mensagens JSON: um pedido, uma resposta, e os avisos do que aconteceu no meio. As
-// mensagens sao as mesmas qualquer que seja o cano; por ora, POST /mensagem no modo de teste.
+// mensagens sao as mesmas nos dois canos: o canal de quem esta na lista (canal.go) e, no modo de teste, POST /mensagem.
 
 const (
 	maxMensagem      = 32 << 10
@@ -50,6 +49,8 @@ type pedido struct {
 	Amigo   string   `json:"amigo"`
 	Quem    string   `json:"quem"`
 	Oferta  string   `json:"oferta"`
+	ID      string   `json:"id"`
+	Nome    string   `json:"nome"`
 }
 
 type campos = map[string]any
@@ -58,18 +59,27 @@ type balcao struct {
 	porta sync.Mutex // um pedido que muda a live de cada vez: um "tirar" nao passa na frente do "entrar" que ja chegou
 
 	mu       sync.Mutex
-	live     *live       // a que um "iniciar" pos no ar
-	nome     string      // o que o plugin sorteou para ela
-	vigia    *time.Timer // encerra a live de quem parou de falar
+	ouvido   time.Time   // a ultima mensagem de quem transmite; quem confere e a vistoria (canal.go)
+	vigia    *time.Timer // o mesmo no modo de teste: encerra a live de quem parou de falar
 	avisos   []campos
-	recentes []time.Time
+	recentes ritmo
 }
 
-// avisa guarda um aviso para a proxima resposta. pares: chave, valor, chave, valor.
-func (s *servidor) avisa(que string, pares ...string) {
+// avisa conta a todos os canais. pares: chave, valor, chave, valor.
+func (s *servidor) avisa(que string, pares ...string) { s.avisaA(titular{}, que, pares) }
+
+// avisa conta o que e so de quem transmite.
+func (l *live) avisa(que string, pares ...string) { l.s.avisaA(l.titular, que, pares) }
+
+// avisaA manda na hora pelos canais. No modo de teste, sem canal, guarda para a proxima resposta.
+func (s *servidor) avisaA(quem titular, que string, pares []string) {
 	a := campos{"v": versaoMensagens, "op": "aviso", "que": que}
 	for i := 0; i+1 < len(pares); i += 2 {
 		a[pares[i]] = pares[i+1]
+	}
+	if s.portaria != nil {
+		s.portaria.avisa(quem, a)
+		return
 	}
 	b := &s.balcao
 	b.mu.Lock()
@@ -123,7 +133,7 @@ func motivoDoErro(err error) string {
 		{errOcupado, "ocupado"}, {errSemLive, "semLive"}, {errLotado, "cheio"}, {errSemBanda, "semBanda"},
 		{errCodec, "codec"}, {errSemVideo, "codec"}, {errOferta, "oferta"}, {errVersao, "versao"}, {errMuitos, "muitosPedidos"},
 		{errSemProva, "semProva"}, {errProvaErrada, "provaErrada"}, {errProvaVencida, "provaVencida"}, {errRelogio, "relogio"},
-		{errSemChaves, "semChaves"}, {errNaoLiberado, "naoLiberado"}, {errNaoGravou, "naoGravou"},
+		{errSemChaves, "semChaves"}, {errNaoLiberado, "naoLiberado"}, {errSoDono, "soDono"}, {errNaoGravou, "naoGravou"},
 	} {
 		if errors.Is(err, m.err) {
 			return m.motivo
@@ -140,33 +150,48 @@ func (s *servidor) ouviu(op string, agora time.Time) bool {
 	if b.vigia != nil {
 		b.vigia.Reset(semTransmissor)
 	}
-	if op == "tirar" || op == "encerrar" {
-		return true
-	}
-	b.recentes = slices.DeleteFunc(b.recentes, func(t time.Time) bool { return agora.Sub(t) >= janelaMensagens })
-	if len(b.recentes) >= maxPorJanela {
-		return false
-	}
-	b.recentes = append(b.recentes, agora)
-	return true
+	return b.recentes.mensagem(op, agora)
+}
+
+// mensagem diz se cabe mais uma. Expulsar e parar nunca esperam.
+func (r *ritmo) mensagem(op string, agora time.Time) bool {
+	return op == "tirar" || op == "encerrar" || r.cabe(agora, maxPorJanela, janelaMensagens)
 }
 
 func (s *servidor) atende(p pedido) (campos, error) {
-	dentro := s.ouviu(p.Op, time.Now())
+	agora := time.Now()
+	dentro := s.ouviu(p.Op, agora)
 	switch {
 	case p.V != versaoMensagens:
 		return nil, errVersao
 	case !dentro:
 		return nil, errMuitos
 	}
+	return s.despacha(titular{}, p, agora)
+}
+
+// despacha faz o que o pedido de `de` manda. A live de outro titular ele so consegue ver. Pelo canal, o pedido diz de que live
+// fala: um "encerrar" que atrasou no caminho nao pode derrubar a seguinte da mesma pessoa.
+func (s *servidor) despacha(de titular, p pedido, agora time.Time) (campos, error) {
 	if p.Op == "estado" {
-		return s.situacao(), nil
+		return s.situacao(de), nil
 	}
 	s.balcao.porta.Lock()
 	defer s.balcao.porta.Unlock()
+	l, peloCanal := s.noAr(), de != titular{}
 	switch p.Op {
 	case "iniciar":
-		return s.iniciar(p)
+		if l != nil && l.titular != de {
+			return campos{"op": "erro", "motivo": "ocupado", "quem": l.conta}, nil
+		}
+	case "entrar", "tirar", "encerrar":
+		if peloCanal && (l == nil || l.titular != de || l.id != p.Live) {
+			return nil, errSemLive
+		}
+	}
+	switch p.Op {
+	case "iniciar":
+		return s.iniciar(de, p, agora)
 	case "entrar":
 		return s.entrar(p)
 	case "tirar":
@@ -174,30 +199,25 @@ func (s *servidor) atende(p pedido) (campos, error) {
 	case "encerrar":
 		s.encerra(fimEncerrada)
 		return campos{"op": "ok"}, nil
-	case "reassumir": // a retomada ainda nao existe: nao ha live que se possa reassumir
+	case "reassumir": // nao existe: o canal novo de quem transmite continua a live sem pedir nada
 		return nil, errSemLive
 	}
 	return nil, errVersao
 }
 
-// situacao e a resposta do "estado".
-func (s *servidor) situacao() campos {
-	s.mu.Lock()
-	l := s.live
-	s.mu.Unlock()
-	nome, teto := "", s.cfg.liveMbps
-	if l != nil {
-		nome, teto = l.id, l.tetoMbps()
-		s.balcao.mu.Lock()
-		if s.balcao.live == l {
-			nome = s.balcao.nome
+// situacao e a resposta do "estado". `quem`, so quando a live e de outro titular: pode ser a mesma conta, em outro PC.
+func (s *servidor) situacao(de titular) campos {
+	r := campos{"op": "estado", "live": "", "max": s.cfg.maxEspectadores, "tetoKbps": int(s.cfg.liveMbps * 1000)}
+	if l := s.noAr(); l != nil {
+		r["live"], r["tetoKbps"] = l.id, int(l.tetoMbps()*1000)
+		if l.titular != de {
+			r["quem"] = l.conta
 		}
-		s.balcao.mu.Unlock()
 	}
-	return campos{"op": "estado", "live": nome, "max": s.cfg.maxEspectadores, "tetoKbps": int(teto * 1000)}
+	return r
 }
 
-func (s *servidor) iniciar(p pedido) (campos, error) {
+func (s *servidor) iniciar(de titular, p pedido, agora time.Time) (campos, error) {
 	// tudo e conferido antes de mexer na live que esta no ar
 	if b, err := hex.DecodeString(p.Live); err != nil || len(b) != 8 {
 		return nil, errOferta
@@ -223,20 +243,24 @@ func (s *servidor) iniciar(p pedido) (campos, error) {
 		return nil, errSemLive
 	}
 
-	s.encerra(fimAssumida) // sem conta, quem pede e sempre o dono da live que esta no ar
-	l, k, err := s.inicia(rotas, formato{nome: "H265", relogio: 90000, fmtp: "level-id=" + strconv.Itoa(nivel) + ";" + fmtpH265DaLive})
+	s.encerra(fimAssumida) // a que esta no ar, se ha uma, e de quem pede
+	b := &s.balcao
+	b.mu.Lock()
+	b.ouvido = agora // antes de ela aparecer: a vistoria acharia o silencio da anterior
+	b.mu.Unlock()
+	l, k, err := s.inicia(de, p.Live, rotas, formato{nome: "H265", relogio: 90000, fmtp: "level-id=" + strconv.Itoa(nivel) + ";" + fmtpH265DaLive})
 	if err != nil {
 		return nil, err
 	}
-	b := &s.balcao
-	b.mu.Lock()
-	if b.vigia != nil {
-		b.vigia.Stop()
+	if s.cfg.modoTeste {
+		b.mu.Lock()
+		if b.vigia != nil {
+			b.vigia.Stop()
+		}
+		b.vigia = time.AfterFunc(semTransmissor, func() { l.encerra(fimSemCanal) })
+		b.avisos = nil // os da live anterior nao podem ser lidos como desta
+		b.mu.Unlock()
 	}
-	b.live, b.nome = l, p.Live
-	b.vigia = time.AfterFunc(semTransmissor, func() { l.encerra(fimSemCanal) })
-	b.avisos = nil // os da live anterior nao podem ser lidos como desta
-	b.mu.Unlock()
 	s.avisa("mudou", "live", p.Live)
 	return campos{
 		"op": "pronto", "rotas": s.minhasRotas(), "sid": k.sid,
@@ -277,9 +301,7 @@ func (s *servidor) tirar(p pedido) (campos, error) {
 	if p.Amigo == "" {
 		return nil, errOferta
 	}
-	s.mu.Lock()
-	l := s.live
-	s.mu.Unlock()
+	l := s.noAr()
 	if l == nil {
 		return nil, errSemLive
 	}

@@ -332,7 +332,7 @@ func TestListaAcompanha(t *testing.T) {
 	l.mudou = func() { avisos.Add(1) }
 	ctx, para := context.WithCancel(context.Background())
 	parou := make(chan struct{})
-	go func() { l.acompanha(ctx, time.Millisecond); close(parou) }()
+	go func() { acompanha(ctx, time.Millisecond, "lista", l.rele); close(parou) }()
 
 	poeArquivo(t, pasta, arquivoAcesso, "estragado")
 	time.Sleep(30 * time.Millisecond)

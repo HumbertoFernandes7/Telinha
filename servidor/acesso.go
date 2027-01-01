@@ -143,8 +143,8 @@ func (s *acesso) avisa(nova bool) {
 	}
 }
 
-// acompanha rele o arquivo de tempos em tempos, até o contexto acabar. Um defeito vai para o log uma vez, não a cada volta.
-func (s *acesso) acompanha(ctx context.Context, cada time.Duration) {
+// acompanha rele um arquivo de tempos em tempos, até o contexto acabar. Um defeito vai para o log uma vez, não a cada volta.
+func acompanha(ctx context.Context, cada time.Duration, oque string, rele func() error) {
 	volta := time.NewTicker(cada)
 	defer volta.Stop()
 	defeito := ""
@@ -155,13 +155,13 @@ func (s *acesso) acompanha(ctx context.Context, cada time.Duration) {
 		case <-volta.C:
 		}
 		agora := ""
-		if err := s.rele(); err != nil {
+		if err := rele(); err != nil {
 			agora = err.Error()
 		}
 		if agora != defeito && agora != "" {
-			log.Printf("lista de acesso com defeito, continua valendo a última boa: %s", agora)
+			log.Printf("%s com defeito, continua valendo a última boa: %s", oque, agora)
 		} else if agora != defeito {
-			log.Print("lista de acesso consertada")
+			log.Printf("%s: consertada", oque)
 		}
 		defeito = agora
 	}
