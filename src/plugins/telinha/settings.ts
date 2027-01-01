@@ -14,7 +14,7 @@ import { onShareDiagnosticsChanged } from "@plugins/telinha/core/diagShare";
 import { isIdentityConfigured } from "@plugins/telinha/core/identity/config";
 import { migrateQualitySetting } from "@plugins/telinha/core/quality/choice";
 import { serverSendSupported } from "@plugins/telinha/core/server/availability";
-import { parseServerAddress } from "@plugins/telinha/core/server/flags";
+import { parseServerAddress, PROJECT_SERVER } from "@plugins/telinha/core/server/flags";
 import { answerServerInvite, type LiveServerInfo, onServerAddressChanged } from "@plugins/telinha/core/server/owner";
 import { onAdmissionSettingChanged, onPasswordChanged } from "@plugins/telinha/core/session";
 import { onApprovalPolicyChanged, onAutoQualitySettingChanged } from "@plugins/telinha/core/streaming";
@@ -208,7 +208,9 @@ export const settings = definePluginSettings({
     liveServerAddress: {
         type: OptionType.STRING,
         displayName: "Endereço do servidor",
-        description: "Chega sozinho quando o dono do servidor libera você. Não é segredo: quem não está na lista não usa.",
+        description: PROJECT_SERVER
+            ? "Pode deixar vazio: vale o servidor do Telinha. Só preencha se outra pessoa passou o endereço do servidor dela."
+            : "Chega sozinho quando o dono do servidor libera você. Não é segredo: quem não está na lista não usa.",
         default: "",
         hidden: (): boolean => !serverSendSupported() || !settings.store.liveServer,
         onChange: () => onServerAddressChanged(),

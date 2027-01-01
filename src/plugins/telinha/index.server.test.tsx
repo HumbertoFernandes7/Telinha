@@ -6,7 +6,7 @@
 
 // A live pelo servidor no plugin inteiro (index.tsx), no build de teste: o start entrega o cano ate o servidor, os relays so
 // abrem para quem vai transmitir por ele, e o "Copiar diagnóstico" ganha a linha dela. No build publicado nada disso aparece
-// (index.test.tsx).
+// (index.test.tsx). Sem servidor do Telinha (flags.ts → PROJECT_SERVER vazio): com ele, index.project.test.tsx.
 // Rodar:  pnpm test:file src/plugins/telinha/index.server.test.tsx  (todos: pnpm test:unit)
 
 import "@test/fakes/dom";
@@ -20,7 +20,7 @@ import { getLocalCertificate } from "@plugins/telinha/core/identity/certificate"
 import { askAvailability, openServerLink, setServerLinkOpener } from "@plugins/telinha/core/server/availability";
 import { setRendezvous } from "@plugins/telinha/core/server/channel";
 import { settings } from "@plugins/telinha/settings";
-import { eventually } from "@test/fakes/clock";
+import { eventually, flushPromises, useFakeClock } from "@test/fakes/clock";
 import { installNative } from "@test/fakes/native";
 import { installRelays } from "@test/fakes/relays";
 import { fireEvent, render, screen, waitFor } from "@test/fakes/render";
@@ -101,4 +101,25 @@ test("os relays so abrem para quem vai transmitir pelo servidor: com a opcao des
     pluginSettings.set("liveServer", true);
     assert.equal(await askAvailability(openServerLink(settings.store.liveServer, settings.store.liveServerAddress)!), "free");
     assert.deepEqual(relays.all.map(relay => relay.sockets.length), relays.all.map(() => 1));
+});
+
+test("sem servidor do Telinha: nada diz que a pessoa usou, e quem nao tem endereco fica como sempre", async t => {
+    setup(t);
+    const relays = installRelays();
+    t.after(() => relays.restore());
+    joinVoice(null);
+    dataStoreData.set("telinha-identity-tokens-v1", { [ME_ID]: { idToken: "prova", expiresAt: Date.now() + 3_600_000, fingerprint: (await getLocalCertificate()).fingerprint } });
+    pluginSettings.load({ liveServer: true });
+    const clock = useFakeClock(t, { startEpoch: Date.now() });
+    plugin.start();
+    await clock.tickAsync(2 * 24 * 60 * 60_000, 10 * 60_000);
+    // a prova guardada e a cifra correm fora do relogio falso
+    for (let i = 0; i < 50; i++) await flushPromises();
+    assert.equal(relays.sockets.length, 0);
+    assert.equal(dataStoreData.has("telinha-server-usage-v1"), false);
+
+    assert.equal(openServerLink(true, ""), null, "\"Enviar por\" nao aparece");
+    const { container } = render(settings.def.liveServerList.component());
+    assert.equal(container.innerHTML, "");
+    assert.equal(settings.def.liveServerAddress.description, "Chega sozinho quando o dono do servidor libera você. Não é segredo: quem não está na lista não usa.");
 });

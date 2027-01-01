@@ -31,6 +31,7 @@ import { installWebAudio } from "@test/fakes/audio";
 import { eventually } from "@test/fakes/clock";
 import { dataStoreData, FRIEND_ID, makeUser, ME_ID, OTHER_ID, pluginSettings, UserStore } from "@test/fakes/vencord";
 import { FakeRTCPeerConnection } from "@test/fakes/webrtc";
+import { cipherDone } from "@test/helpers/cipher";
 import { envelope, FakeLiveRelay } from "@test/helpers/live-relay";
 import {
     createRig, destroyRig, enterCall, leaveCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, setMembers, type StreamingRig, streamsTo, turns, windowOptions
@@ -1552,7 +1553,7 @@ describe("transmitir pelo servidor", () => {
         async function channelOpens(n: number) {
             await secondsUntil(() => pcs().length >= n, 20);
             await eventually(() => relay.channels.length >= n);
-            await turns();
+            await cipherDone();
         }
 
         /** O aparelho reiniciou: o canal emudece sem fechar. */
@@ -1580,9 +1581,17 @@ describe("transmitir pelo servidor", () => {
 
         test("o servidor recusa a pessoa: nao comeca, e nao ha live a encerrar la", async () => {
             relay.reply = { v: 1, op: "erro", motivo: "naoLiberado" };
-            assert.equal(await failedStart(), "Você não está mais liberado neste servidor." + DIRECT);
+            assert.equal(await failedStart(), "Você não está liberado neste servidor." + DIRECT);
             await turns();
             assert.deepEqual([relay.asked.length, pcs()[0].connectionState], [1, "closed"]);
+            assertNothingLeft();
+        });
+
+        test("sem autorizar o Telinha no Discord: nao comeca, e nada vai ao servidor", async () => {
+            dataStoreData.delete(TOKENS_KEY);
+            assert.equal(await failedStart(), "Autorize o Telinha no Discord para usar o servidor." + DIRECT);
+            await turns();
+            assert.deepEqual([relay.asked.length, pcs().length, server.asked.length], [0, 0, 0]);
             assertNothingLeft();
         });
 

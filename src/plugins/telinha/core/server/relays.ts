@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Leva o "ligar" (envelope.ts) ao servidor da live pelos mesmos relays Nostr da sala: publica no topico do servidor, escuta o
-// da volta e para na primeira que abre na cifra. So passa por aqui quem vai transmitir pelo servidor (channel.ts).
+// Leva um pedido (envelope.ts) ao servidor da live pelos mesmos relays Nostr da sala: publica no topico do servidor, escuta o
+// da volta e para na primeira que abre na cifra. So passa por aqui o "ligar" de quem vai transmitir pelo servidor (channel.ts)
+// e, uma vez por dia, o uso do Telinha (usage.ts).
 //
 // Os WebSockets sao proprios, e so existem durante o pedido: um relay que recusa algo num socket do Trystero sai tambem da
 // sala. Um relay fora do ar, lento ou que manda lixo nao conta: basta um dos 8 levar e trazer.

@@ -9,7 +9,7 @@
 
 import { RelationshipStore, SelectedChannelStore, UserStore, VoiceStateStore } from "@webpack/common";
 
-import { parseServerAddress, SERVER_SEND_RELEASED, type ServerAddress, TEST_SERVER } from "./flags";
+import { parseServerAddress, SERVER_SEND_RELEASED, type ServerAddress, serverAddressInUse, TEST_SERVER } from "./flags";
 import { ServerError, type ServerLink } from "./types";
 
 /** quanto o seletor espera a resposta, contado desde que abriu */
@@ -40,10 +40,10 @@ export function setServerLinkOpener(open: typeof opener): void {
     opener = open;
 }
 
-/** O cano ate o servidor do endereco salvo, ou null: nao ha "Enviar por" neste PC. Nao espera nada. */
-export function openServerLink(enabled: boolean, addressText: string): ServerLink | null {
+/** O cano ate o servidor: o do endereco salvo ou, com ele vazio, o do Telinha; null = nao ha "Enviar por" neste PC. Nao espera nada. */
+export function openServerLink(enabled: boolean, savedAddress: string): ServerLink | null {
     if (!enabled || !serverSendSupported()) return null;
-    const address = parseServerAddress(addressText);
+    const address = parseServerAddress(serverAddressInUse(savedAddress));
     return address && opener ? opener(address) : null;
 }
 
@@ -80,7 +80,7 @@ export function serverProblem({ motivo, quem }: ServerError): string {
         case "ocupado":
             return `Servidor ocupado: ${occupant(quem) ?? "outra pessoa está transmitindo."}`;
         case "naoLiberado":
-            return "Você não está mais liberado neste servidor.";
+            return "Você não está liberado neste servidor.";
         case "semProva":
         case "provaVencida":
             return "Autorize o Telinha no Discord para usar o servidor.";

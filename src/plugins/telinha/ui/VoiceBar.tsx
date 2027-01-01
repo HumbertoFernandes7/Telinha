@@ -26,7 +26,7 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import { changeStreamQuality, clearLastError, stopStreaming } from "@plugins/telinha/actions";
 import { ACCESS_LABEL } from "@plugins/telinha/core/access";
 import { qualityLabel } from "@plugins/telinha/core/quality/choice";
-import { answerServerInvite, pendingServerInvite } from "@plugins/telinha/core/server/owner";
+import { answerServerInvite, answerServerOffer, pendingServerInvite, pendingServerOffer } from "@plugins/telinha/core/server/owner";
 import { settings } from "@plugins/telinha/settings";
 import { useTelinhaState } from "@plugins/telinha/store";
 import type { AccessMode, Quality, QualityReason } from "@plugins/telinha/types";
@@ -104,10 +104,12 @@ function LiveQuality({ quality, sizeNote, lock }: { quality: Quality; sizeNote?:
 /**
  * "Humberto liberou você no servidor de live dele  Ligar  Agora não": the address is already saved; Ligar turns the option
  * on (if it already is, there is only "Entendi"). The name is the verified account's, never what the message says.
+ * Com o campo do endereço vazio vale o servidor do Telinha, e o de um amigo vira uma pergunta: "Usar o dele" ou "Agora não".
  */
 function ServerInvite() {
     const { liveServer } = settings.use(["liveServer", "liveServerAddress", "liveServerInfo"]);
-    const owner = pendingServerInvite();
+    const offer = pendingServerOffer();
+    const owner = offer ?? pendingServerInvite();
     if (!owner) return null;
 
     const name = displayName(owner.id, owner.nome);
@@ -115,11 +117,14 @@ function ServerInvite() {
         <div
             className={cl("bar-request", "bar-invite")}
             role="status"
-            title={`Aparece "Enviar por" na tela de transmitir. Pelo servidor, a imagem sai uma vez só do seu PC. O aparelho de ${name} repassa e consegue ver a imagem.`}
+            title={offer
+                ? `Hoje vale o servidor do Telinha. Com o de ${name}, a imagem passa pelo aparelho de ${name}, que consegue ver.`
+                : `Aparece "Enviar por" na tela de transmitir. Pelo servidor, a imagem sai uma vez só do seu PC. O aparelho de ${name} repassa e consegue ver a imagem.`}
         >
-            <span className={cl("bar-row-text")}>{name} liberou você no servidor de live dele</span>
-            {!liveServer && <button className={cl("bar-request-btn", "bar-request-allow")} onClick={() => settings.store.liveServer = true}>Ligar</button>}
-            <button className={cl("bar-request-btn")} onClick={answerServerInvite}>{liveServer ? "Entendi" : "Agora não"}</button>
+            <span className={cl("bar-row-text")}>{name} liberou você {offer ? "no servidor dele." : "no servidor de live dele"}</span>
+            {offer && <button className={cl("bar-request-btn", "bar-request-allow")} onClick={() => answerServerOffer(offer, true)}>Usar o dele</button>}
+            {!offer && !liveServer && <button className={cl("bar-request-btn", "bar-request-allow")} onClick={() => settings.store.liveServer = true}>Ligar</button>}
+            <button className={cl("bar-request-btn")} onClick={() => offer ? answerServerOffer(offer, false) : answerServerInvite()}>{offer || !liveServer ? "Agora não" : "Entendi"}</button>
         </div>
     );
 }

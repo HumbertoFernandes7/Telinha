@@ -12,7 +12,7 @@
 //              prova vale ate MAX_TOKEN_AGE_MS depois do `exp`; ver docs/identity.md). A renovacao faz direto os
 //              pedidos HTTP do modal (directAuthorize.ts), sem janela; so se o Discord nao deixar, abre o modal.
 // Lado remoto: verifyRemoteIdentity({ pc, idToken, claimedUserId }) no onPeerJoin / acao "identity".
-// Servidor da live: getServerCredentials() em cada conexao com ele (core/server/channel.ts).
+// Servidor da live: getServerCredentials() em cada conexao com ele (core/server/channel.ts) e no uso do dia (usage.ts).
 //
 // Sem Client ID (isIdentityConfigured() false) nada disso faz efeito: estado "disabled", sem certificado
 // proprio, sem token, sem rede (comportamento da v0.1.0).
@@ -83,7 +83,12 @@ let inflightDirect: Promise<boolean> | null = null;
 /** sobe quando a conta/token e trocado (Desvincular): a renovacao direta que comecou antes nao grava nada */
 let identityEpoch = 0;
 let lastInteractiveRenew = -Infinity;
-let lastDirectFailure = -Infinity;
+/**
+ * A ultima renovacao direta que falhou, por quem a pediu: o descanso de um faria o outro pular a direta, e a entrada na call
+ * abriria o modal, ou a tela do servidor mandaria autorizar quem ja autorizou. A do uso do dia (core/server/usage.ts) nunca e
+ * anotada: ele ja confere so a cada 30 min, e com outro descanso por cima tentaria de hora em hora.
+ */
+const lastDirectFailure = { room: -Infinity, server: -Infinity, usage: -Infinity };
 /** ultimo resultado da renovacao direta (diagnostico) */
 let lastDirect: { at: number; ok: true; } | { at: number; ok: false; reason: string; } | null = null;
 let jwksCache: JwksCache | null = null;
@@ -335,11 +340,13 @@ export function authorizeIdentity({ silent = false, via = "modal" }: { silent?: 
     return run;
 }
 
-/** A renovacao sem janela, que depois de falhar descansa DIRECT_RETRY_MS. */
-async function renewDirect(): Promise<boolean> {
-    if (inflightAuth || Date.now() - lastDirectFailure < DIRECT_RETRY_MS) return false;
+/** A renovacao sem janela, que depois de falhar descansa DIRECT_RETRY_MS (o relogio do PC pode voltar no meio: por isso o abs). */
+async function renewDirect(asker: keyof typeof lastDirectFailure): Promise<boolean> {
+    // a de outro ja esta indo: se ela falhar, a falha e dele, e esta ainda tenta
+    if (inflightDirect && await inflightDirect) return true;
+    if (inflightAuth || Math.abs(Date.now() - lastDirectFailure[asker]) < DIRECT_RETRY_MS) return false;
     if (await authorizeIdentity({ silent: true, via: "direct" })) return true;
-    lastDirectFailure = Date.now();
+    if (asker !== "usage") lastDirectFailure[asker] = Date.now();
     return false;
 }
 
@@ -356,7 +363,7 @@ export async function renewIdentity({ interactive = false }: { interactive?: boo
     const stored = userId ? await loadStored(userId) : null;
     if (!stored) return false; // nunca autorizou: so pelo botao
     if (inflightAuth) return false; // ja ha um modal aberto: nao tenta nada nem conta como falha da direta
-    if (await renewDirect()) return true;
+    if (await renewDirect("room")) return true;
     if (!interactive || Date.now() - lastInteractiveRenew < INTERACTIVE_RENEW_INTERVAL_MS) return false;
     lastInteractiveRenew = Date.now();
     return authorizeIdentity({ silent: true });
@@ -367,15 +374,15 @@ export async function renewIdentity({ interactive = false }: { interactive?: boo
  * outro certificado, renova sem janela; null = nao deu, e so o botao "Autorizar" resolve (quem nunca autorizou nesta conta e
  * PC, ou desvinculou, nao e autorizado por aqui). Nao chama o prepareIdentity(): ele troca o token e o estado da sala no ar.
  */
-export async function getServerCredentials(): Promise<{ certificate: RTCCertificate; idToken: string; } | null> {
+export async function getServerCredentials(asker: "server" | "usage" = "server"): Promise<{ certificate: RTCCertificate; fingerprint: string; idToken: string; } | null> {
     const userId = myId();
     let stored = userId ? await loadStored(userId) : null;
     if (!stored) return null;
     const { certificate, fingerprint } = await getLocalCertificate();
     if (stored.fingerprint !== fingerprint || tokenAcceptedUntil(stored.expiresAt) <= Date.now()) {
-        stored = await renewDirect() ? await loadStored(userId) : null;
+        stored = await renewDirect(asker) ? await loadStored(userId) : null;
     }
-    return stored && { certificate, idToken: stored.idToken };
+    return stored && { certificate, fingerprint, idToken: stored.idToken };
 }
 
 /** Esquece o token desta conta ("Desvincular"; o certificado continua). Quem ja verificou continua ate reconectar. */
@@ -386,7 +393,7 @@ export async function forgetIdentity(): Promise<void> {
     // autorizada, com o token ainda indo no hello)
     if (userId) await saveStored(userId, null);
     token = null;
-    lastInteractiveRenew = lastDirectFailure = -Infinity;
+    lastInteractiveRenew = lastDirectFailure.room = lastDirectFailure.server = -Infinity;
     lastDirect = null;
     setState(isIdentityConfigured() ? { status: "unauthorized" } : { status: "disabled" });
     log.info("Identidade: Telinha desvinculado desta conta neste PC");

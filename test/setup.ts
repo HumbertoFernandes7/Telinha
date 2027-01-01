@@ -10,6 +10,8 @@
 //   build); here they are the real React's, resolved on first use (non-React tests never load React).
 // - TELINHA_TEST_SERVER (define of the add-on build) is false, as in the normal package; a test of the test build sets
 //   it to true before importing the plugin.
+// - TELINHA_PROJECT_SERVER is "" (the Telinha server does not exist), whatever address flags.ts has; a test of it imports
+//   @test/helpers/project-server before the plugin.
 // - VencordNative exists but has no plugin natives (= "the native part is not loaded"): @test/fakes/native adds them.
 // - `import "./x.css"` (index.tsx) loads as an empty module.
 // - No network: fetch rejects (route answers with installFetch from @test/fakes/fetch).
@@ -27,6 +29,7 @@ g.VencordFragment = Symbol.for("react.fragment");
 g.VencordCreateElement = (...args: unknown[]) => (requireLazy("react") as { createElement(...a: unknown[]): unknown; }).createElement(...args);
 g.VencordNative ??= { pluginHelpers: {} };
 g.TELINHA_TEST_SERVER ??= false;
+g.TELINHA_PROJECT_SERVER ??= "";
 blockNetwork();
 
 if (!process.env.TELINHA_TEST_ECHO) {

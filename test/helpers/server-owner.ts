@@ -32,14 +32,19 @@ export function onWindows(userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)
 export class FakeOwnerServer {
     /** ID → nome de quem pode transmitir */
     readonly allowed = new Map<string, string>();
-    /** "lista", "liberar <id>" e "remover <id>", na ordem em que chegaram */
+    /** quem usa o Telinha; undefined = um servidor antigo, que nao diz */
+    users: { id: string; nome: string; visto: string; }[] | undefined;
+    /** quantas pessoas cabem em cada parte da lista */
+    perPart = Infinity;
+    /** "lista", "lista depois de <id>", "liberar <id>" e "remover <id>", na ordem em que chegaram */
     readonly asked: string[] = [];
     links = 0;
     open = 0;
     /** o maior numero de pedidos esperando resposta ao mesmo tempo */
     atOnce = 0;
     private waiting = 0;
-    private readonly refusals: ServerMotivo[] = [];
+    /** null = aceita */
+    private readonly refusals: (ServerMotivo | null)[] = [];
     private gate: Promise<void> | null = null;
 
     constructor() {
@@ -48,7 +53,7 @@ export class FakeOwnerServer {
             this.open++;
             let closed = false;
             return {
-                ask: (op, fields) => closed ? Promise.reject(new ServerError("semResposta")) : this.ask(op, fields as { id: string; nome?: string; }),
+                ask: (op, fields) => closed ? Promise.reject(new ServerError("semResposta")) : this.ask(op, fields as { id: string; nome?: string; depois?: string; }),
                 onNotice: () => () => { },
                 close: () => {
                     if (!closed) this.open--;
@@ -63,6 +68,11 @@ export class FakeOwnerServer {
         this.refusals.push(...motivos);
     }
 
+    /** Aceita os `n` proximos pedidos, e os seguintes dao estes erros. */
+    refuseAt(n: number, ...motivos: ServerMotivo[]) {
+        this.refusals.push(...Array<null>(n).fill(null), ...motivos);
+    }
+
     /** O servidor demora: nada tem resposta ate chamar o que isto devolve. */
     hold(): () => void {
         let release!: () => void;
@@ -75,17 +85,22 @@ export class FakeOwnerServer {
         return release;
     }
 
-    private async ask(op: string, fields: { id: string; nome?: string; }): Promise<ServerReply> {
-        this.asked.push(op === "lista" ? op : `${op} ${fields.id}`);
+    private async ask(op: string, fields?: { id: string; nome?: string; depois?: string; }): Promise<ServerReply> {
+        const after = fields?.depois;
+        this.asked.push(op !== "lista" ? `${op} ${fields!.id}` : after ? `lista depois de ${after}` : op);
         this.atOnce = Math.max(this.atOnce, ++this.waiting);
         try {
             await this.gate;
             const motivo = this.refusals.shift();
             if (motivo) throw new ServerError(motivo);
-            if (op === "liberar") this.allowed.set(fields.id, fields.nome!);
-            if (op === "remover") this.allowed.delete(fields.id);
+            if (op === "liberar") this.allowed.set(fields!.id, fields!.nome!);
+            if (op === "remover") this.allowed.delete(fields!.id);
             const base = { v: 1, n: 1 } as const;
-            return op === "lista" ? { ...base, op, liberados: [...this.allowed].map(([id, nome]) => ({ id, nome, desde: "2027-01-01T00:00:00Z" })) } : { ...base, op: "ok" };
+            if (op !== "lista") return { ...base, op: "ok" };
+            const liberados = [...this.allowed].map(([id, nome]) => ({ id, nome, desde: "2027-01-01T00:00:00Z" }));
+            if (!this.users) return { ...base, op, liberados };
+            const rest = this.users.filter(p => !after || BigInt(p.id) > BigInt(after)).sort((a, b) => BigInt(a.id) < BigInt(b.id) ? -1 : 1);
+            return { ...base, op, liberados, pessoas: rest.slice(0, this.perPart), ...(rest.length > this.perPart && { mais: true }) };
         } finally {
             this.waiting--;
         }

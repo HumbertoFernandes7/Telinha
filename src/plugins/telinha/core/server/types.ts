@@ -53,7 +53,11 @@ export type ServerReply = { v: 1; n: number; } & (
     | { op: "pronto"; rotas: string[]; sid: number; sobe: string; desce: string; salSobe: string; salDesce: string; tetoKbps: number; maxAmigos: number; }
     | { op: "entrou"; amigo: PeerId; resposta: string; }
     | { op: "ok"; }
-    | { op: "lista"; liberados: { id: string; nome: string; desde: string; }[]; }
+    /**
+     * `pessoas`: quem usa o Telinha, menos o dono; `visto` e o dia do ultimo uso (AAAA-MM-DD). Vem em partes, na ordem dos IDs:
+     * com `mais`, a seguinte se pede com `depois`, o ultimo ID desta. Um servidor antigo nao manda nenhum dos dois
+     */
+    | { op: "lista"; liberados: { id: string; nome: string; desde: string; }[]; pessoas?: { id: string; nome: string; visto: string; }[]; mais?: boolean; }
     | { op: "endereco"; endereco: string; }
 );
 

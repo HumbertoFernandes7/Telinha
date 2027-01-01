@@ -1007,7 +1007,7 @@
     background: var(--background-base-lower, var(--background-secondary));
 }
 
-/* content-visibility: with hundreds of friends, only the rows on screen cost anything */
+/* content-visibility: with hundreds of people, only the rows on screen cost anything */
 .vc-telinha-server-person {
     display: flex;
     align-items: center;

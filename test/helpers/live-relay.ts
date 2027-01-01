@@ -6,7 +6,7 @@
 
 // O servidor da live do outro lado dos relays (core/server/channel.ts), de mentira e sem rede: abre o "ligar" com a chave de
 // servidor/testdata/envelope.json, pela crypto do Node e nao pelo envelope.ts, e fala no canal que o plugin abriu na conexao
-// falsa (precisa do installWebRtc).
+// falsa (precisa do installWebRtc). Atende tambem o "uso" (core/server/usage.ts), que nao abre canal.
 
 import { createCipheriv, createDecipheriv, createPrivateKey, createPublicKey, diffieHellman, hkdfSync } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -59,12 +59,16 @@ export const ANSWER_SDP = "resposta do servidor";
 export class FakeLiveRelay {
     /** os "ligar" que chegaram, ja abertos */
     readonly asked: any[] = [];
+    /** os "uso", tambem */
+    readonly usage: any[] = [];
     readonly signals: AbortSignal[] = [];
     /** os canais que o plugin abriu, com a conexao de cada um */
     readonly channels: FakeRTCDataChannel[] = [];
     readonly pcs: FakeRTCPeerConnection[] = [];
     /** o que volta pelo relay; null = nada volta */
     reply: object | null = { v: 1, op: "ligou", resposta: ANSWER_SDP };
+    /** o que volta de um "uso"; null = nada volta */
+    usageReply: object | null = { v: 1, op: "anotado" };
     /** o que o servidor diz ao abrir o canal; null = nada */
     hello: object | null = HELLO;
     /** a resposta a um pedido no canal; undefined = nenhuma. Da para responder depois com say() */
@@ -73,6 +77,10 @@ export class FakeLiveRelay {
     /** Atende um pedido; null = fica calado. */
     private handle(text: string) {
         const { message, replyTopic, seal } = openRequest(text);
+        if (message.op === "uso") {
+            this.usage.push(message);
+            return this.usageReply && { replyTopic, text: seal(this.usageReply) };
+        }
         this.asked.push(message);
         if (!this.reply) return null;
         const pc = FakeRTCPeerConnection.instances.findLast(p => p.dataChannels.length)!;

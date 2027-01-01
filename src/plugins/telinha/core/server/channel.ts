@@ -24,8 +24,8 @@ const CHANNEL_NAME = "telinha-live";
 const VERSION = 1;
 /** a prova (renovar o token sao 5 pedidos ao Discord) e os nossos enderecos */
 const PREPARE_MS = 8000;
-/** o pedido pelos relays */
-const RELAY_MS = 8000;
+/** um pedido pelos relays (o do usage.ts tambem) */
+export const RELAY_MS = 8000;
 /** da resposta ate o "oi" do servidor */
 const CONNECT_MS = 5000;
 /** mais que isto o servidor recusa o "ligar" */

@@ -215,7 +215,7 @@ describe("Enviar por", () => {
         ["ocupado por um desconhecido", busy("999999999999999999"), "Servidor ocupado: outra pessoa está transmitindo."],
         ["ocupado por voce em outro PC", busy(ME_ID), "Servidor ocupado: você já transmite por ele em outro PC."],
         ["sem resposta", new ServerError("semResposta"), "O servidor não respondeu."],
-        ["saiu da lista", new ServerError("naoLiberado"), "Você não está mais liberado neste servidor."],
+        ["saiu da lista", new ServerError("naoLiberado"), "Você não está liberado neste servidor."],
         ["sem autorizacao", new ServerError("semProva"), "Autorize o Telinha no Discord para usar o servidor."],
         ["autorizacao vencida", new ServerError("provaVencida"), "Autorize o Telinha no Discord para usar o servidor."],
         ["servidor sem as chaves do Discord", new ServerError("semChaves"), "O servidor não conseguiu conferir você agora."],
