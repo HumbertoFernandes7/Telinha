@@ -396,7 +396,7 @@ jobs:
       # drop does not hide the failures above; its table goes into the job summary below.
       - name: Coverage floor (coverage-floor.json)
         if: env.FULL == 'true'
-        run: node scripts/check-coverage.mjs check --go "$RUNNER_TEMP/go-test.txt" --summary "$RUNNER_TEMP/coverage-floor.md"
+        run: node scripts/check-coverage.mjs check --only js,go --go "$RUNNER_TEMP/go-test.txt" --summary "$RUNNER_TEMP/coverage-floor.md"
 
       # ------------------------------------------------------------------ release files
       # Only after every gate passed (above, or on this exact tree for the fast path), and only when something will be
@@ -510,9 +510,17 @@ jobs:
         working-directory: servidor
         run: go vet ./...
 
-      - name: go test -race
+      - name: go test -race -cover
         working-directory: servidor
-        run: go test -count=1 -race ./...
+        run: go test -count=1 -race -cover ./... 2>&1 | tee "$RUNNER_TEMP/server-go-test.txt"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # o lado "server" do coverage-floor.json; o job check confere os outros dois
+      - name: Coverage floor (coverage-floor.json)
+        run: node scripts/check-coverage.mjs check --only server --server "$RUNNER_TEMP/server-go-test.txt" --summary "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------------------------- passed
   # The evidence the gate job looks for: only when check and server ran every gate (not skipped by a marker) and all

@@ -2,7 +2,8 @@
  * Telinha - coverage floor: CI fails when coverage drops below the numbers committed in coverage-floor.json, and the
  * floor only ever goes up (a ratchet):
  *
- *   node scripts/check-coverage.mjs [check|ratchet] [--only js|go] [--js <file>] [--go <file>] [--floor <file>] [--summary <file>]
+ *   node scripts/check-coverage.mjs [check|ratchet] [--only js,go,server] [--js <file>] [--go <file>] [--server <file>]
+ *                                   [--floor <file>] [--summary <file>]
  *   pnpm coverage:check      compares the current coverage with the floor (exit 1 when anything is below it)
  *   pnpm coverage:ratchet    raises every floor to the current coverage, never lowers one, rewrites coverage-floor.json
  *
@@ -14,13 +15,16 @@
  *     line and no floor. It is NOT coverage/go/summary.json of `pnpm test:coverage:go`: that one counts code run by any
  *     package's tests, so it is higher than what CI measures and would raise the floor out of CI's reach. Anything
  *     before "ok" on a line is ignored, so a green CI run's log (gh run view <id> --log) can be fed as it is.
+ *   - Server: the same, run in servidor/ (--server <file>, by default coverage/server-go-test.txt). CI measures it on
+ *     Linux, in a job of its own.
  *
  * A floor is the current coverage rounded down to 0.1 minus 0.1 (noise margin), so check and ratchet agree and a run that
  * measures a hair less than the last one does not fail the build. check also hints "raise the floor" for what is more
  * than 0.5 points above its floor. A package that shows up without a floor is only noted (ratchet adds it); a floor
  * whose package has no coverage line any more fails (removed it? delete its line from coverage-floor.json by hand). A
- * deliberate drop is the same: lower the number by hand in the PR that causes it, where a reviewer sees it.
- * --only limits both modes to one side. --summary appends a markdown table (CI puts it in the job summary).
+ * deliberate drop is the same: lower the number by hand in the PR that causes it, where a reviewer sees it. A side with
+ * no floor at all fails check: nothing would notice its coverage falling.
+ * --only limits both modes to the sides it lists. --summary appends a markdown table (CI puts it in the job summary).
  * Exit code: check 1 when anything is below its floor, missing or a source file is absent; ratchet 1 only when it could
  * read nothing. Nothing here runs a test or touches Discord or %APPDATA%.
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -38,9 +42,11 @@ const EPS = 1e-9;
 const argv = process.argv.slice(2);
 const opt = name => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
 const mode = argv[0] && !argv[0].startsWith("--") ? argv[0] : "check";
-const only = opt("--only");
+const SIDES = ["js", "go", "server"];
+const only = opt("--only")?.split(",") ?? SIDES;
 const jsFile = resolve(opt("--js") ?? join(REPO, "coverage", "coverage-summary.json"));
 const goFile = resolve(opt("--go") ?? join(REPO, "coverage", "go-test.txt"));
+const serverFile = resolve(opt("--server") ?? join(REPO, "coverage", "server-go-test.txt"));
 const floorFile = resolve(opt("--floor") ?? join(REPO, "coverage-floor.json"));
 const summaryFile = opt("--summary");
 
@@ -49,7 +55,7 @@ const die = msg => {
     process.exit(1);
 };
 if (!["check", "ratchet"].includes(mode)) die(`unknown mode "${mode}" (check or ratchet)`);
-if (only && !["js", "go"].includes(only)) die(`--only takes js or go, not "${only}"`);
+for (const side of only) if (!SIDES.includes(side)) die(`--only takes js, go and server, not "${side}"`);
 
 const shown = file => relative(REPO, file).replace(/\\/g, "/") || file;
 const fmt = n => n.toFixed(2);
@@ -66,17 +72,17 @@ function readJs() {
     return { values };
 }
 
-function readGo() {
-    if (!existsSync(goFile)) return { error: `no go test output at ${shown(goFile)} (cd installer && go test -count=1 -cover ./... > ../coverage/go-test.txt)` };
-    const module = /^module\s+(\S+)/m.exec(readFileSync(join(REPO, "installer", "go.mod"), "utf8"))?.[1];
+function readGo(file, dir, output) {
+    if (!existsSync(file)) return { error: `no go test output at ${shown(file)} (cd ${dir} && go test -count=1 -cover ./... > ../coverage/${output})` };
+    const module = /^module\s+(\S+)/m.exec(readFileSync(join(REPO, dir, "go.mod"), "utf8"))?.[1];
     const values = {};
-    for (const line of readFileSync(goFile, "utf8").split(/\r?\n/)) {
+    for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
         const m = /\bok\s+(\S+)\s+(?:\(cached\)|[\d.]+s)\s+coverage: ([\d.]+)% of statements/.exec(line);
         if (!m) continue;
-        // same names as pnpm test:coverage:go: the module root is "installer", the rest relative to it
-        values[m[1] === module ? "installer" : module && m[1].startsWith(`${module}/`) ? m[1].slice(module.length + 1) : m[1]] = Number(m[2]);
+        // same names as pnpm test:coverage:go: the module root is its folder, the rest relative to it
+        values[m[1] === module ? dir : module && m[1].startsWith(`${module}/`) ? m[1].slice(module.length + 1) : m[1]] = Number(m[2]);
     }
-    return Object.keys(values).length ? { values } : { error: `no "ok <package> ... coverage: X% of statements" line in ${shown(goFile)}` };
+    return Object.keys(values).length ? { values } : { error: `no "ok <package> ... coverage: X% of statements" line in ${shown(file)}` };
 }
 
 let floors;
@@ -85,13 +91,14 @@ else if (mode === "check") die(`no floor file at ${shown(floorFile)} (pnpm cover
 else floors = {};
 
 const sections = [];
-if (only !== "go") sections.push({ id: "js", title: "TypeScript (pnpm test:coverage)", ...readJs(), names: [...new Set([...JS_METRICS, ...Object.keys(floors.js ?? {})])] });
-if (only !== "js") sections.push({ id: "go", title: "Go installer (go test -cover)", ...readGo(), names: null });
+if (only.includes("js")) sections.push({ id: "js", file: jsFile, title: "TypeScript (pnpm test:coverage)", ...readJs(), names: [...new Set([...JS_METRICS, ...Object.keys(floors.js ?? {})])] });
+if (only.includes("go")) sections.push({ id: "go", file: goFile, title: "Go installer (go test -cover)", ...readGo(goFile, "installer", "go-test.txt"), names: null });
+if (only.includes("server")) sections.push({ id: "server", file: serverFile, title: "Go server (go test -cover)", ...readGo(serverFile, "servidor", "server-go-test.txt"), names: null });
 
 for (const section of sections) {
     section.rows = [];
     if (!section.values) continue;
-    const names = section.names ?? [...new Set([...Object.keys(section.values), ...Object.keys(floors.go ?? {})])].sort((a, b) => a.localeCompare(b));
+    const names = section.names ?? [...new Set([...Object.keys(section.values), ...Object.keys(floors[section.id] ?? {})])].sort((a, b) => a.localeCompare(b));
     for (const name of names) section.rows.push({ name, current: section.values[name] ?? null, floor: floors[section.id]?.[name] ?? null });
 }
 
@@ -124,6 +131,7 @@ function check() {
             problems.push(section.error);
             continue;
         }
+        if (section.rows.every(row => row.floor == null)) problems.push(`${section.id}: no floor at all in ${shown(floorFile)} (pnpm coverage:ratchet creates it)`);
         console.log(`  ${"".padEnd(34)} ${"current".padStart(8)} ${"floor".padStart(8)} ${"margin".padStart(8)}`);
         markdown.push("| | current | floor | margin | |", "|---|---:|---:|---:|---|");
         for (const row of section.rows) {
@@ -136,7 +144,7 @@ function check() {
             const note = status === "below" || status === "missing" ? `**${LABEL[status]}**` : status === "raise" || status === "new" ? `${LABEL[status]}, ${HINT.replace("pnpm coverage:ratchet", "`pnpm coverage:ratchet`")}` : LABEL[status];
             markdown.push(`| ${row.name} | ${row.current == null ? "-" : `${cur}%`} | ${row.floor == null ? "-" : `${flo}%`} | ${gap} | ${note} |`);
             if (status === "below") problems.push(`${section.id} ${row.name}: ${fmt(row.current)}% is below its floor of ${fmt(row.floor)}%`);
-            if (status === "missing") problems.push(`${section.id} ${row.name}: no coverage line in ${shown(section.id === "js" ? jsFile : goFile)}, floor is ${fmt(row.floor)}%`);
+            if (status === "missing") problems.push(`${section.id} ${row.name}: no coverage line in ${shown(section.file)}, floor is ${fmt(row.floor)}%`);
         }
         markdown.push("");
     }
@@ -152,7 +160,7 @@ function check() {
 
 // ------------------------------------------------------------------------------------------- ratchet
 function ratchet() {
-    const next = { js: { ...floors.js }, go: { ...floors.go } };
+    const next = Object.fromEntries(SIDES.map(side => [side, { ...floors[side] }]));
     let read = 0;
     let raised = 0;
     for (const section of sections) {
@@ -181,9 +189,9 @@ function ratchet() {
         console.log("[coverage-floor] nothing to raise");
         return;
     }
-    const ordered = Object.fromEntries(Object.entries(next.go).sort(([a], [b]) => a.localeCompare(b)));
+    const byName = side => Object.fromEntries(Object.entries(next[side]).sort(([a], [b]) => a.localeCompare(b)));
     const js = Object.fromEntries([...JS_METRICS, ...Object.keys(next.js).filter(k => !JS_METRICS.includes(k))].filter(k => k in next.js).map(k => [k, next.js[k]]));
-    writeFileSync(floorFile, JSON.stringify({ js, go: ordered }, null, 4) + "\n");
+    writeFileSync(floorFile, JSON.stringify({ js, go: byName("go"), server: byName("server") }, null, 4) + "\n");
     console.log(`[coverage-floor] ${raised} floor(s) raised in ${shown(floorFile)}: commit it`);
 }
 

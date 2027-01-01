@@ -98,8 +98,8 @@ Five jobs, all in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
    tests what it ships: `build:addon` + smoke, `run-release-test.mjs`, the installer and its version, group G. Only
    after every gate that ran has passed, and only for a push to `main` that ships (or a dry run), the installer, zip and
    `.sha256` are uploaded as the `release-files` artifact, and their SHA-256 passed on as job outputs.
-3. **`server`** (Linux): `gofmt`, `go vet` and `go test -race` in `servidor/`. Only a gate: nothing of it is published,
-   so `release` does not wait for it, and the fast path skips it.
+3. **`server`** (Linux): `gofmt`, `go vet`, `go test -race -cover` in `servidor/` and its own coverage floor. Only a gate:
+   nothing of it is published, so `release` does not wait for it, and the fast path skips it.
 4. **`passed`**: only when every gate of a full `check` and `server` passed, uploads the `ci-passed-<tree>` marker.
 5. **`release`** (Linux, the only job with `contents: write`): checks the artifact against those hashes (the files
    built and tested in this run, never rebuilt), writes the notes (`scripts/release.mjs notes`), checks the whole
