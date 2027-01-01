@@ -173,8 +173,12 @@ export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyE
     const pending: ((s: EvenTrackStats | null) => void)[] = [];
     /** pedidos de contadores do vigia ainda sem resposta (COPY_UNANSWERED_POLLS) */
     let unanswered = 0;
-    /** fluxo: o contador da captura na ultima vez que o gerador aceitou um quadro; respostas sem andar desde ela */
-    let flow: { written: number; src: number; flat: number; } | null = null;
+    /**
+     * fluxo: o contador da captura na ultima vez que o gerador aceitou um quadro; respostas sem andar desde ela; `idle` = a
+     * captura ja andou desde ela e o gerador nao (outputFlat: com a janela a 1 quadro/s, `flat` demora mais que os vigias do
+     * envio, que culpariam o encoder)
+     */
+    let flow: { written: number; src: number; flat: number; idle: boolean; } | null = null;
 
     /** quadros que a captura entregou: os da faixa (Chromium), sem eles os lidos pelo Worker */
     const sourceFrames = (s: EvenTrackStats): number => {
@@ -188,9 +192,10 @@ export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyE
     const watchFlow = (s: EvenTrackStats) => {
         const src = sourceFrames(s);
         if (!flow || s.written > flow.written) {
-            flow = { written: s.written, src, flat: 0 };
+            flow = { written: s.written, src, flat: 0, idle: false };
             return;
         }
+        if (src > flow.src) flow.idle = true;
         if (src - flow.src >= COPY_FLOW_MIN_FRAMES && ++flow.flat >= COPY_FLOW_POLLS)
             fail(`${src - flow.src} quadros da captura sem nenhum chegar aos envios`);
     };
@@ -266,7 +271,7 @@ export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyE
             if (failed) cb(failed);
             else failCb = cb;
         },
-        outputFlat: () => !stopped && (unanswered > 1 || (flow?.flat ?? 0) > 0),
+        outputFlat: () => !stopped && (unanswered > 1 || !!flow?.idle),
         stop() {
             cleanup();
             track.stop();

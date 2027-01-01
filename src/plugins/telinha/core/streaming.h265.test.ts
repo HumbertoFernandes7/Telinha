@@ -591,7 +591,8 @@ test("um envio em H.265 que trava (nada sai): contido; marca o H.265, nunca o H.
     let source = 0;
     v.sender.stats = () => videoSenderStats({
         mimeType: "video/H265", framesEncoded: 0, bytesSent: 0, sourceFrames: (source += 60), sourceFps: 60,
-        omit: ["encoderImplementation", "powerEfficientEncoder", "frameWidth", "frameHeight"]
+        // com o nome: a placa abriu o encoder e ele parou (sem nome ele nem abriu: streaming.gpuOnly.test.ts)
+        encoderImplementation: NVENC_HEVC, powerEfficientEncoder: true, omit: ["frameWidth", "frameHeight"]
     });
     const since = logMark();
     await seconds(rig, H264_STALL_MS / 1000 + 2);

@@ -323,8 +323,13 @@ const encodingOf = (level: QualityLevel, { width, height, multiple }: CaptureSiz
  * depois sem renegociar); sem transmitir, o maior (20 Mbps).
  *
  * gpuOnly (a lista so com o codec decidido, sdp.ts → gpuOnlyList): pela decisao DESTE envio, nao pela configuracao de agora.
- * O VP9 na mao nunca. Os quadros de um envio pela placa nunca sao impares (local.even, ou uma tela de tamanho par; sem isso
- * a captura e onlyVp9): com um impar, a lista so com H.265 derruba o Discord.
+ * O VP9 na mao nunca. O que decide se ela vale na captura (shortListFor) e de onde pode vir um tamanho impar:
+ * - da propria CAPTURA: com H.265 sozinho na lista, derruba o Discord. Uma janela com o acerto (local.even) nunca manda um;
+ *   sem ele (a captura sem textura) pode mandar, entao ela fica com a lista inteira, como na 0.4.18;
+ * - da nossa REDUCAO, com a captura par: a tela inteira, quando muda de resolucao com a escala de antes ainda valendo
+ *   (1920x1080 ÷1,5 → 1366x768 = 911x512). Nao derruba (medido em 31/12, Chromium 152): o encoder recusa, nada sai, e o
+ *   H.265 volta sozinho em ~300 ms quando o tamanho volta a par, no proximo tick (checkCaptureSize). Com o VP9 na lista ele
+ *   trocaria para o VP9 e nao voltaria mais. Por isso a tela inteira continua com a lista curta.
  */
 export function sendPlanFor(peerId: PeerId | null): SendPlan | null {
     if (!peerId) return null;
@@ -334,11 +339,14 @@ export function sendPlanFor(peerId: PeerId | null): SendPlan | null {
         codec: send?.decision.codec ?? null,
         h264Profile: send?.decision.h264Profile ?? null,
         ...(send?.decision.h264Backup ? { h264Backup: send.decision.h264Backup } : {}),
-        ...(send && gpuOnlyList() && isGpuDecision(send.decision) ? { gpuOnly: true } : {}),
+        ...(local && send && shortListFor(local) && isGpuDecision(send.decision) ? { gpuOnly: true } : {}),
         bitrate: { startKbps: START_KBPS, maxKbps: QUALITY[local?.quality ?? "1080p60"].maxKbps },
         label: peerLabel(peerId)
     };
 }
+
+/** A lista curta (e o que depende dela) vale nesta captura? So nao numa janela sem o acerto do tamanho (sendPlanFor). */
+const shortListFor = (local: LocalCapture) => gpuOnlyList() && (local.source.kind !== "window" || !!local.even);
 
 /** Uma decisao que tem que sair da placa: tudo menos o VP9/VP8 (que so vem do VP9 escolhido na mao). */
 const isGpuDecision = ({ codec }: CodecDecision) => HW_SEND_MIME.test(`video/${codec}`);
@@ -1404,8 +1412,8 @@ function carryCodecs(viewers: readonly PeerId[]): Map<PeerId, CarriedCodec> {
 
 /** quality lock: um envio H.264 da placa de video ainda no comeco (o video ainda nao saiu: checkStall → sending) */
 export const QUALITY_LOCK_STARTING = "A qualidade pode mudar assim que o vídeo começar a sair para todos (alguns segundos)";
-/** quality lock: um envio travado pela placa de video (containStuck) */
-export const QUALITY_LOCK_STUCK = "A placa de vídeo travou num envio: a qualidade só pode mudar depois de reiniciar o Discord";
+/** quality lock: um envio contido (containStuck: a placa travou, esta cheia, ou o video parou no meio) */
+export const QUALITY_LOCK_STUCK = "Um envio ficou parado na placa de vídeo: a qualidade só pode mudar depois de reiniciar o Discord";
 
 /**
  * Por que a resolucao e o fps nao podem mudar agora; null = podem. Mudar captura de novo e desmonta o envio de cada
@@ -2071,7 +2079,23 @@ function checkStall(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
         fallBack(peerId, local, send, chooseCodec(rt.peers.get(peerId)?.presence?.caps, settings.store.codec as CodecSetting, { ...getLocalCaps(), h264HwEncode: false, h264HwOff: true }), why);
         return;
     }
-    containStuck(peerId, local, send, why, gpuOnlyList() && otherSendHealthy(peerId, local) ? "full" : "stuck");
+    if (shortListFor(local)) {
+        if (otherSendHealthy(peerId, local)) {
+            containStuck(peerId, local, send, why, "full");
+            return;
+        }
+        // o encoder H.265/AV1 nem abriu: sem nenhum quadro E sem nome (medido em 31/12: os 39 envios recusados pela placa cheia
+        // vieram sem encoderImplementation; os 1122 que abriram, com ele). Pode ser so a placa ocupada por outro programa: a 1a
+        // vez conta uma falha, como a troca sozinha para o VP9 contava. Com nome, a placa abriu o encoder e ele parou: travou
+        if (hwOnly && encoded === 0 && !enc.implementation) {
+            const outcome = noteHwOnlySendFailure(hwOnly, what);
+            if (outcome === "first") {
+                containStuck(peerId, local, send, `${why}; ${hwOnlyFailureText(name, outcome, null)}`, "unopened");
+                return;
+            }
+        }
+    }
+    containStuck(peerId, local, send, why);
 }
 
 /**
@@ -2085,7 +2109,7 @@ function checkStall(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
  * cuida disso).
  */
 function checkMuted(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: EncoderReport, frames: number | null, sent: SentCounters, paused: boolean) {
-    if (!gpuOnlyList() || send.stuck || !(send.sending || send.fellBack) || leftHighPending(send) || !HW_SEND_MIME.test(enc.mimeType)) return;
+    if (!shortListFor(local) || send.stuck || !(send.sending || send.fellBack) || leftHighPending(send) || !HW_SEND_MIME.test(enc.mimeType)) return;
     const pc = getPc(peerId);
     const now = performance.now();
     const answeredAt = send.link?.movedAt;
@@ -2152,14 +2176,16 @@ function checkForeign(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc
 /**
  * Por que um envio foi contido (containStuck): "stuck" = a placa travou com o codec dele (fica marcado neste PC); nos outros
  * nada do codec fica marcado: "unknown" = o encoder nunca foi identificado (checkForeign, checkStall com foreign); "full" =
- * nao comecou com outro pela placa andando (otherSendHealthy); "muted" = parou no meio (checkMuted).
+ * nao comecou com outro pela placa andando (otherSendHealthy); "unopened" = nao abriu, 1a vez (checkStall); "muted" = parou
+ * no meio (checkMuted).
  */
-type ContainReason = "stuck" | "unknown" | "full" | "muted";
+type ContainReason = "stuck" | "unknown" | "full" | "unopened" | "muted";
 
 /** O fim da linha do log dos que nao marcam nada. */
 const NOT_MARKED: Record<Exclude<ContainReason, "stuck">, string> = {
     unknown: "O encoder nunca foi identificado: nada fica marcado neste PC (o H.264 e o High não levam a culpa).",
     full: "A placa não fica marcada como travada, e os próximos espectadores ainda tentam.",
+    unopened: "A placa não fica marcada como travada.",
     muted: "A placa não fica marcada como travada."
 };
 
@@ -2198,6 +2224,7 @@ function containStuck(peerId: PeerId, local: LocalCapture, send: ViewerSend, why
     if (blame) noteStuckEncoder(high, hwOnly);
     const what = blame ? (hwOnly ? HW_ONLY_LABEL[hwOnly] : `H.264${high ? ` High (perfil ${high})` : ""}`) : codecLabelOf(send);
     const verdict = reason === "full" ? "a placa de vídeo está cheia, não travou (outro vídeo por ela continua saindo)"
+        : reason === "unopened" ? "o encoder não abriu (a placa de vídeo pode só estar ocupada)"
         : reason === "muted" ? "só este envio fica parado" : `a placa de vídeo travou com ${what}`;
     log.warn(`${why}: ${verdict}. O envio para ${label} fica como está até o Discord reiniciar (trocar o codec, `
         + "parar ou fechar a conexão travaria o Discord inteiro). "
@@ -2292,7 +2319,9 @@ function checkHwOnly(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc:
     if ((enc.framesEncoded ?? 0) <= 0) return;
     // o VP8/VP9 pela placa (Intel: powerEfficientEncoder true) nao e o processador: espera a proxima rodada, sem mexer
     if (SOFTWARE_MIME.test(enc.mimeType) && !vp9ByHand() && enc.powerEfficient === true) return;
-    let negotiated = send.hwOnlySeen === true;
+    // com a lista curta o WebRTC nao tem para onde trocar sozinho: outro codec no ar com o decidido fora da lista de AGORA e
+    // uma negociacao nova (ele deixou de oferecer), nao a placa, mesmo que ele ja tenha ido ao ar antes
+    let negotiated = send.hwOnlySeen === true && !sendPlanFor(peerId)?.gpuOnly;
     if (!negotiated) {
         try {
             negotiated = (videoSender(peerId, local)?.getParameters().codecs ?? []).some(c => hwOnlyOfMime(c.mimeType) === codec);
@@ -2535,7 +2564,7 @@ async function switchSendCodec(peerId: PeerId, local: LocalCapture, send: Viewer
         try {
             let params = sender.getParameters();
             let codec = pickNegotiatedCodec(params.codecs ?? [], next);
-            const byOffer = !codec && gpuOnlyList();
+            const byOffer = !codec && shortListFor(local);
             if (byOffer) {
                 offerFailed = !await switchByOffer(peerId, local, send, next);
                 params = sender.getParameters();
@@ -2739,7 +2768,7 @@ export function tick() {
         // mao, continua sendo lida ate dar para saber se e o libvpx (gpuDecisionOnVpx). Um que ja trocou de codec (fellBack) e
         // segue na placa so continua sendo lido por causa do envio mudo (checkMuted)
         if (!send || send.stuck || (send.reportedCodec
-            && ((send.fellBack && !(gpuOnlyList() && HW_SEND_MIME.test(send.reportedCodec)))
+            && ((send.fellBack && !(shortListFor(local) && HW_SEND_MIME.test(send.reportedCodec)))
                 || (!HW_SEND_MIME.test(send.reportedCodec) && !gpuDecisionOnVpx(send, send.reportedCodec))))) continue;
         const sender = videoSender(peerId, local);
         if (!sender) continue;

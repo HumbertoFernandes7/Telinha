@@ -15,7 +15,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 
 import { useFakeClock } from "@test/fakes/clock";
 import { type FakeRTCPeerConnection, type FakeRTCRtpTransceiver, installWebRtc, videoTrack, type WebRtcEnv } from "@test/fakes/webrtc";
-import { answerTo, AUDIO, type CodecLine, type Direction, ON_THE_CPU, payloadsOf, sdpOf, videoCodecsOf, videoSection, without } from "@test/helpers/chromiumSdp";
+import { answerTo, AUDIO, CHROMIUM_LINES, type CodecLine, type Direction, ON_THE_CPU, payloadsOf, sdpOf, videoCodecsOf, videoSection, without } from "@test/helpers/chromiumSdp";
 import { logged, logMark } from "@test/helpers/wpa-session";
 
 import { chooseGpuCodec, type LocalCodecCaps, type ViewerCodecCaps } from "./codec";
@@ -160,6 +160,26 @@ describe("a oferta dele antes de a nossa faixa ter m-section", () => {
         }
     });
 
+    test("colisão de ofertas, ele com áudio e nós sem: o nosso mid é o da oferta que o rollback desfaz (na dele, o áudio); vale a m-section de vídeo dele", async () => {
+        const offer = sdpOf(AUDIO.map(l => (l === "a=mid:0" ? "a=mid:1" : l)), videoSection({ mid: "2", direction: "recvonly" }));
+        for (const lines of [CHROMIUM_LINES, without("H265", "AV1", "H264")]) {
+            missing = [];
+            const pc = sending(H265, { mid: "1" });
+            pc.signalingState = "have-local-offer";
+            const sdp = lines === CHROMIUM_LINES ? offer : sdpOf(AUDIO.map(l => (l === "a=mid:0" ? "a=mid:1" : l)), videoSection({ mid: "2", direction: "recvonly", lines }));
+            // assincrono, como no Chromium
+            pc.setLocalDescriptionImpl = async () => {
+                await settle();
+                pc.signalingState = "stable";
+                pc.transceivers.forEach(t => (t.mid = null));
+            };
+            // juntos, como o Trystero faz: o setRemoteDescription e chamado antes de o rollback terminar
+            await Promise.all([pc.setLocalDescription({ type: "rollback" } as RTCLocalSessionDescriptionInit), pc.setRemoteDescription(remote("offer", sdp))]);
+            if (lines === CHROMIUM_LINES) assert.deepEqual([videoCodecsOf(applied(pc), "2"), missing.length], [["H265"], 0]);
+            else assert.equal(missing.length, 1, "e o codec decidido ausente também é visto");
+        }
+    });
+
     test("numa resposta, ou com o VP9 na mão, uma faixa sem m-section continua sem mexer em nada", async () => {
         const sdp = sdpOf(AUDIO, videoSection());
         const pc = sending(H265, { mid: null });
@@ -238,13 +258,63 @@ describe("renegotiate: a oferta nova depois de trocar o plano", () => {
         clock.tick(0);
     });
 
-    test("outra negociação começou nesse meio tempo: não oferta (a marca dela já é a nova)", t => {
+    test("outra negociação nossa começou nesse meio tempo: não oferta (a marca dela já é a nova)", async t => {
         const clock = useFakeClock(t);
         const { pc, calls } = watched(H265);
         renegotiate(pc);
         pc.signalingState = "have-local-offer";
         clock.tick(0);
         assert.deepEqual(calls, []);
+        pc.setRemoteDescriptionImpl = () => void (pc.signalingState = "stable");
+        await pc.setRemoteDescription(remote("answer", sdpOf(AUDIO, videoSection())));
+        clock.tick(0);
+        assert.deepEqual(calls, [], "nem depois dela");
+    });
+
+    test("uma oferta dele entrou nesse meio tempo (pode ser com o plano de antes): a nossa vai depois da resposta", async t => {
+        const clock = useFakeClock(t);
+        const { pc, calls } = watched(H265);
+        renegotiate(pc);
+        pc.signalingState = "have-remote-offer";
+        clock.tick(0);
+        assert.deepEqual(calls, []);
+        pc.setLocalDescriptionImpl = () => void (pc.signalingState = "stable");
+        await pc.setLocalDescription();
+        clock.tick(0);
+        assert.deepEqual(calls, ["negotiationneeded em stable, h265"]);
+
+        // contida nesse meio tempo: nunca
+        const held = watched(H265);
+        renegotiate(held.pc);
+        held.pc.signalingState = "have-remote-offer";
+        containPeerConnection(held.pc);
+        clock.tick(0);
+        assert.deepEqual(held.calls, []);
+    });
+
+    test("o pedido chega com a última descrição já sendo aplicada: não se perde, e quem chamou recebe a mesma promessa (o erro também)", async t => {
+        const clock = useFakeClock(t);
+        const { pc, calls } = watched(H265);
+        pc.signalingState = "have-local-offer";
+        let finish = () => { };
+        pc.setRemoteDescriptionImpl = () => new Promise<void>(resolve => {
+            finish = () => {
+                pc.signalingState = "stable";
+                resolve();
+            };
+        });
+        const applying = pc.setRemoteDescription(remote("answer", sdpOf(AUDIO, videoSection())));
+        plans.set(pc, AV1);
+        renegotiate(pc);
+        finish();
+        await applying;
+        await settle();
+        clock.tick(0);
+        assert.deepEqual(calls, ["negotiationneeded em stable, av1"]);
+
+        const refused = sending(null);
+        refused.setRemoteDescriptionImpl = () => Promise.reject(new DOMException("recusado", "OperationError"));
+        await assert.rejects(refused.setRemoteDescription(remote("offer", sdpOf(AUDIO))), { name: "OperationError" });
     });
 
     test("com a nossa oferta no ar (marcada com o codec de antes): a resposta dela não tira ninguém, e a oferta nova vai depois", async t => {

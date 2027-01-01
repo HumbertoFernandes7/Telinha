@@ -849,7 +849,13 @@ describe("Discord sem H.264 (1.0.9269 no Windows, sem o OpenH264): o automatico 
         const ok = { setCodecPreferences: (list: Codec[]) => { applied = list; } } as unknown as RTCRtpTransceiver;
         setCaps([plain("VP8"), plain("AV1", AV1_SEND), plain("VP9", "profile-id=0"), plain("VP9", "profile-id=2"), plain("H265", H265_SEND)]);
         const d = chooseCodec(VIEWER, "auto", noH264());
-        assert.equal(applyCodecPreferences(ok, d.codec, d.h264Profile, d.h264Backup), "H265 primeiro (1 variante(s), capacidades do sender; sem reserva H.264; VP9 logo depois)");
+        assert.equal(applyCodecPreferences(ok, d.codec, d.h264Profile, d.h264Backup), "H265 primeiro (1 variante(s), capacidades do sender; sem reserva H.264)", "com a lista curta, o log não promete o VP9");
+        setGpuOnlyListForTests(false);
+        try {
+            assert.equal(applyCodecPreferences(ok, d.codec, d.h264Profile, d.h264Backup), "H265 primeiro (1 variante(s), capacidades do sender; sem reserva H.264; VP9 logo depois)");
+        } finally {
+            setGpuOnlyListForTests(null);
+        }
         assert.deepEqual(applied.map(c => `${c.mimeType.slice(6)} ${c.sdpFmtpLine ?? ""}`.trim()), [`H265 ${H265_SEND}`, "VP9 profile-id=0", "VP9 profile-id=2", "VP8", `AV1 ${AV1_SEND}`]);
         setCaps([plain("VP8"), plain("H265", H265_SEND)]);
         assert.equal(applyCodecPreferences(ok, "h265", null), "H265 primeiro (1 variante(s), capacidades do sender; sem reserva H.264)");

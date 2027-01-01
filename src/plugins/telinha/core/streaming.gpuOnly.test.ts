@@ -16,7 +16,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 
 import { getState } from "@plugins/telinha/store";
 import { pluginSettings } from "@test/fakes/vencord";
-import { DEFAULT_VIDEO_CODECS, EncoderSim, type FakeRTCPeerConnection, negotiatedCodecs, rtpCapabilities } from "@test/fakes/webrtc";
+import { DEFAULT_VIDEO_CODECS, EncoderSim, type FakeMediaStreamTrack, type FakeRTCPeerConnection, negotiatedCodecs, rtpCapabilities } from "@test/fakes/webrtc";
 import { AUDIO, sdpOf, videoCodecsOf, videoSection, without } from "@test/helpers/chromiumSdp";
 import {
     connectViewer, createRig, destroyRig, elapse, enterCall, logMark, removalsFrom, repliesTo, screenOptions, seconds, type StreamingRig, turns, videoSenderOf
@@ -25,6 +25,7 @@ import {
 import { getLocalCaps, setH264HighProbeOk, setH264HwStuck, setH265ProbeOk } from "./codec";
 import { rt } from "./context";
 import { isContained } from "./peerConnection";
+import { scaledSize } from "./quality/levels";
 import { setGpuOnlyListForTests } from "./sdp";
 import { H264_STALL_MS, MUTED_MS, onCodecRequest, RENEGOTIATE_MS, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
 import { h265ProbeRecord, resetHwOnlySendFailuresForTests, stuckRecord } from "./stuckEncoder";
@@ -372,15 +373,152 @@ describe("troca de codec no meio: renegociando", () => {
     });
 });
 
+describe("tamanho ímpar só na redução (tela inteira que muda de resolução)", () => {
+    test("1920x1080 ÷1,5 → 1366x768 (911x512 até o próximo tick): a escala volta a par, ele continua, nenhuma falha e nada contido", async () => {
+        stopStreaming();
+        await startStreaming(screenOptions({ quality: "720p60" }));
+        const v = await watcher("tela");
+        const track = rt.local!.stream.getVideoTracks()[0] as FakeMediaStreamTrack;
+        const encodedSize = () => {
+            const { width = 0, height = 0 } = track.getSettings();
+            return scaledSize(width, height, v.sender.encoding.scaleResolutionDownBy ?? 1);
+        };
+        const isOdd = () => encodedSize().width % 2 !== 0 || encodedSize().height % 2 !== 0;
+        // como medido no Chromium 152: com o tamanho impar o encoder recusa (nada sai); no par, o H.265 volta sozinho
+        const online = v.sender.stats as () => ReturnType<EncoderSim["stats"]>;
+        v.sender.stats = () => {
+            v.sim.set(isOdd() ? { fps: 0, kbps: 0 } : { fps: 60, kbps: 8000 });
+            return online();
+        };
+        await seconds(rig, 3);
+        assert.deepEqual(encodedSize(), { width: 1280, height: 720 });
+        track.setSettings({ width: 1366, height: 768 });
+        assert.deepEqual(encodedSize(), { width: 911, height: 512 }, "a escala de antes");
+        await seconds(rig, 1);
+        assert.ok(!isOdd(), `no tick seguinte: ${JSON.stringify(encodedSize())}`);
+        await seconds(rig, MUTED_S * 3);
+        assert.ok(rt.local!.viewers.has(v.peerId));
+        assert.equal(sendPlanFor(v.peerId)?.gpuOnly, true);
+        assert.equal(v.contained(), false);
+        assert.ok(!suspect());
+        assert.equal(getState().lastError, null);
+    });
+});
+
+describe("outro codec no ar com a lista curta", () => {
+    test("ele deixou de oferecer o H.265 numa negociação nova: é negociação, não defeito (nenhuma falha), e ele segue na reserva da placa", async () => {
+        const v = await watcher("renegociou");
+        await seconds(rig, 3);
+        v.sender.params.codecs = negotiatedCodecs([H264_HIGH, H264_BASELINE]);
+        v.sim.set({ mimeType: "video/H264", implementation: NVENC });
+        const since = logMark();
+        await seconds(rig, 2);
+        assert.ok(since().includes(`${v.label} não negociou H.265: o vídeo para ele vai em H264 (a reserva); nada fica marcado neste PC`), since().join("\n"));
+        assert.ok(!suspect());
+        assert.ok(rt.local!.viewers.has(v.peerId));
+        assert.equal(sendPlanFor(v.peerId)?.codec, "h264");
+    });
+
+    // os dois transmitindo, com a ultima oferta dele: a lista fica com o nosso codec e o dele, e o WebRTC pode pular para o dele
+    test("o encoder H.265 falha e o WebRTC pula para o codec dele: conta 1 falha do H.265; pela placa ele segue, no OpenH264 ele sai da live", async () => {
+        const AV1_CODEC: RTCRtpCodec = { mimeType: "video/AV1", clockRate: 90000, sdpFmtpLine: "level-idx=5;profile=0;tier=0" };
+        const NVENC_AV1 = "MediaFoundationVideoEncodeAccelerator (NVIDIA AV1 Encoder MFT)";
+        for (const [name, his, rates, stays] of [
+            ["av1placa", AV1_CODEC, { mimeType: "video/AV1", implementation: NVENC_AV1, powerEfficient: true }, true],
+            ["h264placa", H264_HIGH, { mimeType: "video/H264", implementation: NVENC, powerEfficient: true }, true],
+            ["openh264", H264_HIGH, { mimeType: "video/H264", implementation: "OpenH264", powerEfficient: false }, false]
+        ] as [string, RTCRtpCodec, Partial<EncoderSim["rates"]>, boolean][]) {
+            const v = await watcher(name);
+            await seconds(rig, 3);
+            assert.ok(!suspect());
+            v.sender.params.codecs = negotiatedCodecs([H265_CODEC, his]);
+            v.sim.set(rates);
+            await seconds(rig, 6);
+            await turns();
+            assert.ok(suspect(), `${name}: a falha conta`);
+            assert.equal(getLocalCaps().h265ProbeOk, true, `${name}: uma só não desliga`);
+            assert.equal(rt.local!.viewers.has(v.peerId), stays, name);
+            resetHwOnlySendFailuresForTests();
+            pluginSettings.set("hwH265Probe", H265_OK);
+            setH264HighProbeOk(true);
+        }
+    });
+
+    test("com o H.265 ainda na lista de agora, ou com a lista curta desligada: conta 1 falha, como sempre", async () => {
+        for (const off of [false, true]) {
+            setGpuOnlyListForTests(off ? false : null);
+            const v = await watcher(`trocou${off}`);
+            await seconds(rig, 3);
+            if (off) v.sender.params.codecs = negotiatedCodecs([H264_HIGH, H264_BASELINE]);
+            else v.sender.params.codecs = negotiatedCodecs([H265_CODEC, H264_HIGH]);
+            v.sim.set({ mimeType: "video/H264", implementation: NVENC });
+            await seconds(rig, 2);
+            assert.ok(suspect(), String(off));
+            resetHwOnlySendFailuresForTests();
+            pluginSettings.set("hwH265Probe", H265_OK);
+        }
+    });
+});
+
 // por ultimo: a placa travada fica marcada neste processo (stuckInThisSession)
+/** O encoder que nao abriu nao diz o nome (medido em 31/12: 39 de 39 envios recusados). */
+const nameless = (v: Viewer) => void (v.sender.stats = () => v.sim.stats().map(({ encoderImplementation: _, powerEfficientEncoder: __, ...s }) => s));
+
+describe("o encoder nem abriu, sem outro envio saindo", () => {
+    const unopened = async (name: string) => {
+        const v = await watcher(name, BOTH, { fps: 0, kbps: 0 });
+        nameless(v);
+        return v;
+    };
+    const STALL_S = H264_STALL_MS / 1000 + 2;
+
+    test("1ª vez: contido, 1 falha contada, nada desligado nem gravado como travado; o próximo ainda vai em H.265. Dois juntos contam como uma", async () => {
+        const since = logMark();
+        const [a, b] = [await unopened("sozinho"), await unopened("junto")];
+        await seconds(rig, STALL_S);
+        assert.ok(a.contained() && b.contained());
+        assert.deepEqual([getLocalCaps().h265ProbeOk, h265ProbeRecord()?.verdict, getLocalCaps().h264HwEncode, stuckRecord()], [true, "ok", true, null]);
+        assert.ok(suspect(), "a 1ª falha fica como suspeita");
+        assert.deepEqual(repliesTo(rig.room, a.peerId).at(-1), { op: "stuck" });
+        assert.match(getState().lastError!, /^A transmissão para junto \(\w+\) travou ao começar\. /);
+        const line = since().find(l => l.startsWith(`O encoder H.265 para ${a.label} não codificou nenhum quadro em 8 s`))!;
+        assert.match(line, /; só este espectador sai do H\.265 \(1ª falha.* falhar de novo: o encoder não abriu \(a placa de vídeo pode só estar ocupada\)\. .* A placa não fica marcada como travada\.$/);
+        const next = await watcher("depois");
+        await seconds(rig, 3);
+        assert.equal(sendPlanFor(next.peerId)?.codec, "h265");
+        assert.equal(next.contained(), false);
+    });
+
+    test("2ª vez (outra falha, não a mesma): a placa travou, como sempre: desliga e grava", async () => {
+        await unopened("primeira");
+        await seconds(rig, STALL_S);
+        assert.equal(getLocalCaps().h265ProbeOk, true);
+        await seconds(rig, 16);
+        const v = await unopened("segunda");
+        assert.equal(sendPlanFor(v.peerId)?.codec, "h265");
+        await seconds(rig, STALL_S);
+        await turns();
+        assert.equal(v.contained(), true);
+        assert.deepEqual([getLocalCaps().h265ProbeOk, h265ProbeRecord()?.verdict, h265ProbeRecord()?.source], [false, "broken", "stream"]);
+        assert.equal(getLocalCaps().h264HwEncode, false, "nesta sessão, nada mais pela placa");
+    });
+
+    test("com a lista curta desligada: travou já na 1ª, como na 0.4.18", async () => {
+        setGpuOnlyListForTests(false);
+        const v = await unopened("desligada");
+        await seconds(rig, STALL_S);
+        assert.equal(v.contained(), true);
+        assert.equal(getLocalCaps().h265ProbeOk, false);
+    });
+});
+
 describe("a placa cheia", () => {
     test("o 13º envio não começa com os outros 12 saindo: contido sem culpa, o aviso diz que a placa não deu conta; quem assiste continua", async () => {
         const healthy: Viewer[] = [];
         for (let i = 1; i <= 12; i++) healthy.push(await watcher(`v${i}`));
         await seconds(rig, 3);
         const last = await watcher("treze", BOTH, { fps: 0, kbps: 0 });
-        // o encoder que nao abriu nao diz o nome
-        last.sender.stats = () => last.sim.stats().map(({ encoderImplementation: _, powerEfficientEncoder: __, ...s }) => s);
+        nameless(last);
         const since = logMark();
         await seconds(rig, H264_STALL_MS / 1000 + 2);
         assert.equal(last.contained(), true);
@@ -399,7 +537,7 @@ describe("a placa cheia", () => {
     for (const [what, other] of [
         ["sem outro envio", null], ["o outro também parado", { fps: 0, kbps: 0 }], ["o outro só em H.264", { hwDecode: null }], ["a lista curta desligada", "off"]
     ] as const) {
-        test(`${what}: a placa travou, como sempre (o H.265 fica desligado neste PC)`, async () => {
+        test(`${what}, o encoder com nome e nenhum quadro: a placa travou, como sempre (o H.265 fica desligado neste PC)`, async () => {
             const v2 = other && other !== "off" && "hwDecode" in other ? await watcher("outro", null) : other ? await watcher("outro") : null;
             await seconds(rig, 3);
             if (other === "off") setGpuOnlyListForTests(false);

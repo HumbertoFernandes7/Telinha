@@ -23,7 +23,7 @@ import { type FakeCopyEnv, fakeCopyEnv, type FakeCopyWorker } from "@test/fakes/
 import { installNative } from "@test/fakes/native";
 import { pluginSettings } from "@test/fakes/vencord";
 import {
-    captureStream, DEFAULT_VIDEO_CODECS, type FakeMediaStream, type FakeMediaStreamTrack, FakeRTCRtpSender, negotiatedCodecs, rtpCapabilities, videoSenderStats
+    captureStream, DEFAULT_VIDEO_CODECS, EncoderSim, type FakeMediaStream, type FakeMediaStreamTrack, FakeRTCRtpSender, negotiatedCodecs, rtpCapabilities, videoSenderStats
 } from "@test/fakes/webrtc";
 import {
     connectViewer, createRig, destroyRig, enterCall, leaveCall, logMark, removalsFrom, screenOptions, seconds, type StreamingRig, streamsTo, turns, videoSenderOf, windowOptions
@@ -241,6 +241,36 @@ describe("acerto do tamanho: quando liga", () => {
             await start(1219, 800);
             assert.equal(fake.workers.length, 0);
             same(rt.local!.stream, latest().stream, "o mesmo stream do getDisplayMedia");
+        } finally {
+            stopStreaming();
+            await textureCapture(true);
+        }
+    });
+
+    test("lista curta: na janela com o acerto e na tela, sim; numa janela sem ele, tudo como na 0.4.18 (a própria captura pode ficar ímpar)", async () => {
+        const H265_ONLY = { v: 1, h264High: true, h265: true };
+        const planOf = async (name: string, opts = windowOptions()) => {
+            await start(1280, 720, opts);
+            const v = await watcher(name, H265_ONLY);
+            const p = sendPlanFor(v.peerId);
+            return { v, plan: [p?.codec, p?.gpuOnly] };
+        };
+        assert.deepEqual((await planOf("comacerto")).plan, ["h265", true]);
+        stopStreaming();
+        await textureCapture(false);
+        try {
+            assert.deepEqual((await planOf("tela", screenOptions())).plan, ["h265", true], "tela inteira");
+            stopStreaming();
+            const { v, plan } = await planOf("semacerto");
+            assert.ok(!rt.local!.even);
+            assert.deepEqual(plan, ["h265", undefined], "H.265, com a lista inteira");
+            // e sem o vigia do envio mudo, que so existe por causa da lista curta
+            const sim = new EncoderSim({ mimeType: "video/H265", implementation: NVENC_HEVC, powerEfficient: true });
+            v.sender.stats = () => sim.stats().map(s => (s.type === "candidate-pair" ? { ...s, responsesReceived: Math.floor(performance.now() / 2500) } : s));
+            await seconds(rig, 3);
+            sim.set({ fps: 0, kbps: 0 });
+            await seconds(rig, 20);
+            assert.equal(v.contained(), false);
         } finally {
             stopStreaming();
             await textureCapture(true);
@@ -731,6 +761,28 @@ describe("acerto do tamanho: culpa do H.265", () => {
         await seconds(rig, 1);
         await turns();
         return since().filter(l => l.startsWith(`O H.265 para ${v.label} saiu do ar`));
+    }
+
+    for (const phase of [0, 1, 2, 3]) {
+        test(`janela a 1 quadro/s e o acerto travado (fase ${phase}): a transmissão para com o motivo da captura; ninguém é contido e o H.265 não leva falha`, async () => {
+            await start(1280, 720);
+            const track = Object.defineProperty(latest().track, "stats", { get: () => ({ totalFrames: Math.floor(performance.now() / 1000) }) });
+            assert.ok(track === latest().track);
+            const v = await watcher(`devagar${phase}`, BOTH);
+            const sim = new EncoderSim({ fps: 1, sourceFps: 1, kbps: 400, mimeType: "video/H265", implementation: NVENC_HEVC, powerEfficient: true });
+            v.sender.stats = () => sim.stats().map(s => (s.type === "candidate-pair" ? { ...s, responsesReceived: Math.floor(performance.now() / 2500) } : s));
+            await seconds(rig, 6 + phase);
+            assert.equal(v.contained(), false);
+            // o gerador para de aceitar quadros: o encoder fica sem nada para codificar. A proxima resposta ainda traz os que
+            // entraram desde a anterior, entao o vigia do acerto comeca a contar depois do checkMuted
+            stats = { written: 1_000_000 };
+            sim.set({ fps: 0, kbps: 0 });
+            for (let i = 0; i < 30 && rt.local; i++) await seconds(rig, 1);
+            assert.ok(!rt.local, "o vigia do acerto parou a transmissão");
+            assert.equal(getState().lastError, FAILED_TEXT);
+            assert.equal(v.contained(), false);
+            assert.ok(!suspect());
+        });
     }
 
     test("queda com a janela ímpar parada: agora conta como falha do H.265 (o encoder nunca viu ímpar); o log diz os dois tamanhos", async () => {

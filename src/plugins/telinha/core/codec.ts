@@ -785,7 +785,8 @@ export function applyCodecPreferences(transceiver: RTCRtpTransceiver, codec: Vid
             const first = h264ProfileLevelId(sorted[0].sdpFmtpLine ?? "");
             const firstOk = codec === "h264" && isPacketizationMode1(sorted[0].sdpFmtpLine ?? "");
             if (isHwOnlyCodec(codec)) {
-                const vp9Next = codec === "h265" && caps.some(c => /^video\/vp9$/i.test(c.mimeType));
+                // com a lista curta (sdp.ts) o VP9 desta ordem nao chega a valer para o nosso envio: nao promete no log
+                const vp9Next = codec === "h265" && !gpuOnlyList() && caps.some(c => /^video\/vp9$/i.test(c.mimeType));
                 const reserve = h264Profile ? `reserva H.264 perfil ${h264Profile}${h264Backup ? `/${h264Backup}` : ""} logo depois`
                     : vp9Next ? "sem reserva H.264; VP9 logo depois" : "sem reserva H.264";
                 return `${CODEC_RTP_NAME[codec]} primeiro (${matched} variante(s), capacidades do ${name}; ${reserve})`;

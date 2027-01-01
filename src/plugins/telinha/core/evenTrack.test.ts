@@ -276,7 +276,7 @@ describe("tamanho dos quadros: no ar", () => {
         total += COPY_FLOW_MIN_FRAMES - 1;
         await clock.tickAsync(POLL_MS * 5);
         assert.deepEqual(l.reasons, [], "poucos quadros ainda");
-        assert.equal(l.even.outputFlat(), false);
+        assert.equal(l.even.outputFlat(), true, "mas a captura já andou sem ele: os vigias do envio não podem culpar o encoder");
         total++;
         // as respostas de stats() nao aceleram o vigia
         for (let i = 0; i < 5; i++) await l.even.stats();
@@ -287,6 +287,31 @@ describe("tamanho dos quadros: no ar", () => {
         await clock.tickAsync(POLL_MS);
         assert.equal(l.even.outputFlat(), false, "parada: quem decide agora é o onFail");
         assert.deepEqual(l.reasons, [`${COPY_FLOW_MIN_FRAMES} quadros da captura sem nenhum chegar aos envios`]);
+    });
+
+    test("captura a 1 quadro/s: parado é visto já na 1ª resposta, muito antes do vigia desistir; o gerador andando zera", async t => {
+        const clock = useFakeClock(t);
+        let total = 100;
+        const l = await live(Object.defineProperty(videoTrack(), "stats", { get: () => ({ totalFrames: total }) }));
+        const run = async (secs: number, written: number) => {
+            for (let i = 0; i < secs; i++) {
+                total++;
+                l.stats!.written += written;
+                await clock.tickAsync(1000);
+            }
+        };
+        await run(10, 1);
+        assert.equal(l.even.outputFlat(), false, "andando a 1 quadro/s");
+        await run(POLL_MS / 1000, 0);
+        assert.equal(l.even.outputFlat(), true);
+        assert.deepEqual(l.reasons, []);
+        await run(POLL_MS / 1000, 1);
+        assert.equal(l.even.outputFlat(), false, "voltou a andar");
+        // a janela para de desenhar: nada a dizer
+        await clock.tickAsync(POLL_MS * 5);
+        assert.equal(l.even.outputFlat(), false);
+        await run(POLL_MS / 1000 * 6, 0);
+        assert.equal(l.reasons.length, 1, "parado de verdade: o vigia desiste");
     });
 
     test("sem o contador da faixa (ausente ou com erro), o vigia usa os quadros que o Worker leu", async t => {

@@ -150,8 +150,10 @@ function mungeRemoteDescription(pc: RTCPeerConnection, description: RTCSessionDe
     const offer = description.type === "offer";
     let videoMids = sendingMids(pc, "video");
     // a oferta dele chega com o nosso envio decidido mas ainda sem m-section (a faixa sem mid, ou ainda sendo posta): ele vai
-    // reaproveitar uma das dele, e nao da para saber qual. Vale para todas as de video
-    if (offer && plan.gpuOnly && !videoMids.size) videoMids = videoMidsOf(description.sdp);
+    // reaproveitar uma das dele, e nao da para saber qual. Vale para todas as de video. Tambem numa colisao (a nossa oferta no
+    // ar, que o rollback do Trystero desfaz junto com este setRemoteDescription): o mid de agora e o da oferta desfeita, e na
+    // dele pode ser outra m-section (ele com audio e nos sem: o audio dele)
+    if (offer && plan.gpuOnly && (!videoMids.size || pc.signalingState === "have-local-offer")) videoMids = videoMidsOf(description.sdp);
     const audioMids = sendingMids(pc, "audio");
     // a banda vai em toda m-section de video, enviando ou nao (sdp.ts → RemoteSdpPlan.bitrate)
     if (!videoMids.size && !audioMids.size && !plan.bitrate) return description;
@@ -223,20 +225,27 @@ export function renegotiate(pc: RTCPeerConnection) {
 /** conexoes no meio de uma negociacao com o plano antigo (renegotiate): a oferta nova vai depois dela */
 const renegotiateAfter = new WeakSet<RTCPeerConnection>();
 
-/** A oferta que ficou esperando (renegotiateAfter), quando `done` (a ultima descricao da negociacao no meio) for aplicada. */
+/**
+ * A oferta que ficou esperando (renegotiateAfter), quando `done` (a ultima descricao da negociacao no meio) for aplicada. O
+ * pedido e conferido so no fim: ele pode chegar com a descricao ja sendo aplicada.
+ */
 function thenRenegotiate(pc: RTCPeerConnection, done: Promise<void>): Promise<void> {
-    if (!renegotiateAfter.has(pc)) return done;
-    return done.then(() => {
-        if (pc.signalingState !== "stable") return;
-        renegotiateAfter.delete(pc);
-        offerSoon(pc);
-    });
+    done.then(() => {
+        if (pc.signalingState === "stable" && renegotiateAfter.delete(pc)) offerSoon(pc);
+    }, () => { });
+    return done;
 }
 
-/** Num setTimeout: o Trystero le o localDescription (a resposta que ainda vai mandar) logo depois do setLocalDescription. */
+/**
+ * Num setTimeout: o Trystero le o localDescription (a resposta que ainda vai mandar) logo depois do setLocalDescription. Se
+ * uma oferta dele entrou nesse meio tempo (pode ter sido com o plano de antes), o pedido fica para depois dela; uma oferta
+ * nossa no ar ja leva o plano novo.
+ */
 function offerSoon(pc: RTCPeerConnection) {
     setTimeout(() => {
-        if (pc.signalingState === "stable" && !contained.has(pc)) pc.onnegotiationneeded?.(new Event("negotiationneeded"));
+        if (contained.has(pc)) return;
+        if (pc.signalingState === "stable") pc.onnegotiationneeded?.(new Event("negotiationneeded"));
+        else if (pc.signalingState === "have-remote-offer") renegotiateAfter.add(pc);
     }, 0);
 }
 

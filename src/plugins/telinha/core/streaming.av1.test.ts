@@ -458,7 +458,8 @@ test("um envio em AV1 que trava (nada sai, o encoder da placa): contido; marca o
     let source = 0;
     v.sender.stats = () => videoSenderStats({
         mimeType: "video/AV1", framesEncoded: 0, bytesSent: 0, sourceFrames: (source += 60), sourceFps: 60,
-        omit: ["encoderImplementation", "powerEfficientEncoder", "frameWidth", "frameHeight"]
+        // com o nome: a placa abriu o encoder e ele parou (sem nome ele nem abriu: streaming.gpuOnly.test.ts)
+        encoderImplementation: NVENC_AV1, powerEfficientEncoder: true, omit: ["frameWidth", "frameHeight"]
     });
     const since = logMark();
     await seconds(rig, H264_STALL_MS / 1000 + 2);

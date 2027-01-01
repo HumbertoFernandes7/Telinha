@@ -16,8 +16,9 @@
 
 /**
  * O VP8/VP9 so vai ao ar com o VP9 escolhido na mao: liga a lista curta (sdp.ts, peerConnection.ts) e tudo o que depende
- * dela em streaming.ts (sem ela pronta nao transmite, troca de codec renegociando, vigia do envio mudo). Deu problema numa
- * live: `false` aqui volta tudo ao que era na 0.4.18 (o VP9 logo depois na lista, e o espectador sai no tick seguinte).
+ * dela em streaming.ts (sem o acerto do tamanho pronto nao transmite, troca de codec renegociando, vigia do envio mudo). Deu
+ * problema numa live: `false` aqui volta a negociacao e esses vigias ao que eram na 0.4.18 (o VP9 logo depois na lista, e o
+ * espectador sai no tick seguinte). O acerto do tamanho (core/evenTrack.ts) e as escalas dele continuam ligados.
  */
 const GPU_ONLY_LIST = true;
 let gpuOnlyOverride: boolean | null = null;
