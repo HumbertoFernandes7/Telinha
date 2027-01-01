@@ -1131,32 +1131,52 @@ func TestInteropPlaca(t *testing.T) {
 	t.Logf("o amigo recebeu %d imagens\n%s", a.n(), p.texto.String())
 }
 
-// Um programa de teste que nao compila tem de derrubar o build.cmd: ele saia com codigo 0, e a falha passava por sucesso.
+// Um programa de teste que nao compila, ou que morre antes do fim, tem de derrubar o build.cmd: ele saia com codigo 0, e a falha
+// passava por sucesso.
 func TestBuildAvisaFalha(t *testing.T) {
 	t.Parallel()
 	if _, err := os.Stat(os.Getenv("ProgramFiles(x86)") + `\Microsoft Visual Studio\Installer\vswhere.exe`); err != nil {
 		t.Skip("so com o Visual Studio")
 	}
-	for _, quebra := range []string{"test/test-window.cpp", "src/nv12.hlsl", ""} {
-		pasta := t.TempDir()
-		for _, sub := range []string{"src", "test"} {
-			_ = os.Mkdir(filepath.Join(pasta, sub), 0o700)
-		}
-		for _, f := range []string{"build.cmd", "src/nv12.hlsl", "src/telinha-live.rc"} {
-			b, err := os.ReadFile(filepath.Join("../native-capture", f))
-			if err != nil {
-				t.Fatal(err)
+	const quebrado = "#error de proposito\n"
+	for nome, caso := range map[string]struct{ arquivo, texto string }{
+		"inteiro":                {},
+		"programa nao compila":   {"test/test-window.cpp", quebrado},
+		"shader nao compila":     {"src/nv12.hlsl", quebrado},
+		"teste morre no meio":    {"test/test-unit.cpp", "int wmain() { return static_cast<int>(0xC0000005); }\n"},
+		"teste acusa um defeito": {"test/test-unit.cpp", "int wmain() { return 1; }\n"},
+	} {
+		t.Run(nome, func(t *testing.T) {
+			t.Parallel()
+			pasta := t.TempDir()
+			escreve := func(arquivo, texto string) {
+				if err := os.WriteFile(filepath.Join(pasta, arquivo), []byte(texto), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			_ = os.WriteFile(filepath.Join(pasta, f), b, 0o600)
-		}
-		_ = os.WriteFile(filepath.Join(pasta, "src/main.cpp"), []byte("int wmain() { return 0; }\n"), 0o600)
-		args := []string{"/c", filepath.Join(pasta, "build.cmd")}
-		if quebra != "" {
-			_ = os.WriteFile(filepath.Join(pasta, quebra), []byte("#error de proposito\n"), 0o600)
-			args = append(args, "--test")
-		}
-		if saida, err := exec.Command("cmd", args...).CombinedOutput(); (err != nil) != (quebra != "") {
-			t.Errorf("com %q quebrado: %v\n%s", quebra, err, saida)
-		}
+			for _, sub := range []string{"src", "test"} {
+				_ = os.Mkdir(filepath.Join(pasta, sub), 0o700)
+			}
+			for _, f := range []string{"build.cmd", "src/nv12.hlsl", "src/telinha-live.rc"} {
+				b, err := os.ReadFile(filepath.Join("../native-capture", f))
+				if err != nil {
+					t.Fatal(err)
+				}
+				escreve(f, string(b))
+			}
+			for _, f := range []string{"control", "converter", "encoder", "gpu", "hevc", "json", "link", "options", "stats", "transport"} {
+				escreve("src/"+f+".cpp", "")
+			}
+			for _, f := range []string{"src/main", "test/test-window", "test/test-unit", "test/prova"} {
+				escreve(f+".cpp", "int wmain() { return 0; }\n")
+			}
+			if caso.arquivo != "" {
+				escreve(caso.arquivo, caso.texto)
+			}
+			saida, err := exec.Command("cmd", "/c", filepath.Join(pasta, "build.cmd"), "--test").CombinedOutput()
+			if (err != nil) != (caso.arquivo != "") {
+				t.Errorf("%v\n%s", err, saida)
+			}
+		})
 	}
 }

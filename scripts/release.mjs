@@ -37,6 +37,7 @@ export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const TEMPLATE = join(REPO, ".github", "release", "notes-template.md");
 export const GITHUB_REPO = "HumbertoFernandes7/Telinha";
 export const INSTALLER = "TelinhaInstaller.exe";
+const LIVE_PROGRAM = "telinha-live.exe";
 const ZIP_RE = /^Telinha-addon-[0-9A-Za-z._-]+\.zip$/; // the updater's ASSET_RE
 
 // ------------------------------------------------------------------------------------------- versions
@@ -82,9 +83,11 @@ export function nextVersion(pkgVersion, tags) {
 
 /**
  * Files whose change is a change for users: the plugin (src/, tests excluded), the add-on loader and its build, the
- * audio helper, the installer (tests and test data excluded), the dependencies, and what the add-on is compiled with
- * (vencord.json pins the Vencord it is built against, tsconfig.json is handed to esbuild). Everything else (test/,
- * scripts/, .github/, docs, Markdown anywhere, coverage-floor.json, assets/...) never makes a release on its own.
+ * audio helper, the live program (tests and measuring scripts excluded), the installer (tests and test data excluded),
+ * the dependencies, and what the add-on is compiled with (vencord.json pins the Vencord it is built against,
+ * tsconfig.json is handed to esbuild). Everything else (test/, scripts/, .github/, docs, Markdown anywhere,
+ * coverage-floor.json, assets/, servidor/ (not in the package: it runs on the live server)...) never makes a release on
+ * its own.
  */
 export function isProductPath(file) {
     const f = String(file).replace(/\\/g, "/").replace(/^\.\//, "");
@@ -93,6 +96,7 @@ export function isProductPath(file) {
     if (f.startsWith("src/")) return !/\.test\.tsx?$/.test(f);
     if (f.startsWith("addon/loader/") || f.startsWith("addon/build/")) return true;
     if (f.startsWith("native-audio/")) return !f.startsWith("native-audio/test/");
+    if (f.startsWith("native-capture/")) return !/^native-capture\/(test|medicao)\//.test(f);
     if (f.startsWith("installer/")) return !/_test\.go$/.test(f) && !/^installer\/(.*\/)?(testutil|testdata)\//.test(f);
     return false;
 }
@@ -227,16 +231,19 @@ export async function verifyRelease({ version, notes, zip, zipName, sumText, ins
 
     check(`version ${version} is a plain X.Y.Z, newer than the installed ${installedVersion}`, parseVersion(version) && parseVersion(installedVersion) && compareVersions(version, installedVersion) > 0);
     check(`tag ${tag} is version ${version} for the updater`, upd.plainVersion(tag) === version && tag === `v${version}`, upd.plainVersion(tag));
-    let manifest = null;
+    let payload = null;
     try {
-        manifest = zipManifest(zip);
+        payload = upd.readPayloadZip(zip);
     } catch (e) {
         check("the zip is a payload the updater accepts", false, e.message);
     }
-    if (manifest) {
+    if (payload) {
+        const { manifest, optional, optionalErrors } = payload;
         check(`the zip's version.json says ${version}`, manifest.version === version, manifest.version);
         check(`zip named after its commit (${manifest.commit}) and picked by the updater's asset pattern`, zipName === `Telinha-addon-${manifest.commit}.zip` &&
             upd.pickAsset({ assets: [{ name: INSTALLER }, { name: `${zipName}.sha256` }, { name: zipName }] })?.name === zipName, zipName);
+        // o atualizador segue sem o opcional que falta: sem isto a versão sairia sem o programa, e sem erro nenhum
+        check(`the zip carries ${LIVE_PROGRAM}, as its version.json says`, optional.has(LIVE_PROGRAM) && !optionalErrors.length, optionalErrors);
         if (commit) check(`built from ${commit.slice(0, 8)}, from a clean tree`, !/-dirty$/.test(manifest.commit) && String(commit).startsWith(manifest.commit), manifest.commit);
     }
     check(`${zipName}.sha256 names the zip's SHA-256`, upd.hashFromSumFile(sumText, zipName) === zipSha, sumText.trim());

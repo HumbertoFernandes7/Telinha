@@ -4,12 +4,12 @@
  *   pnpm build:addon            (= node addon/build/build-addon.mjs)
  *   options: --out <dir>            default dist/addon (test build: dist/addon-test)
  *            --helper <exe>         default native-audio/bin/telinha-audio.exe, else dist/telinha-audio.exe
- *            --live-helper <exe>    test build only; default native-capture/bin/telinha-live.exe, else dist/telinha-live.exe
+ *            --live-helper <exe>    default native-capture/bin/telinha-live.exe, else dist/telinha-live.exe
  *            --vencord-dist <dir>   official Vencord build for the smoke (default .vencord/dist, made by `pnpm bootstrap`)
  *            --skip-smoke
  *
  * TELINHA_TEST_SERVER=1 (`pnpm build:addon:test`, never in CI): test build of the live through the server. It turns on
- * the TELINHA_TEST_SERVER define in both bundles and packs telinha-live.exe. It needs TELINHA_VERSION above the last
+ * the TELINHA_TEST_SERVER define in both bundles; the files are the same. It needs TELINHA_VERSION above the last
  * release (else the updater replaces it with the normal package); its zip is Telinha-addon-test-<commit>.zip.
  *
  * Output: <out>/payload/ (the files of %APPDATA%\Telinha\addon\), <out>/Telinha-addon-<commit>.zip (+ .sha256).
@@ -80,19 +80,16 @@ if (versionProblem) die(versionProblem);
 const outRoot = resolve(REPO, arg("--out", outputNames(TEST_SERVER).dir));
 const payloadDir = join(outRoot, "payload");
 
-const helperCandidates = arg("--helper") ? [resolve(arg("--helper"))] : [join(REPO, "native-audio", "bin", HELPER), join(REPO, "dist", HELPER)];
-const helperSrc = helperCandidates.find(existsSync);
-if (!helperSrc) die(`${HELPER} not found (looked in ${helperCandidates.join(", ")}). Build it with: native-audio\\build.cmd --copy-to-dist`);
-const otherHelper = helperCandidates.find(p => p !== helperSrc && existsSync(p));
-if (otherHelper && sha256(readFileSync(otherHelper)) !== sha256(readFileSync(helperSrc)))
-    console.warn(`[build:addon] warning: ${otherHelper} differs from ${helperSrc}; using the latter`);
-
-let liveSrc;
-if (TEST_SERVER) {
-    const candidates = arg("--live-helper") ? [resolve(arg("--live-helper"))] : [join(REPO, "native-capture", "bin", LIVE_HELPER), join(REPO, "dist", LIVE_HELPER)];
-    liveSrc = candidates.find(existsSync);
-    if (!liveSrc) die(`${LIVE_HELPER} not found (looked in ${candidates.join(", ")}). Build it with: native-capture\\build.cmd, or pass --live-helper <exe>`);
+/** O programa já compilado: o da opção, senão o da pasta dele, senão a cópia em dist/. Sem ele não sai pacote nenhum. */
+function findExe(name, option, folder) {
+    const candidates = arg(option) ? [resolve(arg(option))] : [join(REPO, folder, "bin", name), join(REPO, "dist", name)];
+    const [src, other] = candidates.filter(existsSync);
+    if (!src) die(`${name} not found (looked in ${candidates.join(", ")}). Build it with: ${folder}\\build.cmd --copy-to-dist, or pass ${option} <exe>`);
+    if (other && sha256(readFileSync(other)) !== sha256(readFileSync(src))) console.warn(`[build:addon] warning: ${other} differs from ${src}; using the latter`);
+    return src;
 }
+const helperSrc = findExe(HELPER, "--helper", "native-audio");
+const liveSrc = findExe(LIVE_HELPER, "--live-helper", "native-capture");
 
 const shortHead = git("rev-parse", "--short=8", "HEAD") ?? "nogit";
 const dirty = !!git("status", "--porcelain");
@@ -243,7 +240,7 @@ writeFileSync(join(payloadDir, "telinha.renderer.js"), rendererJs);
 writeFileSync(join(payloadDir, "telinha.main.js"), mainJs);
 for (const f of LOADER_FILES) copyFileSync(join(ADDON, "loader", f), join(payloadDir, f));
 copyFileSync(helperSrc, join(payloadDir, HELPER));
-if (liveSrc) copyFileSync(liveSrc, join(payloadDir, LIVE_HELPER));
+copyFileSync(liveSrc, join(payloadDir, LIVE_HELPER));
 
 const manifest = {
     format: 1,
@@ -257,20 +254,23 @@ const manifest = {
 };
 writeFileSync(join(payloadDir, "addon.json"), JSON.stringify(manifest, null, 4) + "\n");
 
-const files = {};
+const entries = {};
 for (const name of readdirSync(payloadDir).sort()) {
     const buf = readFileSync(join(payloadDir, name));
-    files[name] = { size: buf.length, sha256: sha256(buf) };
+    entries[name] = { size: buf.length, sha256: sha256(buf) };
 }
+// Fora de `files`, onde tudo é obrigatório: o antivírus pode apagar o programa, e isso não pode barrar a atualização
+const { [LIVE_HELPER]: liveEntry, ...files } = entries;
+const optional = { [LIVE_HELPER]: { ...liveEntry, warning: "O antivírus removeu o programa da live" } };
 const version = {
     name: "Telinha", payloadFormat: 1, version: ADDON_VERSION, commit, vencordBaseCommit, vencordVersion, builtAt,
-    pluginName: PLUGIN_NAME, loaderEntry: "main.js", stubTemplate: "stub-template.js", stubFormat: 1, files
+    pluginName: PLUGIN_NAME, loaderEntry: "main.js", stubTemplate: "stub-template.js", stubFormat: 1, files, optional
 };
 writeFileSync(join(payloadDir, "version.json"), JSON.stringify(version, null, 4) + "\n");
 
 const zipName = outputNames(TEST_SERVER, commit).zip;
 const mtime = new Date(builtAt);
-const zipEntries = Object.fromEntries([...Object.keys(files), "version.json"].map(n => [n, [readFileSync(join(payloadDir, n)), { mtime, level: n.endsWith(".exe") ? 6 : 9 }]]));
+const zipEntries = Object.fromEntries([...Object.keys(entries), "version.json"].map(n => [n, [readFileSync(join(payloadDir, n)), { mtime, level: n.endsWith(".exe") ? 6 : 9 }]]));
 const zip = Buffer.from(zipSync(zipEntries));
 writeFileSync(join(outRoot, zipName), zip);
 const zipHash = sha256(zip);
@@ -278,11 +278,11 @@ writeFileSync(join(outRoot, zipName + ".sha256"), `${zipHash}  ${zipName}\n`);
 
 const shims = { renderer: [...used.renderer].sort(), main: [...used.main].sort() };
 console.log(`built Telinha add-on ${ADDON_VERSION} (${commit}), Vencord base ${vencordBaseCommit}`);
-console.log(`  renderer ${(rendererJs.length / 1024).toFixed(0)} KiB, natives ${(mainJs.length / 1024).toFixed(0)} KiB, helper ${relative(REPO, helperSrc)}`);
-if (liveSrc) console.log(`  TEST BUILD (TELINHA_TEST_SERVER): ${LIVE_HELPER} from ${relative(REPO, liveSrc)}`);
+console.log(`  renderer ${(rendererJs.length / 1024).toFixed(0)} KiB, natives ${(mainJs.length / 1024).toFixed(0)} KiB, helpers ${relative(REPO, helperSrc)}, ${relative(REPO, liveSrc)}`);
+if (TEST_SERVER) console.log("  TEST BUILD (TELINHA_TEST_SERVER)");
 console.log(`  Vencord internals used through window.Vencord: ${shims.renderer.join(", ")}`);
 console.log(`  payload: ${payloadDir}`);
-for (const [n, f] of Object.entries(files)) console.log(`    ${n.padEnd(22)} ${String(f.size).padStart(8)}  ${f.sha256}`);
+for (const [n, f] of Object.entries(entries)) console.log(`    ${n.padEnd(22)} ${String(f.size).padStart(8)}  ${f.sha256}${n in optional ? "  (optional)" : ""}`);
 console.log(`  zip: ${join(outRoot, zipName)}\n  sha256: ${zipHash}`);
 
 // ------------------------------------------------------------------------------------------- smoke
@@ -378,8 +378,7 @@ if (process.platform === "win32" && natives.screenAudioStatus) {
     const st = await natives.screenAudioStatus({});
     check("helper looked up in TELINHA_HELPER_DIR (empty dir -> 'não foi instalado', nothing spawned)", st?.available === false && /não foi instalado/.test(st.reason), st);
 }
-// The live through the server: exe and tunnel only in the test build
-check(`${LIVE_HELPER} ${TEST_SERVER ? "is" : "is not"} in the payload`, (LIVE_HELPER in files) === TEST_SERVER && existsSync(join(payloadDir, LIVE_HELPER)) === TEST_SERVER);
+// The live through the server: the tunnel only in the test build
 const live = await checkLiveCall(natives, TEST_SERVER);
 check(live.label, live.ok, live.extra);
 rmSync(emptyHelperDir, { recursive: true, force: true });
@@ -390,10 +389,13 @@ try {
     const fromZip = upd.readPayloadZip(zip);
     const onDisk = upd.verifyDir(payloadDir);
     check(`updater accepts this zip and payload (${fromZip.files.size} files, version ${fromZip.manifest.version})`, fromZip.manifest.commit === commit && onDisk.commit === commit && !fromZip.ignored.length && upd.compareSemver(ADDON_VERSION, "0.0.0") === 1);
+    const problems = [...fromZip.optionalErrors, ...upd.optionalProblems(payloadDir, onDisk)];
+    check(`${LIVE_HELPER} is optional for the updater, and arrives`, fromZip.optional.has(LIVE_HELPER) && !fromZip.files.has(LIVE_HELPER) && !problems.length, problems);
 } catch (e) {
     check("updater accepts this zip and payload", false, String(e));
 }
-check(`${HELPER} in the payload is a PE executable`, readFileSync(join(payloadDir, HELPER)).subarray(0, 2).toString() === "MZ" && statSync(join(payloadDir, HELPER)).size > 4096);
+for (const exe of [HELPER, LIVE_HELPER])
+    check(`${exe} in the payload is a PE executable`, readFileSync(join(payloadDir, exe)).subarray(0, 2).toString() === "MZ" && statSync(join(payloadDir, exe)).size > 4096);
 
 console.log(failures ? `\nBUILD SMOKE FAILED (${failures})` : "\nBUILD SMOKE PASSED");
 process.exit(failures ? 1 : 0);

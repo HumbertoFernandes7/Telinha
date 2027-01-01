@@ -160,8 +160,15 @@ func (c *Config) finishStage(st *Staged, m *payload.Manifest, ignored []string) 
 		c.logf("payload: ignored files not listed in version.json: %v", ignored)
 	}
 	c.logf("payload: staged %s, %d files, vencordBaseCommit %s", m.Label(), len(m.Files), m.VencordBaseCommit)
+	if missing := payload.MissingOptional(filepath.Join(c.Home(), payload.NewDir), m); len(missing) > 0 {
+		c.logf("payload: optional files missing or wrong, going on without them: %v", missing)
+	}
 	if cur, err := payload.ReadInstalled(c.AddonDir()); err == nil && payload.SameFiles(cur, m) {
 		st.UpToDate = true
+		// só o opcional faltava (antivírus): volta ele, sem trocar a pasta, que gastaria a versão guardada para --rollback
+		if put := payload.RestoreOptional(c.Home(), m); len(put) > 0 {
+			c.logf("payload: optional files put back: %v", put)
+		}
 		_ = fsutil.RemoveAll(filepath.Join(c.Home(), payload.NewDir))
 		c.logf("payload: identical to the installed one, keeping it")
 	}

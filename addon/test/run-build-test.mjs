@@ -1,14 +1,15 @@
 /*
  * The two packages of addon/build/build-addon.mjs (with its own smoke): normal, and test (TELINHA_TEST_SERVER=1), which
- * adds telinha-live.exe and needs a version above the published one. A fake exe stands in for it: nothing here runs it. Needs .vencord and telinha-audio.exe, as
- * `pnpm build:addon` does.
+ * needs a version above the published one. Both carry telinha-live.exe in `optional`, never in `files`. A fake exe stands
+ * in for it: nothing here runs it. Needs .vencord and telinha-audio.exe, as `pnpm build:addon` does.
  */
 import { spawnSync } from "child_process";
-import { createHash } from "crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { fileURLToPath } from "url";
+
+import { sha256, upd } from "./fake/update-kit.mjs";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const tmp = mkdtempSync(join(tmpdir(), "tl-buildtest-"));
@@ -37,26 +38,33 @@ function buildAs(version, name, flag, ...args) {
 }
 const flags = p => ["telinha.renderer.js", "telinha.main.js"].map(f => p.read(f));
 
+/** O pacote leva o programa da live em `optional`, com o aviso, e o zip o entrega inteiro. */
+function checkLiveProgram(label, p) {
+    const { files, optional } = JSON.parse(p.read("version.json"));
+    const bytes = readFileSync(fake);
+    const want = { "telinha-live.exe": { size: bytes.length, sha256: sha256(bytes), warning: "O antivírus removeu o programa da live" } };
+    check(`${label}: telinha-live.exe in \`optional\`, with size, sum and warning`, JSON.stringify(optional) === JSON.stringify(want), JSON.stringify(optional));
+    check(`${label}: never in \`files\`, where a missing file refuses the update`, !files["telinha-live.exe"] && !!files["telinha-audio.exe"], Object.keys(files).join());
+    const zip = upd.readPayloadZip(readFileSync(join(p.out, p.zips())));
+    check(`${label}: the same program in the zip and in payload/`, !!zip.optional.get("telinha-live.exe")?.equals(bytes) && readFileSync(join(p.payload, "telinha-live.exe")).equals(bytes), zip.optionalErrors.join());
+}
+
 try {
     const normal = build("normal", null, "--live-helper", fake);
     check("normal build and smoke pass", normal.status === 0, normal.log);
     if (normal.status === 0) {
-        const { files } = JSON.parse(normal.read("version.json"));
-        check("normal package has no telinha-live.exe, even with --live-helper", !files["telinha-live.exe"] && !existsSync(join(normal.payload, "telinha-live.exe")));
+        checkLiveProgram("normal package", normal);
         check("normal bundles: the define is false, nothing left to runtime", flags(normal).every(js => !/typeof TELINHA_TEST_SERVER|TEST_SERVER = true/.test(js)));
     }
 
-    const other = build("zero", "0");
-    check("TELINHA_TEST_SERVER=0 is the normal build", other.status === 0 && !existsSync(join(other.payload, "telinha-live.exe")), other.log);
+    const other = build("zero", "0", "--live-helper", fake);
+    check("TELINHA_TEST_SERVER=0 is the normal build", other.status === 0 && !/Telinha-addon-test-/.test(other.zips()) && flags(other).every(js => !/TEST_SERVER = true/.test(js)), other.log);
 
     const test = build("test", "1", "--live-helper", fake);
     check("test build and smoke pass", test.status === 0, test.log);
     if (test.status === 0) {
-        const { files } = JSON.parse(test.read("version.json"));
-        const buf = readFileSync(fake);
-        const entry = files["telinha-live.exe"];
         check("test zip is named apart from the normal one", /^Telinha-addon-test-[\w-]+\.zip$/.test(test.zips()), test.zips());
-        check("test package lists telinha-live.exe with size and sum", entry?.size === buf.length && entry.sha256 === createHash("sha256").update(buf).digest("hex"), JSON.stringify(entry));
+        checkLiveProgram("test package", test);
         const [renderer] = flags(test);
         check("test bundles: the define is true", /TEST_SERVER = true/.test(renderer) && flags(test).every(js => !js.includes("typeof TELINHA_TEST_SERVER")));
     }
@@ -64,8 +72,11 @@ try {
     const old = buildAs(null, "noversion", "1", "--live-helper", fake);
     check("test build without TELINHA_VERSION is refused before writing anything", old.status === 1 && /needs TELINHA_VERSION above/.test(old.log) && !existsSync(old.out), old.log);
 
-    const missing = build("missing", "1", "--live-helper", join(tmp, "nope.exe"));
-    check("test build without the program fails with a clear message", missing.status === 1 && /telinha-live\.exe not found \(looked in .*nope\.exe\)/.test(missing.log), missing.log);
+    for (const [label, flag] of [["normal", null], ["test", "1"]]) {
+        const missing = build(`missing-${label}`, flag, "--live-helper", join(tmp, "nope.exe"));
+        check(`${label} build without the program fails, says how to build it and writes nothing`, missing.status === 1 &&
+            /telinha-live\.exe not found \(looked in .*nope\.exe\)\. Build it with: native-capture\\build\.cmd/.test(missing.log) && !existsSync(missing.out), missing.log);
+    }
 } finally {
     rmSync(tmp, { recursive: true, force: true });
 }

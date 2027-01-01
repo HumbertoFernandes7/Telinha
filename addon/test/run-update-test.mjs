@@ -44,8 +44,8 @@ console.log(`Payload: ${payload.dir} (${payload.version.version}, ${payload.vers
 
 // ------------------------------------------------------------------------------------------- payload variants
 
-/** A copy of the built payload as another version: files changed as asked, version.json rehashed. */
-function variant(name, { version, commit, append = {}, replace = {} }) {
+/** A copy of the built payload as another version: files changed as asked, version.json rehashed (`optional`: its field). */
+function variant(name, { version, commit, append = {}, replace = {}, optional }) {
     const dir = join(ROOT, "payloads", name);
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
@@ -57,7 +57,7 @@ function variant(name, { version, commit, append = {}, replace = {} }) {
         writeFileSync(join(dir, f), buf);
         v.files[f] = { size: buf.length, sha256: sha256(buf) };
     }
-    Object.assign(v, { version, commit });
+    Object.assign(v, { version, commit, optional });
     writeFileSync(join(dir, "version.json"), JSON.stringify(v, null, 4) + "\n");
     return dir;
 }
@@ -70,6 +70,16 @@ const OLDER = variant("older-0.0.9", { version: "0.0.9", commit: "old00009" });
 const NEW_BROKEN_LOADER = variant("new-broken-loader", { version: "0.1.1", commit: "brk00101", replace: { "main.js": "throw new Error('simulated broken 0.1.1 loader');\n" } });
 const NEW_BROKEN_NATIVES = variant("new-broken-natives", { version: "0.1.1", commit: "nat00101", append: { "main.js": marker("0.1.1") }, replace: { "telinha.main.js": "throw new Error('simulated broken 0.1.1 natives');\n" } });
 const MISMATCH = variant("mismatch-0.1.2", { version: "0.1.2", commit: "mis00102" });
+
+// A versão que leva o programa da live: telinha-live.exe em `optional`, fora de `files` (o antivírus pode apagar).
+const LIVE = "telinha-live.exe";
+const LIVE_BYTES = Buffer.concat([Buffer.from("MZ"), Buffer.alloc(5000, 7)]);
+const liveEntry = { [LIVE]: { size: LIVE_BYTES.length, sha256: sha256(LIVE_BYTES), warning: "O antivírus removeu o programa da live" } };
+const NEW_LIVE = variant("new-live-0.1.1", { version: "0.1.1", commit: "liv00101", append: { "main.js": marker("0.1.1") }, optional: liveEntry });
+const NEW_LIVE_BAD_SHA = variant("new-live-bad-sha", { version: "0.1.1", commit: "lsh00101", append: { "main.js": marker("0.1.1") }, optional: { [LIVE]: { ...liveEntry[LIVE], sha256: "0".repeat(64) } } });
+// O que já está no PC das pessoas: o atualizador da 0.4.19 (commit 76c123a), que não conhece o campo.
+const OLD_UPDATER = join(HERE, "fake", "updater-0.4.19.js");
+const BASE_OLD_UPDATER = variant("base-old-updater", { version: "0.1.0", commit: "old00100", append: { "main.js": marker("0.1.0") }, replace: { "updater.js": readFileSync(OLD_UPDATER) } });
 
 const filesOf = dir => Object.fromEntries([...Object.keys(JSON.parse(readFileSync(join(dir, "version.json"), "utf8")).files), "version.json"].map(f => [f, readFileSync(join(dir, f))]));
 const zipOf = (dir, extra = {}) => Buffer.from(zipSync({ ...Object.fromEntries(Object.entries(filesOf(dir)).map(([n, b]) => [n, new Uint8Array(b)])), ...extra }));
@@ -470,6 +480,54 @@ console.log("\nU12 pure helpers");
     check("asset picked by the installer's pattern", upd.pickAsset({ assets: [{ name: "TelinhaInstaller.exe" }, { name: "Telinha-addon-abc.zip.sha256" }, { name: "Telinha-addon-abc.zip" }] })?.name === "Telinha-addon-abc.zip");
 }
 
+const live = t => join(t.addonDir, LIVE);
+const hasLive = file => existsSync(file) && readFileSync(file).equals(LIVE_BYTES);
+const zipLive = zipOf(NEW_LIVE, { [LIVE]: new Uint8Array(LIVE_BYTES) });
+
+console.log("\nU13 arquivo opcional (telinha-live.exe): certo entra; ausente ou com SHA errado, a atualização entra sem ele e avisa");
+for (const [label, zip, arrives] of [
+    ["certo", zipLive, true],
+    ["ausente do zip", zipOf(NEW_LIVE), false],
+    ["SHA-256 errado", zipOf(NEW_LIVE_BAD_SHA, { [LIVE]: new Uint8Array(LIVE_BYTES) }), false]
+]) {
+    const t = makeHome(`u13-${label.slice(0, 5).trim()}`);
+    gh.publish("v0.1.1", zip);
+    const s = await updaterFor(t, gh).check({ autoDownload: true });
+    check(`${label}: pronta, sem erro`, s.phase === "ready" && !s.error && verifies(t.staged) === "0.1.1", s);
+    const r = updaterFor(t, null).startup();
+    check(`${label}: a versão nova entrou no início seguinte, ${arrives ? "com" : "sem"} o programa`, r?.kind === "swapped" && verifies(t.addonDir) === "0.1.1" && hasLive(live(t)) === arrives && existsSync(live(t)) === arrives, r);
+    const missing = updaterFor(t, null).status().optionalMissing;
+    check(`${label}: ${arrives ? "sem aviso" : "o aviso fica em status()"}`, arrives ? missing.length === 0 : missing[0]?.name === LIVE && missing[0].warning === liveEntry[LIVE].warning, missing);
+}
+
+console.log("\nU14 opcional apagado depois de gravado: o conserto baixa o zip da própria versão e põe só ele");
+{
+    const t = makeHome("u14", { installed: NEW_LIVE });
+    const before = dirHash(t.addonDir);
+    writeFileSync(live(t), LIVE_BYTES);
+    rmSync(live(t), { force: true }); // o antivírus
+    gh.publish("v0.1.1", zipLive);
+    const s = await updaterFor(t, gh).check({ autoDownload: true });
+    check("de volta em addon\\, sem preparar atualização nenhuma", s.phase === "up-to-date" && hasLive(live(t)) && !s.optionalMissing.length && !existsSync(t.staged) && !leftovers(t).length, s);
+    rmSync(live(t), { force: true });
+    check("o resto de addon\\ não mudou", dirHash(t.addonDir) === before);
+    const again = await updaterFor(t, gh).check({ autoDownload: true });
+    check("apagado de novo no mesmo dia: não baixa outra vez, só avisa", zipDownloads() === 1 && !existsSync(live(t)) && again.optionalMissing[0]?.tries === 1, again);
+}
+
+console.log("\nU15 o atualizador da 0.4.19 recebe um zip com `optional`: atualiza normalmente");
+{
+    const old = require(OLD_UPDATER);
+    const oldUpdaterFor = t => old.createUpdater({ addonDir: t.addonDir, apiBase: gh.base });
+    const t = makeHome("u15");
+    gh.publish("v0.1.1", zipLive);
+    const s = await oldUpdaterFor(t).check({ autoDownload: true });
+    check("baixou, conferiu e preparou", s.phase === "ready" && s.ready === "0.1.1" && !s.error, s);
+    check("trocou no início seguinte, sem copiar o programa", oldUpdaterFor(t).startup()?.kind === "swapped" && old.verifyDir(t.addonDir).version === "0.1.1" && !existsSync(live(t)));
+    await updaterFor(t, gh).check({ autoDownload: true });
+    check("o atualizador da versão nova põe o programa", hasLive(live(t)));
+}
+
 // ------------------------------------------------------------------------------------------- I: the real loader at Discord start
 console.log("\nI1 full cycle through the real loader: check (Electron net.fetch path) -> staged -> swapped at the next start -> good start confirmed");
 let cycleTree;
@@ -568,6 +626,19 @@ console.log("\nI6 --vanilla: no swap, no hooks");
         return existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : {};
     })();
     check("addon\\ unchanged, addon.new kept", r.afterLoad?.discordLoaded && verifies(t.addonDir) === "0.1.0" && verifies(t.staged) === "0.1.1");
+}
+
+console.log("\nI7 quem está na 0.4.19 pula para a versão com o programa opcional: entra, abre e se conserta sozinha");
+{
+    const t = makeTree("i7", { installed: BASE_OLD_UPDATER });
+    gh.publish("v0.1.1", zipLive);
+    const r1 = await boot("i7-a", t, { TELINHA_UPDATE_API: gh.base, FAKE_ADDON_CALLS: "bootOk,check" });
+    check("início 1: o atualizador antigo preparou a versão nova", r1.loaderMarker === "0.1.0" && r1.addonCalls?.check?.phase === "ready" && verifies(t.staged) === "0.1.1", r1.addonCalls);
+    const r2 = await boot("i7-b", t, { TELINHA_UPDATE_API: gh.base, FAKE_ADDON_CALLS: "bootOk,status,check" });
+    const a2 = r2.addon ?? {};
+    check("início 2: Discord + Vencord + Telinha 0.1.1 abriram sem o programa, sem erro, início confirmado", r2.afterLoad?.discordLoaded && a2.vencordLoaded && r2.loaderMarker === "0.1.1" && !a2.errors?.length && r2.addonCalls?.bootOk?.confirmed === true, a2.errors);
+    check("o plugin recebe o aviso pelo updateStatus", r2.addonCalls?.status?.optionalMissing?.[0]?.warning === liveEntry[LIVE].warning, r2.addonCalls?.status);
+    check("a verificação desse mesmo início já põe o programa", hasLive(live(t)) && r2.addonCalls?.check?.optionalMissing?.length === 0 && /update: optional file put back/.test(t.mainLog()), r2.addonCalls?.check);
 }
 
 // ------------------------------------------------------------------------------------------- the Go installer reads the result

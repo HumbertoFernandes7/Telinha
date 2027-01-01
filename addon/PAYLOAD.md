@@ -42,11 +42,13 @@ dist/addon/
 | `telinha.renderer.js` | the Telinha plugin, renderer side (built from `src/plugins/telinha`, CSS inlined; **no `telinha.css`**) | `main.js` |
 | `telinha.main.js` | the Telinha plugin natives (`native.ts`), CommonJS | `main.js` |
 | `telinha-audio.exe` | whole-screen audio helper (`native-audio/`), spawned by `telinha.main.js`; also its one-shot `--gpu-priority` mode (Discord's GPU priority while streaming, section 6.1) | `telinha.main.js` |
+| `telinha-live.exe` | the program of the live through the server (`native-capture/`), spawned by `telinha.main.js`; **optional**: an antivirus may delete it (below) | `telinha.main.js` |
 | `stub-template.js` | template of the stub's `index.js` (section 3) | installers |
 | `version.json` | build identity + SHA-256 of every other file (below) | installers |
 
-The installer must copy **every file listed in `version.json.files` plus `version.json`**, and nothing else. It
-must not rename files: `main.js` resolves its siblings by these names.
+The installer must copy **every file listed in `version.json.files` plus `version.json`**, the files of
+`version.json.optional` that check out (below), and nothing else. It must not rename files: `main.js` resolves its
+siblings by these names.
 
 ### `version.json`
 
@@ -70,12 +72,36 @@ must not rename files: `main.js` resolves its siblings by these names.
 }
 ```
 
-- `files` lists every payload file except `version.json` itself. The installer verifies size + SHA-256 of each
-  extracted file and aborts (leaving the previous install intact) on any mismatch.
+- `files` lists every payload file except `version.json` itself and the `optional` ones. The installer verifies size +
+  SHA-256 of each extracted file and aborts (leaving the previous install intact) on any mismatch.
 - `vencordBaseCommit`: the upstream Vencord commit the plugin was compiled against. The plugin uses only
   `window.Vencord` exports that are stable across releases, so a newer official Vencord is expected to work; the
   installer may show this value but must not refuse on a mismatch.
 - `payloadFormat` / `stubFormat`: bumped only on incompatible changes to this document.
+
+#### `optional` (a file an antivirus may delete)
+
+```json
+"optional": {
+  "telinha-live.exe": { "size": 283648, "sha256": "<64 lowercase hex>", "warning": "O antivírus removeu o programa da live" }
+}
+```
+
+`build-addon.mjs` lists exactly this file; packages up to 0.4.19 have no `optional`. It sits outside `files` because every
+file in `files` is mandatory (a missing one refuses the update); an optional file is checked the same way (size +
+SHA-256) and copied next to the others, but **nothing that happens to it stops an install, an update, a rollback or
+Discord's start** (the one exception is in 8.3):
+
+- Missing from the zip, different from `version.json`, or not writable: the install / update goes on without it, and it is
+  logged. Only a verified copy is ever put in `addon\`.
+- Its name must match `^[a-z0-9][a-z0-9._-]*$` (lowercase only: on Windows `MAIN.JS` is `main.js`), be an ordinary file name
+  and not be `version.json` or a name in `files`. `size` is above 0, and the limits of the payload (500 files, 256 MiB) count
+  `files` and `optional` together. An entry that breaks a rule is left out and the others still count; an `optional` that
+  is not an object counts as absent. An optional file never makes `version.json` invalid.
+- `warning` is the pt-BR text for the user (one line, cut at 200 characters; a default one when it is not a text).
+- `payloadFormat` stays 1: readers up to 0.4.19 ignore the field and the file (an unlisted zip entry). Someone who updates
+  from one of them gets the new version without the file, and that version's own updater fetches it (section 8.7). The
+  Node dev installer does not copy it either.
 
 ### `addon.json` (runtime manifest, read by `main.js`; installers treat it as opaque)
 
@@ -203,7 +229,8 @@ Vencord's installer (Repair) first.
 ## 4. Install / update / repair (one idempotent operation)
 
 1. **Discord must not be running**: no `Discord.exe`, `DiscordPTB.exe`, `DiscordCanary.exe`, `DiscordDevelopment.exe`
-   processes (tray included). Refuse otherwise (`telinha-audio.exe` and `main.log` may also be held open).
+   processes (tray included). Refuse otherwise (`telinha-audio.exe`, `telinha-live.exe` and `main.log` may also be held
+   open; the installer closes those two programs when they run from `%APPDATA%\Telinha`).
 2. For each flavor root the user picked (default: every `%LOCALAPPDATA%\Discord*` root that has Vencord installed),
    take the **newest** `app-*` folder (compare the dotted version numerically) that has a `resources` folder. That is
    the folder Discord runs and the one Vencord's installer patches. Older `app-*` folders are left alone.
@@ -212,7 +239,10 @@ Vencord's installer (Repair) first.
 4. **Payload**: extract the zip to `%APPDATA%\Telinha\addon.new\` (removing any `addon.new` left there, e.g. one staged
    by the automatic updater), verify `version.json.files` (size + SHA-256), then swap: rename `addon` → `addon.old` (if
    present), `addon.new` → `addon`, then `addon.old` → `addon.prev` (replacing an older one; it is what `--rollback`
-   restores). On any failure delete `addon.new` and keep the previous `addon`.
+   restores). On any failure delete `addon.new` and keep the previous `addon`. The `optional` files are copied last, and
+   only the ones that check out (section 1). When the installed payload already has the same `files` nothing is swapped;
+   an optional file missing from `addon` is then put back on its own (a swap would replace `addon.prev` with this same
+   version).
 5. **Backup** (only when the kind was `vencord-stub`): copy `app.asar` to
    `%APPDATA%\Telinha\backup\<FlavorDir>\<app-ver>.app.asar`, overwriting an older backup for the same folder.
    Never back up a `telinha-stub` (we would lose the real Vencord stub).
@@ -438,7 +468,7 @@ process, and the line under the option says whether it worked. If Windows refuse
 No code-signing key: integrity is the SHA-256 GitHub publishes for the zip (same rules as the installer) plus the
 payload's own `version.json`. Discord and Vencord must always start, whatever an update does.
 
-### 8.1 Check and download (main process, never touches `addon\`)
+### 8.1 Check and download (main process, never touches `addon\`, except for 8.7)
 
 - The plugin asks for a check ~15 s after it starts and every 6 h, through the loader's own IPC natives
   `VencordNative.pluginHelpers.TelinhaAddon.{updateStatus, updateCheck({ autoDownload, manual }), updateDownload,
@@ -463,6 +493,8 @@ payload's own `version.json`. Discord and Vencord must always start, whatever an
   newer than the installed version (never a downgrade). Unlisted safe entries are ignored, like the installer does.
 - Staging: the files go to `update\staging-<pid>-<ms>\`, are verified again from disk, then that folder is renamed to
   `addon.new` (replacing an older staged one). `telinha-audio.exe` may be running from `addon\`: it is never touched.
+  The `optional` files that check out are written into `addon.new` only after that rename, so an antivirus busy with one of
+  them cannot hold the update back.
 - Network errors, offline, GitHub's rate limit (403/429: no automatic request until `x-ratelimit-reset`), 5xx and a
   missing release are quiet: logged in `main.log`, shown only on the settings page's status line, retried at the next
   check. No error ever becomes a toast or a notice.
@@ -493,7 +525,10 @@ is running, first thing in `boot()`, before any hook, native or plugin code of t
 2. `addon.new` fully verified again (every file), newer, not bad; otherwise it is deleted.
 3. Under `update\swap.lock`: `addon` → `addon.old`, `addon.new` → `addon` (if this fails, `addon.old` goes back), then
    `addon.old` → `addon.prev`. Each rename retries briefly (antivirus, a process that just exited); a locked folder
-   means "next start". These are the installer's own moves (4.4).
+   means "next start". These are the installer's own moves (4.4). An optional file that does not check out is deleted from
+   `addon.new` first. Windows does not move a folder with an open file in it, so when a rename fails the `optional` files are
+   taken out, the rename is tried again, and they go back in; the same in a rollback (8.4) and in the installer. Only a program
+   that opened one of them without sharing deletion still holds the folder, like any other file of the add-on: next start.
 4. `update\state.json` gets the trial (`version`, `commit`, `previous`, boot marker `armed: false`) and `install.json`
    is updated (8.5).
 5. The running loader forgets every module loaded from `addon\` and requires the new `addon\main.js`, then calls its
@@ -520,7 +555,8 @@ is running, first thing in `boot()`, before any hook, native or plugin code of t
 
 `state.json` (owned by `updater.js`; installers only delete it on uninstall): `format`, `bad`
 (`{ "<version>": { commit, at, reason } }`), `trial`, `staged` (`{ version, commit, tag, asset, sha256, at }` for
-`addon.new`), `lastCheck` (`{ at, etag, release }`), `lastRollback`, `waiting` (`{ version, reason, detail, at, starts,
+`addon.new`), `lastCheck` (`{ at, etag, release }`), `lastRollback`, `optional` (`{ version, commit, tries, at }`: the
+repairs tried for this version, 8.7), `waiting` (`{ version, reason, detail, at, starts,
 pid }`: why the staged version did not go in at a start, and the pid of that start; `reason` is `others` (detail:
 `pids`, `exes`), `in-use` / `activate-failed` (detail: the error `code`), `locked` (a fresh `swap.lock`), `lock-stuck`
 (an old `swap.lock` that cannot be removed) or `trial`; `starts` counts the starts in a row; cleared by a swap, a
@@ -544,3 +580,19 @@ zip with its SHA-256. CI publishes exactly that on every product change merged i
 updater before publishing (`scripts/release.mjs verify`, [docs/releases.md](../docs/releases.md)). The installer's
 default is the same release (`releases/latest`); `--prerelease` lets it take a pre-release for testing, which installed
 copies never update to on their own.
+
+### 8.7 An optional file that is missing
+
+- `updateStatus().optionalMissing` is the notice for the plugin: one entry per `optional` file of the installed version
+  that is not in `addon\` as `version.json` says, `[]` when all is well. `{ name, reason, warning, tries, gaveUp }`;
+  `reason` is `missing`, `invalid` (another size or SHA-256: **do not run it**) or `blocked` (Windows does not let it be
+  read). It is computed at every call, so a file deleted while Discord is open shows up.
+- **Repair**: at the end of a check that found nothing newer (automatic updates on, or the user asked for the check), the
+  updater downloads the zip of the **installed** version again (the `releases/latest` it just read, or
+  `releases/tags/v<version>` when the latest is another one), checks it like any update (8.1) and puts only the missing file
+  in `addon\`, with the SHA-256 the installed `version.json` lists. With a newer version on the way there is no repair: it
+  brings its own file.
+- At most **once per 24 hours and 3 times per installed version**, whether it works or not (an antivirus that deletes it
+  every time must not cost a download at every check). The try is written to `state.json` before the download starts; if it
+  cannot be written, nothing is downloaded. After the third, `gaveUp` is `true`.
+- A failed repair only goes to `main.log` (`update: optional file not put back`): the check's result does not change.
