@@ -371,7 +371,7 @@ void Transport::Transmit(const sockaddr_in& to) const {
 
 void Transport::Receive() {
     BYTE data[512];   // a maior mensagem do servidor tem 308; maior que isto o Windows joga fora
-    for (int i = 0; i < kMaxPerTurn; i++) {
+    for (int i = 0; i < kMaxPerTurn && !saidBye_; i++) {   // o TCHAU vem tres vezes: o primeiro encerra
         sockaddr_in from = {};
         int fromSize = sizeof(from);
         const int n = recvfrom(socket_, reinterpret_cast<char*>(data), sizeof(data), 0, reinterpret_cast<sockaddr*>(&from), &fromSize);
@@ -406,6 +406,8 @@ void Transport::Handle(ByteSpan message, const sockaddr_in& from, bool newest) {
         }
         if (state_ == State::connected) break;
         server_ = from;
+        // achado pela procura do servidor, ele nao veio no connect, e depois de um silencio pode ser o unico que responde
+        if (std::ranges::none_of(session_.routes, [&](const sockaddr_in& r) { return Same(r, from); })) session_.routes.push_back(from);
         Enter(State::connected, state_ == State::opening ? NetEvent::connected : NetEvent::back);
         Probe(from, now);   // conta ja ao servidor qual rota ficou, antes do video
         nextProbe_ = now + kHnsPerSecond;

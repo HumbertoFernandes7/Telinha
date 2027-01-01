@@ -287,6 +287,28 @@ func (p *ponte) estraga(d []byte) {
 	}
 }
 
+// forja cifra uma mensagem como so o servidor sabe, para o que o de hoje nunca manda. `conta`: depois da ultima dele.
+func (p *ponte) forja(conta uint64, m []byte) []byte {
+	srv := p.ve(&p.doSrv, func(passou) bool { return true })
+	conta += srv[len(srv)-1].conta
+	d := binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint32(nil, doServidor<<24|p.k.sid), conta)
+	n := nonce(p.k.salDesce, conta)
+	return p.leSrv.Seal(d, n[:], m, d)
+}
+
+func (p *ponte) entrega(d []byte) { _, _ = p.pc.WriteToUDPAddrPort(d, *p.programa.Load()) }
+
+// retorno copia o ultimo RETORNO do servidor, cobrando estes pacotes.
+func (p *ponte) retorno(cobra ...uint16) []byte {
+	r := p.ve(&p.doSrv, tipo(mRetorno))
+	m := bytes.Clone(r[len(r)-1].m[:24])
+	binary.BigEndian.PutUint16(m[2:], uint16(len(cobra)))
+	for _, s := range cobra {
+		m = binary.BigEndian.AppendUint32(m, uint32(s)<<16)
+	}
+	return m
+}
+
 func (p *ponte) ve(lista *[]passou, serve func(passou) bool) (r []passou) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -328,7 +350,6 @@ type programaReal struct {
 func (p *programaReal) Write(b []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.texto.Write(b)
 	p.sobra = append(p.sobra, b...)
 	for {
 		i := bytes.IndexByte(p.sobra, '\n')
@@ -338,6 +359,9 @@ func (p *programaReal) Write(b []byte) (int, error) {
 		a := aviso{em: time.Now()}
 		if err := json.Unmarshal(p.sobra[:i], &a.m); err != nil {
 			p.t.Errorf("linha que nao e JSON: %q", p.sobra[:i])
+		}
+		if a.m["ev"] != "routes" { // os enderecos desta rede nao vao para o log do teste
+			p.texto.Write(p.sobra[:i+1])
 		}
 		p.avisos = append(p.avisos, a)
 		p.sobra = p.sobra[i+1:]
@@ -403,12 +427,12 @@ func abre(t *testing.T, muda func(*config), exe string, args ...string) *program
 	for _, r := range strings.Split(lista, ",") {
 		rota, err := netip.ParseAddrPort(r)
 		if err != nil || rota.Addr().IsLoopback() || rota.Addr().IsLinkLocalUnicast() || porta != 0 && rota.Port() != porta {
-			t.Fatalf("rotas: %q", lista)
+			t.Fatal("rota que nao serve")
 		}
 		porta = rota.Port()
 	}
 	if strings.Count(lista, ",") > 5 {
-		t.Errorf("mais de 6 rotas: %q", lista)
+		t.Error("mais de 6 rotas")
 	}
 	casa := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), porta)
 	p.ponte.programa.Store(&casa)
@@ -454,6 +478,9 @@ func (p *programaReal) acaba(prazo time.Duration, motivo string) {
 	if fins := p.acha("end", "", nil); len(fins) != 1 || fins[0].m["reason"] != motivo {
 		t.Errorf("fim: %v, esperado %s", fins, motivo)
 	}
+	if n := len(p.acha("net", "state", "bye")); n > 1 {
+		t.Errorf("avisou %d vezes que o servidor encerrou", n)
+	}
 	p.mu.Lock()
 	texto := p.texto.String()
 	p.mu.Unlock()
@@ -485,6 +512,9 @@ func (p *programaReal) acaba(prazo time.Duration, motivo string) {
 			if ultimo := binary.BigEndian.Uint16(v.m[8:]); v.m[1]&sondaUltimo != 0 != (seq > 0) || seq > 0 && ultimo != uint16(seq-1) {
 				t.Errorf("SONDA com ultimo %d (sinais %b) depois de %d pacotes", ultimo, v.m[1], seq)
 			}
+		}
+		if v.tipo() == mReenvio && int16(v.seq()-uint16(seq)) >= 0 {
+			t.Fatalf("reenvio do pacote %d, e so sairam %d", v.seq(), seq)
 		}
 		if v.tipo() != mVideo {
 			continue
@@ -521,6 +551,19 @@ func (p *programaReal) acaba(prazo time.Duration, motivo string) {
 		hora, fimImagem = v.hora(), v.fim()
 		seq++
 	}
+}
+
+// escolhidas sao as sondas com o caminho aberto.
+func (p *programaReal) escolhidas() []passou {
+	return p.ponte.ve(&p.ponte.doPC, func(v passou) bool { return v.tipo() == mSonda && v.m[1]&sondaEscolhido != 0 })
+}
+
+// paradas conta as que dizem que a tela parou.
+func paradas(sondas []passou) (n int) {
+	for _, v := range sondas {
+		n += int(v.m[1] >> 1 & 1)
+	}
+	return n
 }
 
 // tchaus conta os TCHAU do programa.
@@ -648,6 +691,18 @@ func TestInteropPerda(t *testing.T) {
 	if m := u[len(u)-1].m; m["resent"].(float64) == 0 || m["loss"].(float64) < 0.5 || m["loss"].(float64) > 8 {
 		t.Errorf("stats: perda %v%%, %v reenvios", m["loss"], m["resent"])
 	}
+	s := p.escolhidas()
+	var cada []time.Duration
+	for i := 1; i < len(s); i++ {
+		cada = append(cada, s[i].em.Sub(s[i-1].em))
+	}
+	slices.Sort(cada)
+	if len(cada) == 0 || cada[len(cada)/2] < 900*time.Millisecond || cada[len(cada)/2] > 1300*time.Millisecond {
+		t.Errorf("sondas a cada %v, esperado 1s", cada)
+	}
+	if n := paradas(s[1:]); n > 1 {
+		t.Errorf("%d sondas com a tela parada, a 60 quadros por segundo", n)
+	}
 }
 
 // Tudo se perde por um tempo, com a taxa baixa: o servidor cobra muito, e o reenvio fica em 25% dela.
@@ -766,7 +821,8 @@ func TestInteropNadaResponde(t *testing.T) {
 	}
 }
 
-// O PC so conhece um endereco que nao responde, mas o servidor o procura depois de 500 ms: a resposta abre o caminho.
+// O PC so conhece um endereco que nao responde, mas o servidor o procura depois de 500 ms: a resposta abre o caminho, e depois de
+// um silencio e por ele que o programa volta.
 func TestInteropServidorProcura(t *testing.T) {
 	t.Parallel()
 	g := videoDeTeste(t)
@@ -775,6 +831,12 @@ func TestInteropServidorProcura(t *testing.T) {
 	p.esperaAviso(3*time.Second, "net", "state", "connected")
 	a := novoAmigo(t, p.url)
 	espera(t, "imagem", 5*time.Second, func() bool { return a.n() > 10 })
+	p.ponte.muda.Store(true)
+	p.esperaAviso(5*time.Second, "net", "state", "silent")
+	p.ponte.muda.Store(false)
+	p.esperaAviso(time.Second, "net", "state", "back")
+	n := a.n()
+	espera(t, "a imagem voltar", 2*time.Second, func() bool { return a.n() > n+10 })
 	_ = p.entra.Close() // quem abriu o programa morreu
 	fechou := time.Now()
 	p.acaba(time.Second, "stop")
@@ -876,6 +938,9 @@ func TestInteropFilaCheia(t *testing.T) {
 		}
 		return cortes > 1
 	})
+	video := p.ponte.ve(&p.ponte.doPC, tipo(mVideo))
+	proximo := video[len(video)-1].seq() + 1
+	p.ponte.entrega(p.ponte.forja(40, p.ponte.retorno(proximo+50, proximo+100, proximo+150))) // ainda na fila: nao sai antes da vez
 	n := a.n()
 	espera(t, "imagem depois do corte", 5*time.Second, func() bool { return a.n() > n+5 })
 	p.comando(`{"cmd":"stop"}`)
@@ -920,6 +985,9 @@ func TestInteropTelaParada(t *testing.T) {
 			t.Errorf("o fim da imagem voltou %v depois (%v)", em.Sub(v.em), ok)
 		}
 	}
+	if s := p.escolhidas(); paradas(s) < len(s)-1 {
+		t.Errorf("%d de %d sondas com a tela parada", paradas(s), len(s))
+	}
 }
 
 // Repetido, mexido, curto, de outra sessao, lixo: nada muda no programa.
@@ -950,6 +1018,85 @@ func TestInteropAtaque(t *testing.T) {
 	}
 }
 
+// Mensagens autenticas que o servidor de hoje nunca manda assim: o mesmo pacote cobrado duas vezes seguidas, mensagem curta,
+// RETORNO velho depois do novo, e uma rajada de TCHAU.
+func TestInteropForjada(t *testing.T) {
+	t.Parallel()
+	g := videoDeTeste(t)
+	p := liga(t, nil, g.arquivo, "--fps", "4") // assim, nos primeiros 10 s so o comeco e quadro-chave
+	espera(t, "o quadro-chave do comeco", 2*time.Second, func() bool { return p.chavesMandadas() == 1 })
+	ultima := uint64(1000) // com isto na frente, o que o servidor de verdade manda fica velho demais
+	manda := func(m []byte) {
+		ultima += 100
+		p.ponte.entrega(p.ponte.forja(ultima, m))
+	}
+	reenvios := func() int { return len(p.ponte.ve(&p.ponte.doPC, tipo(mReenvio))) }
+
+	// o mesmo pacote nao sai de novo em menos de 10 ms, nem de meio RTT
+	time.Sleep(100 * time.Millisecond)
+	manda(p.ponte.retorno(3, 3))
+	espera(t, "o reenvio", time.Second, func() bool { return reenvios() > 0 })
+	s := p.escolhidas()
+	sonda := s[len(s)-1]
+	saiu := binary.BigEndian.Uint32(sonda.m[4:]) + uint32(time.Since(sonda.em).Milliseconds()) - 1000
+	manda(binary.BigEndian.AppendUint32([]byte{mEco, 0, 0, 0}, saiu)) // RTT de 1 s
+	time.Sleep(50 * time.Millisecond)
+	manda(p.ponte.retorno(3))
+	time.Sleep(50 * time.Millisecond)
+	if n := reenvios(); n != 1 {
+		t.Errorf("o pacote cobrado 3 vezes seguidas saiu de novo %d vezes", n)
+	}
+	time.Sleep(500 * time.Millisecond)
+	manda(p.ponte.retorno(3))
+	espera(t, "o segundo reenvio", time.Second, func() bool { return reenvios() == 2 })
+
+	// o pedido de quadro-chave e o teto sao os do RETORNO mais novo, e o curto nao vale
+	pede := func(pedidos byte, teto uint32) []byte {
+		m := p.ponte.retorno()
+		m[1] += pedidos
+		binary.BigEndian.PutUint32(m[16:], teto)
+		return m
+	}
+	manda([]byte{mEco, 0, 0, 0, 1})
+	manda(pede(1, 8000))
+	p.ponte.entrega(p.ponte.forja(ultima-10, pede(2, 5000)))
+	manda(pede(3, 3000)[:23])
+	curta := time.Now()
+	espera(t, "o stats de depois", 2*time.Second, func() bool {
+		n := p.acha("stats", "", nil)
+		return len(n) > 0 && n[len(n)-1].em.Sub(curta) > 800*time.Millisecond // o quadro-chave leva ate duas imagens, 500 ms
+	})
+	if n := p.acha("bitrate", "", nil); len(n) != 1 || n[0].m["kbps"] != 8000.0 {
+		t.Errorf("taxas: %v, esperado so 8000", n)
+	}
+	if n := p.chavesMandadas(); n != 2 {
+		t.Errorf("%d quadros-chave, esperados o do comeco e o pedido", n)
+	}
+	for _, a := range p.acha("stats", "", nil) {
+		if a.m["rtt"].(float64) > 1500 {
+			t.Errorf("rtt de %v ms", a.m["rtt"])
+		}
+	}
+
+	// cobrancas do que nunca saiu ocupam o programa enquanto os TCHAU chegam: quando ele for ler, ha varios esperando
+	cheio := p.ponte.retorno(make([]uint16, 64)...)
+	for i := 24; i < len(cheio); i += 4 {
+		binary.BigEndian.PutUint32(cheio[i:], 20000<<16|0xFFFF)
+	}
+	var rajada [][]byte
+	for i := range uint64(40) {
+		m := cheio
+		if i >= 20 {
+			m = []byte{mTchauServidor, 0}
+		}
+		rajada = append(rajada, p.ponte.forja(ultima+100+i, m))
+	}
+	for _, d := range rajada {
+		p.ponte.entrega(d)
+	}
+	p.acaba(time.Second, "server-bye") // confere que o aviso saiu uma vez so
+}
+
 // O telinha-live.exe de verdade, com a placa: TELINHA_FONTE diz o que capturar (screen@0,0 ou window:<n>), e TELINHA_SEGUNDOS
 // por quanto tempo. O video que ele grava tem de ser igual ao que o amigo recebe.
 func TestInteropPlaca(t *testing.T) {
@@ -974,7 +1121,7 @@ func TestInteropPlaca(t *testing.T) {
 	espera(t, "a imagem voltar", 2*time.Second, func() bool { return a.n() > n })
 	time.Sleep(2 * time.Second)
 	p.comando(`{"cmd":"stop"}`)
-	p.acaba(3*time.Second, "stop")
+	p.acaba(5*time.Second, "stop") // em 3 s ele se mata com codigo 1, se o driver travar
 	if p.tchaus() != 3 {
 		t.Errorf("%d TCHAU", p.tchaus())
 	}
