@@ -204,14 +204,36 @@ export function frameMultiple(captureHeight: number): number {
     return captureHeight > 1200 && captureHeight < 1800 ? 8 : 12;
 }
 
+/** A maior escala da familia (scaleFamily): quanto maior ela, mais preto numa janela pequena (minSide). */
+const MAX_FAMILY_SCALE = 3;
+
 /**
- * As unicas escalas usadas com o acerto do tamanho: N/(2k), k = N/2 … 1 (8: 1 · 4/3 · 2 · 4; 12: 1 · 1,2 · 1,5 · 2 · 3 · 6).
+ * As unicas escalas usadas com o acerto do tamanho: N/(2k), ate MAX_FAMILY_SCALE (8: 1 · 4/3 · 2; 12: 1 · 1,2 · 1,5 · 2 · 3).
  * Com os lados multiplos de N, lado ÷ N/(2k) = 2k × (lado/N): SEMPRE par, em qualquer tamanho. E o que segura o H.265 da
  * placa (impar derruba o Discord de quem transmite): a escala nova demora a valer (o setParameters espera um quadro), e ate
  * la a antiga continua no tamanho novo. Nunca arredondar: 3840 ÷ 1,333 = 2881.
  */
 export function scaleFamily(multiple: number): number[] {
-    return Array.from({ length: multiple / 2 }, (_, i) => multiple / (multiple - 2 * i));
+    return Array.from({ length: multiple / 2 }, (_, i) => multiple / (multiple - 2 * i)).filter(s => s <= MAX_FAMILY_SCALE);
+}
+
+/**
+ * O menor lado que pode chegar ao encoder. Medido (Electron 152, RTX 3070): H.265 com 124 linhas ou menos trava o
+ * decodificador de quem assiste PARA SEMPRE (nem voltar ao tamanho normal resolve), e largura 120 o encoder recusa.
+ */
+export const MIN_ENCODED_SIDE = 144;
+
+/**
+ * Com o acerto do tamanho, o menor lado do que sai dele: MIN_ENCODED_SIDE com a maior escala da familia (12: 432; 8: 288,
+ * os dois multiplos de N). Assim nem a escala antiga, no tamanho novo de uma janela que ficou minuscula, passa do minimo.
+ */
+export function minSide(multiple: number): number {
+    return MIN_ENCODED_SIDE * Math.max(...scaleFamily(multiple));
+}
+
+/** O lado que o acerto do tamanho entrega para um lado `side` da captura (o Worker faz a mesma conta: evenTrackWorker.ts). */
+export function paddedSide(side: number, multiple: number): number {
+    return Math.max(Math.ceil(side / multiple) * multiple, minSide(multiple));
 }
 
 /** Com o acerto do tamanho, ate quanto acima da altura do degrau pode sair (as escalas sao poucas): 900p no 720p = 750. */

@@ -50,7 +50,7 @@ import { me, sendPresence } from "./presence";
 import { CaptureMonitor } from "./quality/captureMonitor";
 import { isQuality, QUALITIES, RESOLUTION_WIDTH, sourceSizeNote } from "./quality/choice";
 import { QualityController } from "./quality/controller";
-import { type CaptureSize, encodingFor, LEVELS, levelText, scaledSize } from "./quality/levels";
+import { type CaptureSize, encodingFor, LEVELS, levelText, paddedSide, scaledSize } from "./quality/levels";
 import { isHardwareEncoder } from "./quality/stats";
 import { onScreenAudioHelperProblem } from "./screenAudioChromium";
 import { h264ProfileLevelId, type HwOnlyCodec, isH264High, isHwOnlyCodec, sameH264Profile, type VideoCodecName } from "./sdp";
@@ -272,15 +272,14 @@ const oddSize = (width = 0, height = 0) => width % 2 !== 0 || height % 2 !== 0;
 
 /**
  * O que vai para os encoders antes da nossa reducao: com o acerto do tamanho (local.even), o tamanho que sai dele (antes do
- * 1o quadro, o da captura completado) e o multiplo dele, que decide as escalas; sem ele, o da captura. Esse pode ser impar:
- * com a captura por textura a janela chega no tamanho que tem (lives: 1219x800, 1274x819).
+ * 1o quadro, o da captura completado: levels.paddedSide) e o multiplo dele, que decide as escalas; sem ele, o da captura.
+ * Esse pode ser impar: com a captura por textura a janela chega no tamanho que tem (lives: 1219x800, 1274x819).
  */
 function captureSizeOf(local: LocalCapture): CaptureSize {
     const size = sourceSizeOf(local);
     if (!local.even) return size;
     const { multiple } = local.even;
-    const full = (side: number) => Math.ceil(side / multiple) * multiple;
-    return { ...local.even.outputSize() ?? { width: full(size.width), height: full(size.height) }, multiple };
+    return { ...local.even.outputSize() ?? { width: paddedSide(size.width, multiple), height: paddedSide(size.height, multiple) }, multiple };
 }
 
 /** A reducao de resolucao (levels.encodingFor) e o resto do encoding no degrau, para uma captura deste tamanho. */

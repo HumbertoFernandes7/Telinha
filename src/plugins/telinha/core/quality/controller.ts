@@ -775,7 +775,7 @@ export class QualityController {
         return motion == null || motion >= MOTION_THRESHOLD;
     }
 
-    /** A altura que o envio deveria ter no degrau. Com o acerto do tamanho a reducao pode passar dela (2160 → 540 no 720p). */
+    /** A altura que o envio deveria ter no degrau. Com o acerto do tamanho a reducao pode passar dela (996 → 664 no 720p). */
     private targetHeight(level: QualityLevel) {
         const { width, height, multiple } = this.deps.captureSize();
         const sent = multiple ? height / encodingFor(level, width, height, multiple).scaleResolutionDownBy : height;

@@ -35,7 +35,7 @@ import { getLocalCaps, setH264HwStuck, setH265ProbeOk } from "./codec";
 import { captureTrackOf, rt } from "./context";
 import { type EvenTrackStats, resetEvenTrackForTests } from "./evenTrack";
 import { isContained } from "./peerConnection";
-import { scaledSize } from "./quality/levels";
+import { paddedSide, scaledSize } from "./quality/levels";
 import { H264_STALL_MS, startStreaming, stopStreaming } from "./streaming";
 import { resetHwOnlySendFailuresForTests } from "./stuckEncoder";
 
@@ -74,8 +74,7 @@ const videoOf = (s: unknown) => (s as FakeMediaStream).getVideoTracks();
 function resize(width: number, height: number, worker: FakeCopyWorker = fake.worker) {
     latest().track.setSettings({ width, height });
     const { multiple } = worker.posted[0];
-    const full = (side: number) => Math.ceil(side / multiple) * multiple;
-    worker.emit({ type: "size", source: { width, height }, out: { width: full(width), height: full(height) } });
+    worker.emit({ type: "size", source: { width, height }, out: { width: paddedSide(width, multiple), height: paddedSide(height, multiple) } });
 }
 
 /** Comeca com uma captura `width`x`height` (sem nenhum quadro ainda). */
@@ -507,6 +506,26 @@ describe("acerto do tamanho: escala da qualidade", () => {
             (release as (() => void) | null)?.();
             stopStreaming();
         }
+    });
+
+    test("janela minimizada com a redução antiga ainda valendo (setParameters preso): nada abaixo de 144 chega ao encoder", async () => {
+        await start(3840, 2160, windowOptions({ quality: "720p60" }));
+        const v = await watcher("minimiza", { v: 1, h264High: true, h265: true });
+        assert.equal(scaleOf(v), 3);
+        v.sender.setParametersImpl = () => new Promise<void>(() => { });
+        resize(160, 31);
+        await turns();
+        assert.equal(scaleOf(v), 3, "a nova ainda não valeu");
+        assert.deepEqual(scaledSize(432, 432, 3), { width: 144, height: 144 });
+        assert.deepEqual(rt.local!.even!.outputSize(), { width: 432, height: 432 });
+        stopStreaming();
+    });
+
+    test("antes do 1º quadro a conta já é a do tamanho completado: uma janela estreita de 300x1100 conta como 432x1104", async () => {
+        await start(300, 1100, windowOptions({ quality: "720p60" }));
+        const since = logMark();
+        await watcher("estreita");
+        assert.ok(since().some(l => l.includes("(captura 432x1104 ÷1.5 = 288x736)")), since().join("\n"));
     });
 
     test("o aviso de tamanho na barra é o da captura, também quando o que sai não muda", async () => {

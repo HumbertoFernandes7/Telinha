@@ -11,7 +11,9 @@
 //   faixa da captura → MediaStreamTrackProcessor → Worker (core/evenTrackWorker.ts) → MediaStreamTrackGenerator
 //
 // O quadro que ja e multiplo de N passa intacto (1920x1080 com 12, 2560x1440 com 8: sem copia); os outros sao completados
-// com preto ate o proximo multiplo de N (com 12: 1219x800 → 1224x804), sem escala.
+// com preto ate o proximo multiplo de N (com 12: 1219x800 → 1224x804), sem escala e com a imagem no meio. Uma janela
+// minuscula (ou minimizada) e completada ate o menor lado que qualquer escala aguenta (levels.minSide; com 12: 160x31 →
+// 432x432): abaixo de 144 o H.265 trava o decodificador de quem assiste para sempre.
 //
 // Por que N, e nao so par: a reducao de resolucao dos envios e relativa ao tamanho, e a escala nova so vale depois de alguns
 // quadros no tamanho novo (medido: ~0,15 s; segurar os quadros ate la nao da, o setParameters espera um quadro para
@@ -39,7 +41,7 @@
 import { browserEnv, type CaptureCopyEnv, COPY_FLOW_MIN_FRAMES, COPY_FLOW_POLLS, COPY_LOG_MS, COPY_START_TIMEOUT_MS, COPY_UNANSWERED_POLLS, newWorker, nextMessage, POLL_MS, refreshHolder } from "./captureCopy";
 import { EVEN_WORKER_SOURCE } from "./evenTrackWorker";
 import { errorMessage, errorText, log } from "./log";
-import { frameMultiple } from "./quality/levels";
+import { frameMultiple, minSide } from "./quality/levels";
 
 export interface FrameSize {
     width: number;
@@ -72,7 +74,7 @@ export interface EvenTrackStats {
 export interface EvenTrack {
     /** a faixa que os envios (e a previa) usam */
     readonly track: MediaStreamTrack;
-    /** os lados do que sai sao sempre multiplos dele (ver o topo); o mesmo ate a captura acabar */
+    /** os lados do que sai sao sempre multiplos dele, a partir de levels.minSide (ver o topo); o mesmo ate a captura acabar */
     readonly multiple: number;
     /** o tamanho dos quadros que saem; null = nenhum saiu ainda */
     outputSize(): FrameSize | null;
@@ -148,7 +150,8 @@ export async function startEvenTrack(source: MediaStreamTrack, env: CaptureCopyE
         await nextMessage(worker, ["hello"], COPY_START_TIMEOUT_MS);
         const processor = new env.MediaStreamTrackProcessor({ track: source, maxBufferSize: 1 });
         generator = new env.MediaStreamTrackGenerator({ kind: "video" });
-        worker.postMessage({ op: "run", readable: processor.readable, writable: generator.writable, multiple }, [processor.readable as any, generator.writable as any]);
+        worker.postMessage({ op: "run", readable: processor.readable, writable: generator.writable, multiple, min: minSide(multiple) },
+            [processor.readable as any, generator.writable as any]);
     } catch (e) {
         terminate();
         generator?.stop();

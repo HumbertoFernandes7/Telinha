@@ -16,7 +16,7 @@ import { h264HwAcceptsSize } from "@plugins/telinha/core/codec";
 import type { Quality, QualityLevel } from "@plugins/telinha/types";
 
 import {
-    BW_GRACE_MS, encodingFor, evenScale, fitToSource, frameMultiple, inBandwidthGrace, isAtMost, LEVELS, levelText, meet, pixelRate, rank, scaledSide, scaledSize,
+    BW_GRACE_MS, encodingFor, evenScale, fitToSource, frameMultiple, inBandwidthGrace, isAtMost, LEVELS, levelText, meet, minSide, paddedSide, pixelRate, rank, scaledSide, scaledSize,
     scaleFamily, SOURCE_SLACK, stepDown, stepUp
 } from "./levels";
 
@@ -316,9 +316,21 @@ describe("familia fixa de escalas (acerto do tamanho dos quadros: largura e altu
     /** maior lado conferido */
     const MAX = 4096;
 
-    test("as escalas: N/(2k), sem arredondar", () => {
-        assert.deepEqual(scaleFamily(8), [1, 4 / 3, 2, 4]);
-        assert.deepEqual(scaleFamily(12), [1, 1.2, 1.5, 2, 3, 6]);
+    test("as escalas: N/(2k) até 3, sem arredondar", () => {
+        assert.deepEqual(scaleFamily(8), [1, 4 / 3, 2]);
+        assert.deepEqual(scaleFamily(12), [1, 1.2, 1.5, 2, 3]);
+    });
+
+    test("o menor lado: 144 (o mínimo seguro do H.265) na maior escala, já no múltiplo", () => {
+        assert.deepEqual(FAMILIES.map(minSide), [288, 432]);
+        for (const n of FAMILIES) assert.equal(minSide(n) % n, 0);
+        const padded = (w: number, h: number, n: number) => `${paddedSide(w, n)}x${paddedSide(h, n)}`;
+        assert.equal(padded(160, 31, 12), "432x432", "janela minimizada");
+        assert.equal(padded(160, 31, 8), "288x288");
+        assert.equal(padded(480, 270, 12), "480x432");
+        assert.equal(padded(400, 900, 12), "432x900");
+        assert.equal(padded(1219, 800, 12), "1224x804", "acima do mínimo, só o múltiplo");
+        assert.equal(padded(432, 433, 12), "432x444");
     });
 
     test("o multiplo pela altura da captura quando ela comeca: 8 so perto de 1440p (entre 1200 e 1800); fora, 12", () => {
@@ -333,15 +345,16 @@ describe("familia fixa de escalas (acerto do tamanho dos quadros: largura e altu
     });
 
     // e a regra de ouro: qualquer escala da familia em qualquer tamanho, nao so a que foi escolhida para ele
-    test("todo multiplo ate 4096 ÷ toda escala da familia = lado par", () => {
-        let checked = 0;
+    test("todo lado de captura de 1 a 4096, completado, ÷ toda escala da familia = lado par e de 144 ou mais", () => {
         for (const n of FAMILIES) {
             for (const scale of scaleFamily(n)) {
-                for (let side = n; side <= MAX; side += n, checked++)
-                    if (scaledSide(side, scale) % 2 !== 0 || scaledSide(side, scale) < 2) assert.fail(`${side} ÷${scale} = ${scaledSide(side, scale)} (multiplo de ${n})`);
+                for (let side = 1; side <= MAX; side++) {
+                    const out = paddedSide(side, n);
+                    const sent = scaledSide(out, scale);
+                    if (out < side || out % n || sent % 2 || sent < 144) assert.fail(`${side} → ${out} ÷${scale} = ${sent} (multiplo de ${n})`);
+                }
             }
         }
-        assert.equal(checked, 512 * 4 + 341 * 6);
     });
 
     test("com o multiplo, encodingFor so devolve escala da familia, na menor que chega perto da altura do degrau; bitrate e fps iguais aos de sempre", () => {
@@ -392,17 +405,19 @@ describe("familia fixa de escalas (acerto do tamanho dos quadros: largura e altu
         assert.equal(sent("720p60", 3840, 2160), "1280x720");
         // comecou em 1440p e cresceu para 4K: continua na familia 8, sem ÷1,5 nem ÷3
         assert.equal(sent("1440p60", 3840, 2160, 8), "2880x1620");
-        assert.equal(sent("720p60", 3840, 2160, 8), "960x540");
+        assert.equal(sent("720p60", 3840, 2160, 8), "1920x1080", "a maior escala da família 8 é 2");
+        // abaixo da altura do degrau: 996 ÷1,2 = 830 passaria da folga
+        assert.equal(sent("720p60", 1776, 996), "1184x664");
         // a janela comecou pequena e cresceu: continua na familia 12
         assert.equal(sent("1080p60", 2568, 1440, 12), "2140x1200");
         assert.equal(sent("720p60", 2568, 1440, 12), "1284x720");
         // mais alta do que a maior escala alcanca
-        assert.equal(sent("720p60", 7680, 4320, 8), "1920x1080");
+        assert.equal(sent("720p60", 7680, 4320, 8), "3840x2160");
     });
 
     test("pixelRate conta com a mesma escala; sem o multiplo, os numeros de sempre", () => {
         assert.equal(pixelRate("1080p60", 2568, 1440, 12), 2140 * 1200 * 60);
-        assert.equal(pixelRate("720p30", 3840, 2160, 8), 960 * 540 * 30);
+        assert.equal(pixelRate("720p30", 3840, 2160, 8), 1920 * 1080 * 30);
         for (const level of ALL) {
             for (const [w, h] of [[1920, 1080], [1798, 1080], [1904, 1040], [1366, 768], [2560, 1440], [3840, 2160], [1219, 800]]) {
                 const target = LEVELS[level].height;

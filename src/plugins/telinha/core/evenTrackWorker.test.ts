@@ -6,7 +6,7 @@
 
 // Testes do codigo do Worker que completa o tamanho dos quadros (core/evenTrackWorker.ts), rodando o texto de verdade num
 // contexto vm com VideoFrame, OffscreenCanvas e streams falsos. O canvas falso guarda pixel por pixel quem pintou o que
-// (0 = ninguem): da para ver a imagem 1:1 no canto, a sobra preta pintada de fato e nada de imagem velha na borda. Todo
+// (0 = ninguem): da para ver a imagem 1:1 no meio, a sobra preta pintada de fato e nada de imagem velha nos lados. Todo
 // quadro criado fica registrado: no fim, nenhum pode ficar aberto, e nenhum fora do multiplo pedido chega ao gerador.
 // Rodar:  pnpm test:file src/plugins/telinha/core/evenTrackWorker.test.ts
 
@@ -20,6 +20,7 @@ import { videoTrack } from "@test/fakes/webrtc";
 
 import { startEvenTrack } from "./evenTrack";
 import { EVEN_WORKER_SOURCE } from "./evenTrackWorker";
+import { minSide } from "./quality/levels";
 
 /** falhas seguidas ate o Worker desistir (FAIL_LIMIT) */
 const FAIL_LIMIT = 30;
@@ -157,9 +158,9 @@ function rig(broken: Break = {}, now: () => number = () => performance.now()) {
         open: () => Frame.all.filter(f => !f.closed).map(f => `${f.displayWidth}x${f.displayHeight} em ${f.timestamp}`),
         /** a porta de saida do Worker, direto (as funcoes dele sao globais do contexto) */
         emit: (f: Frame): boolean => (ctx as any).emit(f, { width: f.displayWidth, height: f.displayHeight }),
-        /** liga com o multiplo de uma captura acima de 1200 de altura (levels.frameMultiple) */
-        run(multiple = 8) {
-            r.send({ op: "run", readable, writable, multiple });
+        /** liga com o multiplo de uma captura acima de 1200 de altura (levels.frameMultiple) e o minimo dele */
+        run(multiple = 8, min = minSide(multiple)) {
+            r.send({ op: "run", readable, writable, multiple, min });
             return r;
         }
     };
@@ -234,12 +235,19 @@ async function pushAll(r: Rig, ...frames: Frame[]) {
     await flush();
 }
 
-/** O quadro que saiu: `id` em todos os pixels de w x h no canto de cima e PRETO (pintado) em todo o resto. */
+/** O preto antes da imagem (a esquerda ou em cima): metade da sobra, para baixo ate par. */
+function before(left: number) {
+    const half = Math.floor(left / 2);
+    return half - half % 2;
+}
+
+/** O quadro que saiu: `id` em todos os pixels de w x h no meio e PRETO (pintado) em todo o resto, os quatro lados. */
 function assertPicture(out: Out, id: number, w: number, h: number) {
     const pixels = out.frame.pixels!;
+    const x0 = before(out.w - w), y0 = before(out.h - h);
     for (let y = 0; y < out.h; y++) {
         for (let x = 0; x < out.w; x++) {
-            const want = x < w && y < h ? id : BLACK;
+            const want = x >= x0 && x < x0 + w && y >= y0 && y < y0 + h ? id : BLACK;
             const got = pixels[y * out.w + x];
             if (got !== want) assert.fail(`pixel ${x},${y} de ${out.w}x${out.h}: ${got}, devia ser ${want}`);
         }
@@ -269,18 +277,20 @@ describe("Worker do tamanho dos quadros: o que sai", () => {
     }
 
     for (const [multiple, w, h, W, H] of [
-        [12, 1219, 800, 1224, 804], [12, 1274, 819, 1284, 828], [12, 1218, 804, 1224, 804], [12, 1280, 720, 1284, 720], [12, 1201, 1069, 1212, 1080], [12, 1, 1, 12, 12],
-        [8, 2561, 1433, 2568, 1440], [8, 1219, 800, 1224, 800], [8, 1280, 719, 1280, 720], [8, 1, 1, 8, 8]
+        [12, 1219, 800, 1224, 804], [12, 1274, 819, 1284, 828], [12, 1218, 804, 1224, 804], [12, 1280, 720, 1284, 720], [12, 1201, 1069, 1212, 1080],
+        [8, 2561, 1433, 2568, 1440], [8, 1219, 800, 1224, 800], [8, 1280, 719, 1280, 720],
+        // abaixo do minimo (levels.minSide), tambem ja no multiplo: janela minimizada, baixa, estreita
+        [12, 160, 31, 432, 432], [12, 480, 270, 480, 432], [12, 400, 900, 432, 900], [12, 240, 120, 432, 432], [12, 1, 1, 432, 432], [8, 1280, 280, 1280, 288], [8, 1, 1, 288, 288]
     ]) {
-        test(`múltiplo de ${multiple}: ${w}x${h} sai ${W}x${H}, a imagem 1:1 no canto e a sobra (até ${multiple - 1} px) preta`, async () => {
-            assert.ok(W - w < multiple && H - h < multiple);
+        test(`múltiplo de ${multiple}: ${w}x${h} sai ${W}x${H}, a imagem 1:1 no meio e a sobra preta`, async () => {
+            assert.ok((W - w < multiple || W === minSide(multiple)) && (H - h < multiple || H === minSide(multiple)));
             const r = rig().run(multiple);
             const f = captured(w, h, 1_234_567);
             await pushAll(r, f);
             assert.equal(r.written.length, 1);
             const [out] = r.written;
             assert.deepEqual([out.w, out.h, out.coded], [W, H, `${W}x${H}`]);
-            assert.deepEqual(r.draws, [{ id: 2, args: [0, 0, w, h], smoothing: false }], "sem escala nem suavização");
+            assert.deepEqual(r.draws, [{ id: 2, args: [before(W - w), before(H - h), w, h], smoothing: false }], "sem escala nem suavização");
             assertPicture(out, 2, w, h);
             assert.equal(out.timestamp, 1_234_567);
             assert.equal(out.duration, 16_667);
@@ -288,6 +298,30 @@ describe("Worker do tamanho dos quadros: o que sai", () => {
             assert.equal(f.closed, true, "o original fecha na hora");
         });
     }
+
+    // a sobra de cada medida e quanto dela fica antes da imagem
+    test("a sobra é dividida entre os lados, e a imagem começa sempre em posição par", async () => {
+        const r = rig().run(12);
+        const starts = [[1, 0], [2, 0], [3, 0], [4, 2], [5, 2], [6, 2], [7, 2], [8, 4], [9, 4], [10, 4], [11, 4]];
+        for (const [left, start] of starts) {
+            await pushAll(r, captured(1224 - left, 804, left), captured(1224, 804 - left, left));
+            assert.deepEqual(r.draws.splice(0).map(d => d.args.slice(0, 2)), [[start, 0], [0, start]], `sobra de ${left}`);
+        }
+        // o exemplo do comentario, e uma janela minimizada
+        await pushAll(r, captured(1219, 800), captured(160, 31));
+        assert.deepEqual(r.draws.map(d => d.args), [[2, 2, 1219, 800], [136, 200, 160, 31]]);
+    });
+
+    test("o tamanho mínimo exato passa intacto; um múltiplo abaixo dele, em qualquer das medidas, não sai sem ser completado", async () => {
+        const r = rig().run(12);
+        const f = captured(432, 432);
+        await pushAll(r, f);
+        assert.ok(r.written[0].frame === f);
+        for (const over of [{ displayHeight: 420 }, { displayWidth: 420 }, { codedHeight: 420 }, { codedWidth: 420 }, { visibleRect: { x: 0, y: 0, width: 432, height: 420 } }]) {
+            assert.equal(r.emit(captured(432, 432, 2, over)), false, JSON.stringify(over));
+        }
+        assert.equal(r.written.length, 1);
+    });
 
     test("quadro sem duration: a cópia também não inventa uma", async () => {
         const r = rig().run();
@@ -325,14 +359,16 @@ describe("Worker do tamanho dos quadros: o que sai", () => {
         assert.ok(r.written.at(-1)!.frame === same);
     });
 
-    test("encolher depois de crescer: nada da imagem velha na borda, com o canvas do mesmo tamanho ou de outro", async () => {
-        const r = rig().run();
-        // 1219, 1217 e 1218 dao o mesmo canvas de 1224x800
-        const sizes = [[1217, 797], [1219, 799], [1217, 797], [1218, 800], [1219, 799], [1875, 991], [1217, 797]];
+    test("encolher depois de crescer: nada da imagem velha nos quatro lados, com o canvas do mesmo tamanho ou de outro", async () => {
+        const r = rig().run(12);
+        // todos menos o 1875x991 dao o mesmo canvas de 1224x804. O 1223x803 o enche quase todo, e o 1213x793 deixa preto nos
+        // quatro lados (4 e 7 px): e onde a imagem velha apareceria
+        const sizes = [[1213, 793], [1223, 803], [1213, 793], [1218, 800], [1223, 803], [1219, 797], [1875, 991], [1213, 793]];
         for (const [i, [w, h]] of sizes.entries()) {
             const f = captured(w, h, i);
             await pushAll(r, f);
             assertPicture(r.written[i], r.idOf(f)!, w, h);
+            if (w === 1213) assert.ok(before(r.written[i].w - w) === 4 && before(r.written[i].h - h) === 4);
         }
         assert.equal(r.canvases, 1, "o canvas é reaproveitado");
     });
@@ -548,7 +584,9 @@ describe("Worker do tamanho dos quadros: nada errado sai", () => {
             const r = rig();
             const multiple = round % 2 ? 12 : 8;
             r.autoAck = false;
-            r.run(multiple);
+            // um minimo pequeno, para o sorteio passar pelos dois lados dele
+            const min = 2 * multiple;
+            r.run(multiple, min);
             const steps = 40 + rnd(40);
             for (let i = 0; i < steps; i++) {
                 for (const k of ["draw", "lost", "context", "canvas", "frame", "size"] as const) r.broken[k] = rnd(12) === 0;
@@ -563,6 +601,7 @@ describe("Worker do tamanho dos quadros: nada errado sai", () => {
             for (let i = 0; i < 3; i++) { r.ack(); await flush(1); }
             assert.ok(r.written.length > 0);
             for (const o of r.written) assert.match(`${o.w % multiple} ${o.h % multiple} ${o.coded.split("x").map(v => +v % multiple).join(" ")}`, /^0 0 0 0$/, `${o.w}x${o.h} (textura ${o.coded})`);
+            assert.ok(r.written.every(o => Math.min(o.w, o.h, ...o.coded.split("x").map(Number)) >= min));
             assert.deepEqual(r.open(), [], `rodada ${round}: quadro aberto`);
         }
     });

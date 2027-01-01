@@ -65,6 +65,7 @@ describe("tamanho dos quadros: ligar", () => {
             const even = (await start(fake.env, source))!;
             assert.equal(even.multiple, multiple);
             assert.equal(fake.worker.posted[0].multiple, multiple);
+            assert.equal(fake.worker.posted[0].min, multiple === 12 ? 432 : 288);
             assert.match(since()[0], new RegExp(`até múltiplo de ${multiple}\\)$`));
             source.setSettings({ width: 2560, height: height === 1440 ? 700 : 1440 });
             fake.worker.emit({ type: "size", source: { width: 2560, height: 1440 }, out: { width: 2568, height: 1440 } });
