@@ -6,7 +6,8 @@
 /*
  * O campo `optional` do version.json (PAYLOAD.md 1 e 8.7): um arquivo que o antivírus pode apagar. A regra que estes
  * testes seguram: nada que aconteça com ele impede a atualização de entrar, a versão anterior de voltar ou o Discord de
- * abrir. Ele só gera um aviso em status() e o conserto, no máximo 1 vez por dia e 3 por versão.
+ * abrir. Ele só gera um aviso em status() e o conserto: sozinho, no máximo 1 vez por dia e 3 por versão (falha de rede não
+ * conta); quando a pessoa pede, sempre.
  *
  *   node --test addon/test/updater.optional.test.mjs        (roda também no `pnpm test:addon`)
  *
@@ -318,6 +319,35 @@ describe("conserto: o opcional da versão instalada sumiu", () => {
         assert.ok(isExe(exe));
     });
 
+    test("o clique da pessoa sempre tenta: no mesmo dia e depois das 3 vezes; a automática continua no limite", async t => {
+        const { gh, u, exe, clock } = gone(t);
+        const check = async manual => {
+            fs.rmSync(exe, { force: true }); // o antivírus apaga toda vez
+            const before = zips(gh);
+            await u.check({ autoDownload: !manual, manual });
+            assert.equal(isExe(exe), zips(gh) > before);
+            return zips(gh) - before;
+        };
+        assert.equal(await check(false), 1);
+        for (let i = 0; i < 4; i++) assert.deepEqual([await check(true), await check(false)], [1, 0], `clique ${i + 1}`);
+        assert.equal(u.status().optionalMissing[0].gaveUp, true, "já baixou 3 vezes ou mais, e não ficou");
+        clock.now += 25 * HOUR;
+        assert.deepEqual([await check(false), await check(true)], [0, 1]);
+    });
+
+    test("o clique conta: a automática espera 24 h desde ele", async t => {
+        const { gh, u, exe, clock } = gone(t);
+        await u.check({ manual: true });
+        assert.ok(isExe(exe));
+        fs.rmSync(exe);
+        clock.now += 23 * HOUR;
+        await u.check({ autoDownload: true });
+        assert.equal(zips(gh), 1);
+        clock.now += 2 * HOUR;
+        await u.check({ autoDownload: true });
+        assert.equal(zips(gh), 2);
+    });
+
     test("automático desligado: só baixa quando a pessoa clica em procurar", async t => {
         const { gh, u, exe } = gone(t);
         await u.check({ autoDownload: false });
@@ -346,13 +376,60 @@ describe("conserto: o opcional da versão instalada sumiu", () => {
         assert.ok(isExe(exe), u.lines.join("\n"));
     });
 
+    const network = {
+        "a internet cai": () => new TypeError("fetch failed"),
+        "o download para no meio": () => reply(200, payloadZip(V2()), { chunk: 100, failRead: 3 }),
+        "o download vem pela metade": () => reply(200, payloadZip(V2()).subarray(0, 500)),
+        "GitHub responde 500": () => reply(500, "boom"),
+        "GitHub pede para esperar": () => reply(429, "")
+    };
+    for (const [label, broken] of Object.entries(network)) {
+        for (const [when, tries] of [["na primeira vez", 0], ["dias depois de outra tentativa", 1]]) {
+            test(`${label} ${when}: não conta; o próximo clique já tenta de novo, e a verificação automática só no dia seguinte`, async t => {
+                for (const manual of [false, true]) {
+                    const optional = tries ? { version: "0.1.1", commit: "new00101", tries, at: "2026-12-30T00:00:00.000Z" } : undefined;
+                    const { h, gh, u, exe, clock } = gone(t, optional && { state: { format: 1, bad: {}, optional } });
+                    const before = others(h.addonDir);
+                    gh.hooks.before = url => (/\.zip$/.test(url) ? broken() : undefined);
+                    const s = await u.check({ autoDownload: true });
+                    assert.deepEqual({ phase: s.phase, error: s.error }, { phase: "up-to-date", error: null }, u.lines.join("\n"));
+                    const { at, ...kept } = h.state().optional;
+                    assert.deepEqual([s.optionalMissing[0].tries, kept, Date.parse(at)], [tries, { version: "0.1.1", commit: "new00101", tries }, clock.now]);
+                    assert.deepEqual([fs.existsSync(exe), others(h.addonDir), leftovers(h)], [false, before, []]);
+                    assert.ok(u.lines.some(l => /optional file not put back/.test(l)));
+
+                    await u.check({ autoDownload: true });
+                    assert.equal(zips(gh), 1);
+                    if (manual) { // o clique que também cai na rede não gasta nada
+                        const mark = h.state().optional;
+                        await u.check({ manual });
+                        assert.deepEqual([zips(gh), h.state().optional], [2, mark]);
+                    } else clock.now += 24 * HOUR;
+
+                    gh.hooks.before = undefined;
+                    await u.check({ autoDownload: !manual, manual });
+                    assert.ok(isExe(exe), u.lines.join("\n"));
+                    assert.equal(h.state().optional.tries, tries + 1);
+                }
+            });
+        }
+    }
+
+    test("a rede caiu e não dá para desfazer a anotação: fica contada, e a verificação não vira erro", async t => {
+        const { h, gh, u, exe } = gone(t);
+        gh.hooks.before = url => {
+            if (!/\.zip$/.test(url)) return undefined;
+            wrapFs(t, fs, "writeFileSync", (orig, file, ...rest) => {
+                if (String(file).startsWith(h.stateFile)) throw fsError("ENOSPC");
+                return orig(file, ...rest);
+            });
+            return new TypeError("fetch failed");
+        };
+        const s = await u.check({ autoDownload: true });
+        assert.deepEqual([s.phase, s.error, s.optionalMissing[0].tries, fs.existsSync(exe)], ["up-to-date", null, 1, false]);
+    });
+
     const failures = {
-        "download cai": gh => {
-            gh.hooks.before = url => (/\.zip$/.test(url) ? new TypeError("fetch failed") : undefined);
-        },
-        "GitHub responde 500": gh => {
-            gh.hooks.before = url => (/\.zip$/.test(url) ? reply(500, "boom") : undefined);
-        },
         "SHA-256 publicado não confere": gh => gh.publish("v0.1.1", payloadZip(V2()), { digest: "0".repeat(64) }),
         "sem SHA-256 publicado": gh => gh.publish("v0.1.1", payloadZip(V2()), { digest: null, sumFile: null }),
         "o pacote publicado tem outro programa": gh => gh.publish("v0.1.1", payloadZip(V2({ optional: { [EXE]: "outro programa" } }))),

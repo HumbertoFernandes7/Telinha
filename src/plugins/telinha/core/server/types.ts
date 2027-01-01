@@ -9,6 +9,9 @@
 import type { ServerOfferMessage } from "@plugins/telinha/protocol";
 import type { PeerId } from "@plugins/telinha/types";
 
+/** O programa: vai no `optional` do pacote (addon/PAYLOAD.md, 1), porque o antivirus pode apagar. */
+export const LIVE_HELPER = "telinha-live.exe";
+
 export interface StartLiveOptions { source: string; maxHeight: 720 | 1080 | 1440; fps: 30 | 60; kbps: number; }
 
 export type LiveStart =

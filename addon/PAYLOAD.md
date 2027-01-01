@@ -592,7 +592,10 @@ copies never update to on their own.
   `releases/tags/v<version>` when the latest is another one), checks it like any update (8.1) and puts only the missing file
   in `addon\`, with the SHA-256 the installed `version.json` lists. With a newer version on the way there is no repair: it
   brings its own file.
-- At most **once per 24 hours and 3 times per installed version**, whether it works or not (an antivirus that deletes it
-  every time must not cost a download at every check). The try is written to `state.json` before the download starts; if it
-  cannot be written, nothing is downloaded. After the third, `gaveUp` is `true`.
+- The automatic check repairs at most **once per 24 hours and 3 times per installed version**, whether it works or not (an
+  antivirus that deletes it every time must not cost a download at every check). The try is written to `state.json` before the
+  download starts; if it cannot be written, nothing is downloaded. After the third, `gaveUp` is `true`. A try that failed
+  because of the network (offline, download cut, GitHub error or limit) is taken back, but the 24 hours still count.
+- A check the user asked for (`manual: true`) always tries, even after `gaveUp`. It counts too, so the automatic one then
+  waits its 24 hours.
 - A failed repair only goes to `main.log` (`update: optional file not put back`): the check's result does not change.

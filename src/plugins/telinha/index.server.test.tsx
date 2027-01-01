@@ -5,8 +5,8 @@
  */
 
 // A live pelo servidor no plugin inteiro (index.tsx), no build de teste: o start entrega o cano ate o servidor, os relays so
-// abrem para quem vai transmitir por ele, e o "Copiar diagnóstico" ganha a linha dela. No build publicado nada disso aparece
-// (index.test.tsx).
+// abrem para quem vai transmitir por ele, e o "Copiar diagnóstico" ganha a linha dela. O pacote normal com a opcao desligada
+// esta em core/server/off.test.tsx.
 // Rodar:  pnpm test:file src/plugins/telinha/index.server.test.tsx  (todos: pnpm test:unit)
 
 import "@test/fakes/dom";

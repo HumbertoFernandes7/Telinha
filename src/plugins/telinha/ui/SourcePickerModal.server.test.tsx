@@ -4,12 +4,11 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// "Enviar por" no seletor (ui/SourcePickerModal.tsx), no build de teste, com o cano ate o servidor e o startStreaming
+// "Enviar por" no seletor (ui/SourcePickerModal.tsx), no pacote normal, com o cano ate o servidor e o startStreaming
 // falsos, e a previa da propria live pelo servidor (ui/callView/CallTileStream.tsx).
 // Rodar:  pnpm test:file src/plugins/telinha/ui/SourcePickerModal.server.test.tsx  (todos: pnpm test:unit)
 
 import "@test/fakes/dom";
-import "@test/helpers/test-server-build";
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -30,6 +29,7 @@ import {
     VOICE_CHANNEL_ID, VoiceStateStore
 } from "@test/fakes/vencord";
 import { captureStream, FakeMediaStream } from "@test/fakes/webrtc";
+import { serverAddress } from "@test/helpers/server-owner";
 import { openInHost } from "@test/helpers/wpf-modal";
 
 // o nucleo fica de fora: so interessa o que o seletor pede a ele (P4 e quem transmite pelo servidor)
@@ -45,7 +45,8 @@ require.cache[actionsPath]!.exports = {
     }
 };
 
-const ADDRESS = "http://127.0.0.1:8787#token";
+const ADDRESS = serverAddress();
+const TUNNEL = "http://127.0.0.1:8787#token";
 const DIRECT_SUBTITLE = "A imagem vai direto do seu PC para o deles, sem servidor.";
 const SERVER_SUBTITLE = "Escolha o que seus amigos na call vão ver. A imagem vai uma vez para o servidor, que repassa a eles.";
 const CHECKING = "Conferindo o servidor…";
@@ -153,7 +154,7 @@ describe("Enviar por", () => {
         return html;
     }
 
-    test("opcao desligada, sem endereco, endereco ruim ou fora do Windows: a tela e identica a de hoje e nada e perguntado", async () => {
+    test("opcao desligada (o padrao), sem endereco, endereco ruim ou fora do Windows: a tela e identica a de hoje e nada e perguntado", async () => {
         setServerLinkOpener(null);
         pluginSettings.load({});
         const today = await snapshot();
@@ -165,13 +166,24 @@ describe("Enviar por", () => {
             opened++;
             return null;
         });
-        for (const values of [{ liveServerAddress: ADDRESS }, { liveServer: true }, { liveServer: true, liveServerAddress: "http://10.0.0.1:8787#x" }]) {
+        for (const values of [{ liveServerAddress: ADDRESS }, { liveServer: true }, { liveServer: true, liveServerAddress: "http://10.0.0.1:8787#x" }, { liveServer: true, liveServerAddress: TUNNEL }]) {
             pluginSettings.load(values);
-            assert.ok(await snapshot() === today, JSON.stringify(Object.keys(values)));
+            assert.ok(await snapshot() === today, JSON.stringify(values));
         }
         pluginSettings.load({ liveServer: true, liveServerAddress: ADDRESS });
         setUserAgent("Mozilla/5.0 (X11; Linux x86_64)");
         assert.ok(await snapshot() === today, "Linux");
+        assert.equal(opened, 0);
+    });
+
+    test("opcao desligada, com o \"Pelo servidor\" de antes lembrado: transmite direto, no proprio clique", async () => {
+        pluginSettings.load({ liveServerAddress: ADDRESS, liveServerInfo: { via: "server" } });
+        const modal = await openPicker();
+        modal.click("Transmitir");
+        assert.equal(started.length, 1, "sem nenhuma espera entre o clique e a captura");
+        assert.equal(started[0].via, undefined);
+        await settle();
+        assert.deepEqual(toasts, [{ text: "Telinha: transmissão iniciada", variant: "success" }]);
         assert.equal(opened, 0);
     });
 
@@ -304,7 +316,7 @@ describe("Enviar por", () => {
         });
     }
 
-    for (const key of ["blocked", "missing", "failed", "noReply", "busy"] as const) {
+    for (const key of ["blocked", "missing", "outdated", "restart", "invalid", "gaveUp", "failed", "noReply", "busy"] as const) {
         test(`o nucleo falha pelo servidor (${key}): o texto de 7.3, o campo volta para "Direto" e o segundo clique vai direto`, async () => {
             startImpl = () => Promise.reject(new Error(SERVER_START_ERRORS[key]));
             const modal = await openPicker();
@@ -483,7 +495,7 @@ describe("Enviar por", () => {
         const { isValid } = settings.def.liveServerAddress;
         assert.equal(isValid(""), true);
         assert.equal(isValid(ADDRESS), true);
-        assert.equal(isValid("TL1-cortado"), "Este endereço não é válido. Copie de novo, inteiro.");
+        for (const bad of ["TL1-cortado", TUNNEL]) assert.equal(isValid(bad), "Este endereço não é válido. Copie de novo, inteiro.");
         setUserAgent("Mozilla/5.0 (X11; Linux x86_64)");
         assert.equal(settings.def.liveServer.hidden(), true);
         assert.equal(settings.def.liveServerAddress.hidden(), true);

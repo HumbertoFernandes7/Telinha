@@ -21,16 +21,17 @@ import { errorText, log, logThrottled } from "@plugins/telinha/core/log";
 import { getNative } from "@plugins/telinha/core/nativeApi";
 import { splitQuality } from "@plugins/telinha/core/quality/choice";
 import { onScreenAudioHelperProblem } from "@plugins/telinha/core/screenAudioChromium";
+import { repairOptional } from "@plugins/telinha/core/update";
 import { type ServerErrorReason, type ServerViewerMessage, STREAM_KIND_AUDIO, type WatchReplyMessage } from "@plugins/telinha/protocol";
 import { settings } from "@plugins/telinha/settings";
 import type { CaptureSource, PeerId, Quality } from "@plugins/telinha/types";
 
-import { openServerLink, SERVER_START_ERRORS, serverSendSupported, serverStartError } from "./availability";
+import { openServerLink, programProblem, SERVER_START_ERRORS, serverSendSupported, serverStartError } from "./availability";
 import { SERVER_KBPS } from "./rates";
-import { type LiveEvent, ServerError, type ServerLink, type ServerLive, type ServerMotivo, type ServerNotice, type ServerOffer, type ServerReply } from "./types";
+import { LIVE_HELPER, type LiveEvent, ServerError, type ServerLink, type ServerLive, type ServerMotivo, type ServerNotice, type ServerOffer, type ServerReply } from "./types";
 import { setServerHandlers } from "./wire";
 
-/** do clique ate desistir */
+/** de abrir o programa ate desistir */
 const START_MS = 12_000;
 /** do "connect" ate o programa falar com o servidor */
 const CONNECT_MS = 5000;
@@ -180,6 +181,7 @@ class ProgramLive implements ServerLive {
         const cancel = () => this.fail(new StartError(signal.reason));
         signal.addEventListener("abort", cancel);
         try {
+            await this.checkProgram();
             // o som abre junto com o programa: depois dele, atrasaria a live
             const audio = withAudio ? this.openAudio() : null;
             const ready = await this.launch();
@@ -203,6 +205,17 @@ class ProgramLive implements ServerLive {
         } finally {
             signal.removeEventListener("abort", cancel);
         }
+    }
+
+    /**
+     * Quem veio da 0.4.19 recebeu o pacote sem o programa, e o antivirus pode apaga-lo ou mexer nele: espera o loader baixar outro.
+     * Sem conserto ele nao abre, nem para voltar de uma queda: pode nao ser o nosso.
+     */
+    private async checkProgram() {
+        const problem = await this.orFail(repairOptional(LIVE_HELPER));
+        if (!problem) return;
+        log.warn(`Programa da live: ${LIVE_HELPER} fora do lugar (${problem.reason}; atualização: ${problem.phase}${problem.gaveUp ? "; já baixado de novo antes" : ""})`);
+        throw new StartError(programProblem(problem), "program");
     }
 
     /** Abre o programa e liga ele e o servidor um no outro. */
@@ -345,6 +358,7 @@ class ProgramLive implements ServerLive {
             try {
                 await this.orFail(this.vacate());
                 vacated = true;
+                await this.checkProgram();
                 await this.launch();
                 this.assertAlive();
                 break;

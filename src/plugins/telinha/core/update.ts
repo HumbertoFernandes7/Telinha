@@ -32,6 +32,20 @@ export interface UpdateWaiting {
     starts: number;
 }
 
+/** Um arquivo opcional da versão instalada que não está na pasta do Telinha como devia (PAYLOAD.md 8.7). */
+export interface OptionalMissing {
+    name: string;
+    /** invalid = não é o arquivo desta versão: nunca executar; blocked = o Windows não deixa ler */
+    reason: "missing" | "invalid" | "blocked";
+    /** o loader já baixou de novo as vezes que podia nesta versão: sozinho não tenta mais (só se a pessoa pedir) */
+    gaveUp: boolean;
+}
+
+/** O que ainda falta depois do conserto, e em que pé está a atualização: com uma versão nova, é ela que traz o arquivo. */
+export interface StillMissing extends OptionalMissing {
+    phase: UpdatePhase;
+}
+
 /** O que o updater.js devolve (status()). */
 export interface AddonUpdateStatus {
     supported: boolean;
@@ -48,6 +62,8 @@ export interface AddonUpdateStatus {
     /** a versão mais nova foi ignorada porque já falhou ao iniciar (rollback) */
     skipped: string | null;
     lastRollback: { version: string; to: string; at: string; reason: string; } | null;
+    /** ausente num loader antigo */
+    optionalMissing?: OptionalMissing[];
 }
 
 /** Natives do próprio loader (VencordNative.pluginHelpers.TelinhaAddon), fora dos natives do plugin. */
@@ -62,6 +78,7 @@ interface AddonNative {
 const FIRST_CHECK_DELAY_MS = 15_000;
 const CHECK_INTERVAL_MS = 6 * 60 * 60_000;
 const PROGRESS_POLL_MS = 700;
+const REPAIR_MAX_MS = 30_000;
 
 let status: AddonUpdateStatus | null = null;
 /** últimas linhas "update" do main.log, lidas para o "Copiar diagnóstico"; null = não deu pra ler */
@@ -69,6 +86,8 @@ let recentLog: string[] | null = null;
 const listeners = new Set<() => void>();
 let firstTimer: ReturnType<typeof setTimeout> | null = null;
 let intervalTimer: ReturnType<typeof setInterval> | null = null;
+/** a última verificação do conserto (repairOptional) */
+let repairing: Promise<unknown> | null = null;
 
 function addonNative(): AddonNative | null {
     if (typeof VencordNative === "undefined") return null;
@@ -149,6 +168,8 @@ const autoUpdate = () => settings.store.autoUpdate !== false;
 async function autoCheck() {
     const api = addonNative();
     if (!api) return;
+    // o loader juntaria esta com a do conserto, que não baixa versão nova: ela ficaria esquecida até a próxima
+    await repairing?.catch(() => { });
     try {
         setStatus(await api.updateCheck({ autoDownload: autoUpdate(), manual: false }));
     } catch (e) {
@@ -164,6 +185,42 @@ export function checkForUpdateNow() {
 /** Botão "Atualizar" (atualização automática desligada): baixa, confere e deixa pronta para o próximo início. */
 export function downloadUpdateNow() {
     return withProgress(api => api.updateDownload());
+}
+
+/**
+ * Um arquivo opcional vai ser usado agora, a pedido da pessoa: se ele falta, pede a verificação que o baixa de novo e espera
+ * por ela, até REPAIR_MAX_MS. Devolve o que ainda falta; null = está no lugar, ou não há como saber (sem loader, loader antigo,
+ * erro na pergunta). Nunca rejeita. Uma versão nova não é baixada por aqui (autoDownload), e nada vira aviso: o status
+ * guardado fica.
+ */
+export async function repairOptional(name: string): Promise<StillMissing | null> {
+    const api = addonNative();
+    if (!api) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>(resolve => {
+        timer = setTimeout(resolve, REPAIR_MAX_MS);
+    });
+    const find = (s: AddonUpdateStatus): StillMissing | null => {
+        const file = s.optionalMissing?.find(f => f.name === name);
+        return file ? { ...file, phase: s.phase } : null;
+    };
+    let missing: StillMissing | null = null;
+    try {
+        const before = await api.updateStatus();
+        missing = find(before);
+        // o loader junta os pedidos: a verificação que já estava andando pode ser a automática que não baixa nada, e aí o
+        // conserto só vem na seguinte
+        for (let checks = before.phase === "checking" ? 2 : 1; checks && missing; checks--) {
+            repairing = api.updateCheck({ autoDownload: false, manual: true });
+            await Promise.race([repairing, late]);
+            missing = find(await api.updateStatus());
+        }
+    } catch (e) {
+        console.warn("[Telinha] optional file check failed", e);
+    } finally {
+        clearTimeout(timer);
+    }
+    return missing;
 }
 
 export function startUpdateChecks() {

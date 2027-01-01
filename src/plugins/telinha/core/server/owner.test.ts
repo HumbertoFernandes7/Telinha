@@ -5,8 +5,8 @@
  */
 
 // Testes de quem pode transmitir pelo servidor (core/server/owner.ts), no build de teste: a lista do dono com o servidor falso
-// (cliques em ordem, fechar no meio, perder o canal, recusas) e o endereco entregue e recebido numa sala falsa. O pacote normal
-// esta em owner.normal.test.tsx e a tela em ui/LiveServerSection.test.tsx.
+// (cliques em ordem, fechar no meio, perder o canal, recusas) e o endereco entregue e recebido numa sala falsa. O pacote normal,
+// com a opcao desligada, esta em owner.normal.test.tsx, e a tela em ui/LiveServerSection.test.tsx.
 // Rodar:  pnpm test:file src/plugins/telinha/core/server/owner.test.ts  (todos: pnpm test:unit)
 
 import "@test/fakes/dom";

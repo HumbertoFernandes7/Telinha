@@ -850,7 +850,7 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
     /** Quantas vezes o conserto já tentou nesta versão, e quando foi a última. */
     function optionalTries(s) {
         const r = s.optional;
-        return sameBuild(r, installed) && Number.isSafeInteger(r.tries) && r.tries > 0 ? { tries: r.tries, at: Date.parse(r.at) } : { tries: 0, at: NaN };
+        return sameBuild(r, installed) && Number.isSafeInteger(r.tries) && r.tries >= 0 ? { tries: r.tries, at: Date.parse(r.at) } : { tries: 0, at: NaN };
     }
 
     // --------------------------------------------------------------------------------------- startup (sync)
@@ -1389,17 +1389,21 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
 
     /**
      * Um opcional da versão instalada sumiu (antivírus), ou nunca veio (o atualizador até a 0.4.19 não conhece o campo):
-     * baixa de novo o zip desta mesma versão e põe só ele. A tentativa conta antes de baixar. Falhar aqui não muda nada
-     * na verificação: o aviso já está em status().
+     * baixa de novo o zip desta mesma versão e põe só ele. O limite vale só para a verificação automática: o clique da
+     * pessoa sempre tenta. A tentativa conta antes de baixar, e volta se a culpa foi da rede; a hora dela fica, para quem
+     * tem o download cortado sempre não baixar a cada verificação. Falhar aqui não muda nada na verificação: o aviso já
+     * está em status().
      */
-    async function repairOptional() {
+    async function repairOptional(manual) {
+        let before, tries, at;
         try {
             const problems = optionalProblems(P.addon, installed);
             if (!problems.length) return;
-            const { tries, at } = optionalTries(readState());
+            ({ tries, at } = optionalTries(readState()));
             const age = now() - at;
-            if (tries >= OPTIONAL_TRIES || (age >= 0 && age < OPTIONAL_RETRY_MS)) return;
+            if (!manual && (tries >= OPTIONAL_TRIES || (age >= 0 && age < OPTIONAL_RETRY_MS))) return;
             mutateState(s => {
+                before = s.optional;
                 s.optional = { version: installed.version, commit: installed.commit ?? null, tries: tries + 1, at: iso(now()) };
             });
             log("update: optional file is not in the add-on folder; getting it from this version's own package", { files: problems.map(p => `${p.name} (${p.reason})`), attempt: tries + 1 });
@@ -1418,6 +1422,12 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
             else log("update: optional file put back", problems.map(p => p.name));
         } catch (err) {
             log("update: optional file not put back", String(err?.detail ?? err?.message ?? err));
+            if (!(err instanceof UpdateError && err.quiet)) return;
+            try {
+                mutateState(s => {
+                    s.optional = manual ? before : { ...s.optional, tries };
+                });
+            } catch { } // fica contada
         }
     }
 
@@ -1496,7 +1506,7 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
             checkedAt: rt.checkedAt,
             skipped: rt.skipped,
             lastRollback: s.lastRollback ?? null,
-            // o aviso para o plugin: [] = tudo no lugar; gaveUp = o conserto não tenta mais nesta versão
+            // o aviso para o plugin: [] = tudo no lugar; gaveUp = o conserto automático não tenta mais nesta versão
             optionalMissing: optionalProblems(P.addon, installed).map(p => ({ ...p, tries, gaveUp: tries >= OPTIONAL_TRIES }))
         };
     }
@@ -1557,7 +1567,7 @@ function createUpdater({ addonDir, log = () => { }, fetch: fetchImpl = globalThi
             try {
                 await runCheck({ autoDownload: !!autoDownload, manual: !!manual });
                 // Versão nova a caminho já traz o opcional dela. Automático desligado e sem clique: não baixa nada.
-                if (rt.phase === "up-to-date" && (autoDownload || manual)) await repairOptional();
+                if (rt.phase === "up-to-date" && (autoDownload || manual)) await repairOptional(manual);
             } catch (err) {
                 setError(err);
             } finally {

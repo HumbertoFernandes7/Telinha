@@ -94,7 +94,7 @@ function SettingsAbout() {
 
 export default definePlugin({
     name: "Telinha",
-    description: "Telinha: transmita a tela direto entre amigos na call, sem servidor (P2P).",
+    description: "Telinha: transmita a tela entre amigos na call, direto de PC para PC por padrão.",
     authors: [{ name: "Telinha", id: 0n }],
     settings,
     settingsAboutComponent: SettingsAbout,

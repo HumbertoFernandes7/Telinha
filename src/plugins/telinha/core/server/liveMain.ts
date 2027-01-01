@@ -20,9 +20,7 @@ import { request } from "http";
 import { join } from "path";
 
 import { TEST_SERVER } from "./flags";
-import type { LiveCommand, LiveEvent, LiveStart, StartLiveOptions } from "./types";
-
-export const LIVE_HELPER = "telinha-live.exe";
+import { LIVE_HELPER, type LiveCommand, type LiveEvent, type LiveStart, type StartLiveOptions } from "./types";
 
 const WHO = "o programa da live";
 /** diz ao programa o endereco publico dele: e por ele que o servidor chega em quem transmite de outra casa */
