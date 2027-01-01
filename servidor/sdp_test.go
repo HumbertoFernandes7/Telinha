@@ -222,7 +222,7 @@ func TestConfig(t *testing.T) {
 		{}, {"-ip", "0.0.0.0"}, {"-ip", "::"}, {"-ip", "casa"},
 		{"-ip", "192.168.0.110", "-http", ":8787"}, {"-ip", "192.168.0.110", "-http", "0.0.0.0:8787"}, {"-ip", "192.168.0.110", "-http", "[::]:8787"},
 		{"-ip", "192.168.0.110", "-stun", "stun.exemplo.com"}, {"-ip", "192.168.0.110", "-stun", ":3478"},
-		{"-ip", "192.168.0.110", "-total-mbps", "1"}, {"-ip", "192.168.0.110", "-max-espectadores", "0"},
+		{"-ip", "192.168.0.110", "-total-mbps", "1"}, {"-ip", "192.168.0.110", "-total-mbps", "8.5"}, {"-ip", "192.168.0.110", "-max-espectadores", "0"},
 	} {
 		if _, err := leConfig(args, env(tokenTeste)); err == nil {
 			t.Errorf("devia recusar %v", args)

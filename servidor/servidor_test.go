@@ -53,11 +53,11 @@ func sobe(t *testing.T, muda func(*config)) (*servidor, string) {
 	if muda != nil {
 		muda(&c)
 	}
-	mux, err := abreMux(c.ip, 0)
+	mux, desvio, err := abreMux(c.ip, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &servidor{cfg: c, mux: mux}
+	s := &servidor{cfg: c, mux: mux, desvio: desvio}
 	web := httptest.NewServer(s.rotas())
 	t.Cleanup(func() {
 		s.encerra("fim do teste")
@@ -705,8 +705,8 @@ func TestLimites(t *testing.T) {
 	if _, codigo, corpo := assiste(t, url, "H264", "AV1", "opus"); codigo != http.StatusNotAcceptable {
 		t.Errorf("sem o codec da live: %d %s", codigo, corpo)
 	}
-	// o teto de quem transmite cai conforme entra gente: 20, 15, 10
-	for i, teto := range []uint64{20e6, 15e6, 10e6} {
+	// o teto de quem transmite cai conforme entra gente: 20, 13,6 e 9,1 (30 menos os cabeçalhos, dividido)
+	for i, teto := range []uint64{20e6, 13_636_364, 9_090_909} {
 		a, codigo, corpo := assiste(t, url, "H265r", "opus")
 		if codigo != http.StatusCreated {
 			t.Fatalf("espectador %d: %d %s", i+1, codigo, corpo)
@@ -727,7 +727,8 @@ func TestLimites(t *testing.T) {
 }
 
 func TestTotalDeMbps(t *testing.T) {
-	_, url := sobe(t, func(c *config) { c.totalMbps = 2*pisoMbps + 1 })
+	// sem contar os cabeçalhos, caberiam três
+	_, url := sobe(t, func(c *config) { c.totalMbps = 3*pisoMbps + 1 })
 	transmite(t, url, "H265", 5*time.Millisecond)
 	assiste(t, url, "H265r", "opus")
 	assiste(t, url, "H265r", "opus")

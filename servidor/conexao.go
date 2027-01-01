@@ -36,17 +36,18 @@ const (
 )
 
 // abreMux abre a única porta UDP do servidor, só no endereço indicado: todos (quem transmite e quem assiste) passam por ela.
-func abreMux(ip net.IP, porta int) (*ice.UniversalUDPMuxDefault, error) {
+func abreMux(ip net.IP, porta int) (*ice.UniversalUDPMuxDefault, *desvio, error) {
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip, Port: porta})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// um quadro completo chega como uma rajada de centenas de pacotes; o padrão do Linux (~200 KB) transborda
 	_ = c.SetReadBuffer(4 << 20)
 	_ = c.SetWriteBuffer(1 << 20)
+	d := &desvio{UDPConn: c}
 	return ice.NewUniversalUDPMuxDefault(ice.UniversalUDPMuxParams{
-		UDPConn: c, Logger: logging.NewDefaultLoggerFactory().NewLogger("mux"),
-	}), nil
+		UDPConn: d, Logger: logging.NewDefaultLoggerFactory().NewLogger("mux"),
+	}), d, nil
 }
 
 // enderecoAceito filtra os endereços que vêm na oferta: o servidor manda pacotes para eles, e a oferta é de outra pessoa.

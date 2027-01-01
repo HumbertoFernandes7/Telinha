@@ -62,8 +62,8 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 			return c, errors.New("-stun: informe endereço e porta (ex.: stun.exemplo.com:3478)")
 		}
 	}
-	if c.maxEspectadores < 1 || c.totalMbps < pisoMbps || c.liveMbps < 1 {
-		return c, fmt.Errorf("limites inválidos: ao menos 1 espectador, total de %d Mbps e live de 1 Mbps", pisoMbps)
+	if c.maxEspectadores < 1 || c.totalMbps/cabecalhos < pisoMbps || c.liveMbps < 1 {
+		return c, fmt.Errorf("limites inválidos: ao menos 1 espectador, total de %.1f Mbps e live de 1 Mbps", pisoMbps*cabecalhos)
 	}
 
 	token := ambiente("TELINHA_TOKEN")
@@ -114,12 +114,12 @@ func main() {
 
 func roda(c config) error {
 	_ = os.Unsetenv("TELINHA_TOKEN")
-	mux, err := abreMux(c.ip, c.portaVideo)
+	mux, desvio, err := abreMux(c.ip, c.portaVideo)
 	if err != nil {
 		return err
 	}
 	defer mux.Close()
-	s := &servidor{cfg: c, mux: mux}
+	s := &servidor{cfg: c, mux: mux, desvio: desvio}
 	web := &http.Server{
 		Addr: c.http, Handler: s.rotas(), MaxHeaderBytes: 16 << 10,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second,

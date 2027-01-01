@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,8 @@ const (
 	intervaloPLI = time.Second
 	// Abaixo disto 1080p60 fica ruim demais: melhor recusar o próximo espectador (ele recebe direto de quem transmite).
 	pisoMbps = 8
+	// O que os cabecalhos somam ao video de cada amigo.
+	cabecalhos = 1.1
 )
 
 var (
@@ -35,18 +38,72 @@ var (
 )
 
 type servidor struct {
-	cfg config
-	mux *ice.UniversalUDPMuxDefault
+	cfg    config
+	mux    *ice.UniversalUDPMuxDefault
+	desvio *desvio
 
 	mu   sync.Mutex // troca da live e entrada/saída de espectador
 	live *live
+}
+
+// entrada e por onde o video chega: o programa de captura (entradaUDP) ou o WHIP (entradaRTC).
+type entrada interface {
+	pedeQuadro() bool // false: o video ainda nao comecou, e ele comeca por um quadro completo
+	teto(bps float64)
+	fecha() // tambem tira a sessao do desvio
+}
+
+type entradaRTC struct {
+	pc   *webrtc.PeerConnection
+	ssrc atomic.Uint32 // do video; 0 = ainda nao comecou
+}
+
+func (e *entradaRTC) pedeQuadro() bool {
+	ssrc := e.ssrc.Load()
+	return ssrc != 0 && e.pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}}) == nil
+}
+
+func (e *entradaRTC) teto(bps float64) {
+	if ssrc := e.ssrc.Load(); ssrc != 0 {
+		_ = e.pc.WriteRTCP([]rtcp.Packet{&rtcp.ReceiverEstimatedMaximumBitrate{Bitrate: float32(bps), SSRCs: []uint32{ssrc}}})
+	}
+}
+
+func (e *entradaRTC) fecha() { _ = e.pc.Close() }
+
+// numeracao e onde parou o RTP que sai para os amigos. Cada sessao do programa comeca em numero 0 e hora 0, e eles
+// nunca podem ver isso recomecar.
+type numeracao struct {
+	mu   sync.Mutex
+	em   time.Time // zero: nada saiu ainda
+	seq  uint16
+	hora uint32
+}
+
+// assume diz quanto somar a cada pacote da sessao que comeca agora. E um valor so por sessao, e nao tirado do primeiro
+// pacote que chegar: ele pode nao ser o primeiro que saiu.
+func (n *numeracao) assume(agora time.Time) (seq uint16, hora uint32) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.em.IsZero() {
+		return 0, 0
+	}
+	return n.seq + 1, n.hora + uint32(max(1, agora.Sub(n.em).Milliseconds()))*90
+}
+
+func (n *numeracao) saiu(seq uint16, hora uint32, agora time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.em.IsZero() || int16(seq-n.seq) > 0 {
+		n.seq, n.hora, n.em = seq, hora, agora
+	}
 }
 
 // live é uma transmissão no ar: uma entrada e N saídas.
 type live struct {
 	s      *servidor
 	id     string
-	pc     *webrtc.PeerConnection
+	ent    entrada // escrita uma vez, antes de a live aparecer para os outros
 	video  formato
 	audio  *formato
 	inicio time.Time
@@ -54,11 +111,11 @@ type live struct {
 	// A lista é trocada inteira a cada entrada e saída (com s.mu): o repasse lê sem trava, a cada pacote.
 	lista atomic.Pointer[[]*espectador]
 
-	ssrcVideo atomic.Uint32
-	entrada   taxa
-	seq       sequencia // do vídeo
-	fim       chan struct{}
-	encerrar  sync.Once
+	entrada  taxa
+	seq      sequencia // do vídeo
+	numera   numeracao // do vídeo do programa
+	fim      chan struct{}
+	encerrar sync.Once
 
 	pliMu       sync.Mutex
 	pliUltimo   time.Time
@@ -80,9 +137,18 @@ func novoID() string { return strings.ToLower(rand.Text()) }
 
 func (l *live) espectadores() []*espectador { return *l.lista.Load() }
 
+func (l *live) conectados() (n int) {
+	for _, e := range l.espectadores() {
+		if e.conectado.Load() {
+			n++
+		}
+	}
+	return n
+}
+
 // tetoMbps é quanto quem transmite pode mandar: o total do servidor dividido por quem assiste, sem passar do teto da live.
 func (l *live) tetoMbps() float64 {
-	return min(l.s.cfg.liveMbps, l.s.cfg.totalMbps/float64(max(1, len(l.espectadores()))))
+	return min(l.s.cfg.liveMbps, l.s.cfg.totalMbps/cabecalhos/float64(max(1, l.conectados())))
 }
 
 // transmite põe uma live no ar e devolve a resposta SDP.
@@ -100,10 +166,13 @@ func (s *servidor) transmite(oferta string) (id, resposta string, err error) {
 		s.mu.Unlock()
 		return "", "", errOcupado
 	}
-	if l.pc, err = s.novaConexao(true, video, audio); err != nil {
+	pc, err := s.novaConexao(true, video, audio)
+	if err != nil {
 		s.mu.Unlock()
 		return "", "", err
 	}
+	ent := &entradaRTC{pc: pc}
+	l.ent = ent
 	s.live = l
 	s.mu.Unlock()
 	defer func() {
@@ -112,18 +181,18 @@ func (s *servidor) transmite(oferta string) (id, resposta string, err error) {
 		}
 	}()
 
-	l.pc.OnTrack(l.recebe)
-	l.pc.OnConnectionStateChange(func(e webrtc.PeerConnectionState) {
+	pc.OnTrack(func(f *webrtc.TrackRemote, r *webrtc.RTPReceiver) { l.recebe(ent, f, r) })
+	pc.OnConnectionStateChange(func(e webrtc.PeerConnectionState) {
 		if e == webrtc.PeerConnectionStateFailed || e == webrtc.PeerConnectionStateClosed {
 			l.encerra("quem transmite saiu")
 		}
 	})
 	time.AfterFunc(prazoConectar, func() {
-		if l.pc.ConnectionState() != webrtc.PeerConnectionStateConnected && l.entrada.pacotes.Load() == 0 {
+		if pc.ConnectionState() != webrtc.PeerConnectionStateConnected && l.entrada.pacotes.Load() == 0 {
 			l.encerra("quem transmite não conectou")
 		}
 	})
-	if resposta, err = s.responde(l.pc, oferta); err != nil {
+	if resposta, err = s.responde(pc, oferta); err != nil {
 		return "", "", err
 	}
 	// sem isto o WebRTC começa em 300 kbps e leva vários segundos para chegar na qualidade cheia
@@ -137,6 +206,38 @@ func (s *servidor) transmite(oferta string) (id, resposta string, err error) {
 	return l.id, resposta, nil
 }
 
+// inicia poe no ar uma live do programa de captura. As chaves vao para ele por quem pediu a live.
+func (s *servidor) inicia(rotas []netip.AddrPort, video formato) (*live, chaves, error) {
+	k, agora := novasChaves(), time.Now()
+	e := novaEntrada(k, rotas, agora)
+	l := &live{s: s, id: novoID(), ent: e, video: video, inicio: agora, fim: make(chan struct{})}
+	l.lista.Store(&[]*espectador{})
+	somaSeq, somaHora := l.numera.assume(agora)
+	l.seq.comecou, l.seq.maior = true, somaSeq-1 // a sessao comeca no 0: o que faltar antes do primeiro a chegar e perda
+	e.recebe = func(p *rtp.Packet, reenvio bool, bytes int) {
+		p.SequenceNumber += somaSeq
+		p.Timestamp += somaHora
+		l.numera.saiu(p.SequenceNumber, p.Timestamp, time.Now())
+		l.repassa(p, true, reenvio, bytes)
+	}
+	e.desistiu, e.caiu, e.amigos = l.pedeQuadroCompleto, l.encerra, l.conectados
+	l.avisaTeto()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.live != nil {
+		return nil, chaves{}, errOcupado
+	}
+	if err := s.desvio.poe(e); err != nil {
+		return nil, chaves{}, err
+	}
+	s.live = l
+	go e.roda()
+	go l.mede()
+	log.Printf("live no ar pelo programa de captura: %s (%s)", video.nome, video.fmtp)
+	return l, k, nil
+}
+
 // encerra derruba a live e todos os espectadores. Pode ser chamada mais de uma vez.
 func (l *live) encerra(motivo string) {
 	l.encerrar.Do(func() {
@@ -148,7 +249,7 @@ func (l *live) encerra(motivo string) {
 		l.lista.Store(&[]*espectador{})
 		l.s.mu.Unlock()
 		close(l.fim)
-		_ = l.pc.Close()
+		l.ent.fecha()
 		for _, e := range todos {
 			_ = e.pc.Close()
 		}
@@ -203,6 +304,7 @@ func (s *servidor) assiste(oferta string) (id, resposta string, err error) {
 			// só agora ele consegue receber: um quadro completo pedido antes disto se perderia
 			if !e.conectado.Swap(true) {
 				log.Printf("espectador %.6s conectado", e.id)
+				l.avisaTeto()
 				l.pedeQuadroCompleto()
 			}
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
@@ -258,7 +360,7 @@ func (l *live) cabe() error {
 	if n >= l.s.cfg.maxEspectadores {
 		return errLotado
 	}
-	if l.s.cfg.totalMbps/float64(n+1) < pisoMbps {
+	if l.s.cfg.totalMbps/cabecalhos/float64(n+1) < pisoMbps {
 		return errSemBanda
 	}
 	return nil
@@ -276,7 +378,6 @@ func (l *live) poe(e *espectador) error {
 	}
 	nova := append(slices.Clone(l.espectadores()), e)
 	l.lista.Store(&nova)
-	l.avisaTeto()
 	return nil
 }
 
@@ -297,10 +398,10 @@ func (l *live) tira(e *espectador, motivo string) {
 }
 
 // recebe lê uma faixa de quem transmite e repassa pacote por pacote, sem esperar o quadro inteiro.
-func (l *live) recebe(faixa *webrtc.TrackRemote, receptor *webrtc.RTPReceiver) {
+func (l *live) recebe(ent *entradaRTC, faixa *webrtc.TrackRemote, receptor *webrtc.RTPReceiver) {
 	video := faixa.Kind() == webrtc.RTPCodecTypeVideo
 	if video {
-		l.ssrcVideo.Store(uint32(faixa.SSRC()))
+		ent.ssrc.Store(uint32(faixa.SSRC()))
 		l.avisaTeto()
 	}
 	go func() { // sem esta leitura o Pion não vê os relatórios de quem transmite, e o navegador fica sem o RTT
@@ -325,23 +426,28 @@ func (l *live) recebe(faixa *webrtc.TrackRemote, receptor *webrtc.RTPReceiver) {
 		if p.Unmarshal(buf[:n]) != nil {
 			continue
 		}
-		l.entrada.soma(n)
-		if video && !l.seq.novo(p.SequenceNumber, extra.Get(webrtc.AttributeRtxSsrc) != nil) {
-			continue
-		}
-		// Cabeçalho novo só com o que interessa. As extensões de origem ficam de fora: os números delas foram combinados
-		// com quem transmite, e para quem assiste podem querer dizer outra coisa. O número de sequência é o original, e
-		// por isso um pacote recuperado entra no lugar certo.
-		sai := rtp.Packet{
-			Header: rtp.Header{
-				Version: 2, Marker: p.Marker, SequenceNumber: p.SequenceNumber, Timestamp: p.Timestamp,
-			},
-			Payload: p.Payload,
-		}
-		for _, e := range l.espectadores() {
-			if e.conectado.Load() {
-				e.manda(&sai, video)
-			}
+		l.repassa(&p, video, extra.Get(webrtc.AttributeRtxSsrc) != nil, n)
+	}
+}
+
+// repassa manda um pacote a todos os que assistem. Cada faixa tem uma goroutine so que chama.
+func (l *live) repassa(p *rtp.Packet, video, reenviado bool, bytes int) {
+	l.entrada.soma(bytes)
+	if video && !l.seq.novo(p.SequenceNumber, reenviado) {
+		return
+	}
+	// Cabeçalho novo só com o que interessa. As extensões de origem ficam de fora: os números delas foram combinados
+	// com quem transmite, e para quem assiste podem querer dizer outra coisa. O número de sequência é o original, e
+	// por isso um pacote recuperado entra no lugar certo.
+	sai := rtp.Packet{
+		Header: rtp.Header{
+			Version: 2, Marker: p.Marker, SequenceNumber: p.SequenceNumber, Timestamp: p.Timestamp,
+		},
+		Payload: p.Payload,
+	}
+	for _, e := range l.espectadores() {
+		if e.conectado.Load() {
+			e.manda(&sai, video)
 		}
 	}
 }
@@ -361,7 +467,7 @@ func (e *espectador) manda(p *rtp.Packet, video bool) {
 	e.saida.soma(p.MarshalSize())
 }
 
-// pedeQuadroCompleto manda um PLI a quem transmite, no máximo um por segundo. Um pedido que chega antes da hora não é
+// pedeQuadroCompleto pede a quem transmite, no máximo uma vez por segundo. Um pedido que chega antes da hora não é
 // descartado, fica para o fim do intervalo: senão quem acabou de entrar esperaria até insistir.
 func (l *live) pedeQuadroCompleto() {
 	l.pliMu.Lock()
@@ -385,25 +491,15 @@ func (l *live) pedeQuadroCompleto() {
 
 // mandaPLI é chamada com pliMu tomado.
 func (l *live) mandaPLI() {
-	ssrc := l.ssrcVideo.Load()
-	if ssrc == 0 {
-		return // o vídeo ainda não começou, e ele começa por um quadro completo
-	}
-	l.pliUltimo = time.Now()
-	if l.pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}}) == nil {
+	if l.ent.pedeQuadro() {
+		l.pliUltimo = time.Now()
 		l.plis.Add(1)
 	}
 }
 
-// avisaTeto diz a quem transmite quanto pode mandar (REMB). É o que mantém o total dentro do limite do Wi-Fi quando
-// entra mais um, sem renegociar nada.
-func (l *live) avisaTeto() {
-	if ssrc := l.ssrcVideo.Load(); ssrc != 0 {
-		_ = l.pc.WriteRTCP([]rtcp.Packet{&rtcp.ReceiverEstimatedMaximumBitrate{
-			Bitrate: float32(l.tetoMbps() * 1e6), SSRCs: []uint32{ssrc},
-		}})
-	}
-}
+// avisaTeto diz a quem transmite quanto pode mandar. É o que mantém o total dentro do limite do Wi-Fi quando entra mais
+// um, sem renegociar nada.
+func (l *live) avisaTeto() { l.ent.teto(l.tetoMbps() * 1e6) }
 
 // mede fecha a conta de Mbps a cada segundo e repete o teto, que pode ter se perdido no caminho.
 func (l *live) mede() {

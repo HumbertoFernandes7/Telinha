@@ -37,8 +37,8 @@ ssh -N -L 8787:127.0.0.1:8787 usuario@192.168.0.110
 | `-stun` | vazio | servidor STUN (`endereço:porta`), para quem assiste de fora de casa |
 | `-http`, `-porta-video` | `127.0.0.1:8787`, 8788 | `0.0.0.0` é recusado |
 
-O teto de quem transmite é o total dividido por quem assiste (3 = 15 Mbps, 4 = 11). Se ficaria abaixo de 8 Mbps, o
-próximo é recusado. O token também pode vir em `TELINHA_TOKEN`; ele nunca aparece no log.
+O teto de quem transmite é o total, menos uns 10% de cabeçalhos, dividido por quem assiste (3 = 13,6 Mbps, 4 = 10,2). Se
+ficaria abaixo de 8 Mbps, o próximo é recusado. O token também pode vir em `TELINHA_TOKEN`; ele nunca aparece no log.
 
 Com `-stun`, a resposta leva também o endereço público, pela mesma porta UDP: nada se abre no roteador. Não resolve
 roteador com NAT simétrico. Quem está de fora precisa de um STUN do lado dele, e a combinação ainda não chega lá fora.
