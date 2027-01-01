@@ -1,0 +1,10 @@
+# Confere que a trava da rede do servidor da live está de pé. Separada porque, dentro do serviço, o nft não existe.
+[Unit]
+Description=Telinha: confere a trava da rede do servidor da live
+Requires=nftables.service
+After=nftables.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft list chain inet telinha_servidor servidor
+StandardOutput=null

@@ -22,7 +22,7 @@ import { eventually, flushPromises, useFakeClock } from "@test/fakes/clock";
 import { liveHost, READY, readyLine } from "@test/helpers/live-program";
 import { feed, feedErr } from "@test/helpers/wpd-audio";
 
-import { LIVE_HELPER, liveServerCallMain, readLiveMain, sendLiveMain, startLiveMain, stopLiveMain } from "./liveMain";
+import { LIVE_HELPER, liveServerCallMain, readLiveMain, sendLiveMain, startLiveMain, stopLiveMain, waitLiveMain } from "./liveMain";
 import type { LiveCommand, LiveEvent, LiveStart } from "./types";
 
 const OPTS = { maxHeight: 1080, fps: 60, kbps: 12_000 } as const;
@@ -328,6 +328,26 @@ describe("ler", () => {
             assert.deepEqual(await read, { events: [], ended: false });
         }
         assert.deepEqual(await readLiveMain(id + 1, 1000), { events: [], ended: true }, "id desconhecido");
+    });
+
+    test("a espera sem programa aberto tem o prazo pedido, no maximo 5 s", async t => {
+        const clock = useFakeClock(t);
+        for (const [asked, ms] of [[1000, 1000], [60_000, 5000]]) {
+            let done = false;
+            void waitLiveMain(asked).then(() => void (done = true));
+            clock.tick(ms - 1);
+            await flushPromises();
+            assert.equal(done, false, `${asked}`);
+            clock.tick(1);
+            await flushPromises();
+            assert.equal(done, true, `${asked}`);
+        }
+        // o prazo que ja passou, ou torto: volta logo
+        for (const bad of [0, -3000, NaN, undefined as never]) {
+            const wait = waitLiveMain(bad);
+            clock.tick(1);
+            await wait;
+        }
     });
 
     test("o programa morre com uma leitura esperando: o ultimo evento chega, e o fim logo depois, sem esperar o prazo", async t => {

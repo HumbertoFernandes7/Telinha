@@ -240,5 +240,21 @@ func TestConfig(t *testing.T) {
 		if _, err := leConfig(append(ok, "-token-arquivo", arquivo), env("")); err == nil {
 			t.Error("um token que outros usuários leem devia ser recusado")
 		}
+		// o que o systemd entrega ao serviço (LoadCredential) sai com leitura do grupo por causa da ACL, e vale
+		_ = os.Chmod(arquivo, 0o440)
+		servico := func(pasta string) func(string) string {
+			return func(nome string) string {
+				if nome == "CREDENTIALS_DIRECTORY" {
+					return pasta
+				}
+				return ""
+			}
+		}
+		if d, err := leConfig(append(ok, "-token-arquivo", arquivo), servico(filepath.Dir(arquivo)+"/")); err != nil || d.token != c.token {
+			t.Errorf("o token entregue pelo systemd devia valer: %v", err)
+		}
+		if _, err := leConfig(append(ok, "-token-arquivo", arquivo), servico(t.TempDir())); err == nil {
+			t.Error("fora da pasta do systemd, o modo do arquivo continua valendo")
+		}
 	}
 }

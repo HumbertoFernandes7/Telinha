@@ -6,8 +6,9 @@
 
 // Assistir pela live do servidor (protocol.ts, passo 12): a conexao que so recebe o video. A oferta vai a quem transmite,
 // que a leva ao servidor e devolve a resposta; o som e o resto continuam na conexao direta (core/viewing.ts).
-// Caiu: oferta nova em 1, 3 e 8 s. A conexao que esta na tela so fecha quando a nova ja tem imagem, para a ultima imagem
-// ficar parada em vez de sumir.
+// Caiu: oferta nova em 1, 3 e 8 s; quem ja viu a imagem segue tentando a cada 10 s, ate a live acabar. A conexao que esta
+// na tela so fecha quando a nova ja tem imagem, para a ultima imagem ficar parada em vez de sumir.
+// Recusa insiste; ninguem responder, nao: quem transmite pode ter nos tirado da lista (entao pedimos para assistir de novo).
 
 import type { PeerEntry } from "@plugins/telinha/core/context";
 import { getLocalCertificate } from "@plugins/telinha/core/identity/certificate";
@@ -17,11 +18,15 @@ import { ICE_SERVERS, type ServerOfferMessage } from "@plugins/telinha/protocol"
 
 import { SERVER_OFFER_INTERVAL_MS } from "./wire";
 
-/** espera das novas tentativas; a falha seguinte desiste */
+/** espera das novas tentativas; a falha seguinte desiste, se a imagem nunca apareceu */
 const RETRY_MS = [1000, 3000, 8000];
+/** e, se ja apareceu, a espera das outras */
+const KEEP_TRYING_MS = 10_000;
 /** nao ha endereco avulso depois: a oferta espera por eles ate isto */
 const GATHER_MS = 2000;
 const ANSWER_MS = 20_000;
+/** ofertas seguidas sem resposta nenhuma, de quem ja viu a imagem, ate desistir */
+const MAX_UNANSWERED = 3;
 /** da resposta ate conectar (o servidor tira a vaga de quem passa disto); numa reconexao, ate a imagem voltar */
 const IMAGE_MS = 15_000;
 const DISCONNECTED_MS = 5000;
@@ -44,6 +49,8 @@ export interface ServerViewHooks {
     /** nome de quem transmite, para o log */
     label(): string;
     send(offer: ServerOfferMessage): Promise<unknown> | undefined;
+    /** manda de novo o pedido para assistir (quem ainda esta na lista de quem transmite e ignorado) */
+    askAgain(): void;
     /** a faixa a mostrar: a 1a assim que chega; numa reconexao, so com o 1o quadro ja decodificado */
     video(track: MediaStreamTrack): void;
     /** true = a imagem da tela parou (e a tentativa nova ja esta a caminho); false = a imagem voltou */
@@ -127,6 +134,10 @@ export class ServerView {
     /** a proxima oferta */
     private timer: ReturnType<typeof setTimeout> | undefined;
     private retries = 0;
+    /** ofertas seguidas sem resposta */
+    private unanswered = 0;
+    /** a imagem ja apareceu nesta sessao */
+    private seen = false;
     /** ultima oferta mandada por esta sessao; 0 = nenhuma */
     private n = 0;
 
@@ -149,6 +160,7 @@ export class ServerView {
         this.live = live;
         // a conexao da imagem de agora e da que acabou: se a oferta falhar, insiste
         if (this.shown) this.shown.dead = true;
+        this.unanswered = 0;
         // a que ainda esta sendo montada ja serve
         if (this.trying && !this.trying.n) return;
         this.trying?.close();
@@ -161,6 +173,7 @@ export class ServerView {
         const link = this.trying;
         if (!link?.pc || link.n !== this.n || link.answered) return;
         link.answered = true;
+        this.unanswered = 0;
         const { pc } = link;
         link.after(IMAGE_MS, () => {
             if (link === this.trying || pc.connectionState !== "connected") this.failed(link, `sem imagem ${IMAGE_MS / 1000} s depois da resposta`);
@@ -176,7 +189,9 @@ export class ServerView {
     /** A ultima oferta foi recusada, ou a conexao dela encerrada, por um motivo que passa: tenta de novo. */
     onRefused(reason: string) {
         const link = this.trying ?? this.shown;
-        if (link?.n === this.n) this.failed(link, `motivo "${reason}"`);
+        if (link?.n !== this.n) return;
+        this.unanswered = 0;
+        this.failed(link, `motivo "${reason}"`);
     }
 
     close() {
@@ -233,7 +248,7 @@ export class ServerView {
             link.dead = false;
             clearTimeout(this.timer);
             this.timer = undefined;
-            this.retries = 0;
+            this.retries = this.unanswered = 0;
             this.hooks.stalled(false);
         }
     }
@@ -260,7 +275,8 @@ export class ServerView {
             link.after(FRAME_POLL_MS, () => void this.waitFrame(link, receiver));
             return;
         }
-        this.retries = 0;
+        this.retries = this.unanswered = 0;
+        this.seen = true;
         if (link !== this.shown) this.show(link, receiver.track);
         this.hooks.stalled(false);
     }
@@ -271,6 +287,11 @@ export class ServerView {
     }
 
     private noAnswer(link: Link) {
+        if (this.seen && ++this.unanswered < MAX_UNANSWERED) {
+            // o canal de voz pode ter piscado para quem transmite: fora da lista, as ofertas somem caladas
+            if (this.unanswered === 1) this.hooks.askAgain();
+            return this.failed(link, `sem resposta em ${ANSWER_MS / 1000} s`);
+        }
         link.close();
         this.trying = null;
         if (!this.stillShowing()) this.hooks.gaveUp(NO_ANSWER_TEXT);
@@ -289,7 +310,7 @@ export class ServerView {
             log.warn(text);
             return;
         }
-        const wait = RETRY_MS[this.retries++];
+        const wait = RETRY_MS[this.retries++] ?? (this.seen ? KEEP_TRYING_MS : 0);
         log.warn(`${text}; ${wait ? `oferta nova em ${wait / 1000} s` : "desistindo"}`);
         if (!wait) {
             this.hooks.gaveUp(GAVE_UP_TEXT);

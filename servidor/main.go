@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -34,6 +35,7 @@ type config struct {
 	liveMbps        float64
 	modoTeste       bool          // liga o POST /mensagem, o WHIP, o WHEP e a pagina
 	prazoConectar   time.Duration // 0: o padrao
+	interfaceRede   string        // vazio: o endereço veio em -ip e não é vigiado
 }
 
 // prazo e quanto quem mandou a oferta tem para conectar.
@@ -48,7 +50,8 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 	var c config
 	var ip, arquivo string
 	f := flag.NewFlagSet("telinha-servidor", flag.ContinueOnError)
-	f.StringVar(&ip, "ip", "", "endereço deste aparelho na rede de casa, por onde o vídeo passa (obrigatório)")
+	f.StringVar(&ip, "ip", "", "endereço deste aparelho na rede de casa, por onde o vídeo passa (este ou -interface)")
+	f.StringVar(&c.interfaceRede, "interface", "", "no lugar de -ip: usa o IPv4 desta interface (ex.: wlan0) e sai se ele mudar, para o serviço ligar de novo no certo")
 	f.IntVar(&c.portaVideo, "porta-video", 8788, "porta UDP do vídeo")
 	f.StringVar(&c.http, "http", "127.0.0.1:8787", "endereço da combinação (WHIP/WHEP) e da página de teste; com -modo-teste, - usa a entrada e a saída do programa, sem abrir porta (ver linha.go)")
 	f.StringVar(&arquivo, "token-arquivo", "", "arquivo com o token (ou a variável TELINHA_TOKEN)")
@@ -62,10 +65,19 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 		return c, err
 	}
 
-	if c.ip = net.ParseIP(ip).To4(); c.ip == nil || c.ip.IsUnspecified() {
+	var err error
+	if c.interfaceRede != "" {
+		if ip != "" {
+			return c, errors.New("-ip e -interface: informe só um dos dois")
+		}
+		ips, err := ipv4sDa(c.interfaceRede)
+		if err != nil {
+			return c, err
+		}
+		c.ip = ips[0]
+	} else if c.ip = net.ParseIP(ip).To4(); c.ip == nil || c.ip.IsUnspecified() {
 		return c, errors.New("-ip: informe o IPv4 deste aparelho na rede de casa (ex.: 192.168.0.110), não 0.0.0.0")
 	}
-	var err error
 	if c.http != semPorta {
 		maquina, _, falha := net.SplitHostPort(c.http)
 		if h := net.ParseIP(maquina); falha != nil || h == nil || h.IsUnspecified() {
@@ -91,7 +103,7 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 
 	token := ambiente("TELINHA_TOKEN")
 	if token == "" && arquivo != "" {
-		if token, err = leToken(arquivo); err != nil {
+		if token, err = leToken(arquivo, ambiente("CREDENTIALS_DIRECTORY")); err != nil {
 			return c, err
 		}
 	}
@@ -102,12 +114,15 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 	return c, nil
 }
 
-func leToken(arquivo string) (string, error) {
+// credenciais é a pasta em que o systemd entrega o token ao serviço (LoadCredential). Ele a fecha por conta própria e libera o
+// arquivo por ACL, que aparece como leitura do grupo: ali, conferir o modo recusaria um token que ninguém mais lê.
+func leToken(arquivo, credenciais string) (string, error) {
 	info, err := os.Stat(arquivo)
 	if err != nil {
 		return "", err
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+	doSystemd := credenciais != "" && filepath.Dir(arquivo) == filepath.Clean(credenciais)
+	if !doSystemd && runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		return "", fmt.Errorf("outros usuários conseguem ler o token: chmod 600 %s", arquivo)
 	}
 	b, err := os.ReadFile(arquivo)
@@ -150,7 +165,7 @@ func roda(c config) error {
 
 	sinal, solta := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer solta()
-	caiu := make(chan error, 1)
+	caiu := make(chan error, 2)
 	go func() {
 		if c.http == semPorta {
 			caiu <- atendeLinhas(os.Stdin, os.Stdout, web.Handler, prazoSemLinha)
@@ -158,6 +173,15 @@ func roda(c config) error {
 			caiu <- web.ListenAndServe()
 		}
 	}()
+	if c.interfaceRede != "" {
+		passo := time.NewTicker(confereEndereco)
+		defer passo.Stop()
+		go func() {
+			if err := vigiaEndereco(sinal, c.ip, func() ([]net.IP, error) { return ipv4sDa(c.interfaceRede) }, passo.C); err != nil {
+				caiu <- err
+			}
+		}()
+	}
 	if c.modoTeste {
 		log.Printf("modo de teste: mensagens em %s, vídeo em %s:%d/udp", c.http, c.ip, c.portaVideo)
 	} else {

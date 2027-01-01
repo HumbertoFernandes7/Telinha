@@ -148,7 +148,7 @@
 //      { op: "server", live: "<16 hex>", audio }. Repetido com o mesmo `live`, o espectador faz oferta nova;
 //    - acao ACTION_SERVER ("server"), registrada por quem anuncia caps.server e por quem pode
 //      transmitir pelo servidor (chaves de core/server/flags.ts):
-//        espectador → transmissor   { op: "offer", live, n, sdp, idToken? }   n de 1 a 999; uma a cada 800 ms; vale o maior n
+//        espectador → transmissor   { op: "offer", live, n, sdp, idToken? }   n de 1 a 1000000; uma a cada 800 ms; vale o maior n
 //        transmissor → espectador   { op: "answer", live, n, sdp }
 //                                   { op: "error", live, n, reason, owner?, mbps? }   reason desconhecido = "server"
 //                                   { op: "waiting", live, n, owner }
@@ -377,7 +377,8 @@ export type ServerMessage = ServerOfferMessage | ServerViewerMessage;
 
 export const SERVER_LIVE_ID_RE = /^[0-9a-f]{16}$/;
 export const SERVER_MAX_SDP_CHARS = 16_384;
-const SERVER_MAX_OFFER_N = 999;
+// quem assiste insiste a cada 10 s na mesma live: o teto nao pode ser alcancavel (com 999, parava em menos de 3 h)
+const SERVER_MAX_OFFER_N = 1_000_000;
 const SERVER_MAX_MBPS = 1000;
 /** so o endereco publicado: o do tunel de teste nunca vem de outra pessoa */
 const SERVER_ADDRESS_RE = /^TL1-[A-Za-z0-9_-]{48}$/;

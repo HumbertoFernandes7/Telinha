@@ -42,6 +42,7 @@ export function defaultTelinhaNatives(): Record<string, AnyFn> {
         screenAudioChromiumStatus: async () => ({ available: false, reason: "som da tela pelo Chromium desligado (fake)" }),
         startLive: async () => ({ ok: false, problem: "missing", reason: "sem programa da live (fake)" }),
         readLive: async () => ({ events: [], ended: true }),
+        waitLive: async () => undefined,
         sendLive: async () => false,
         stopLive: async () => undefined,
         liveServerCall: async () => {

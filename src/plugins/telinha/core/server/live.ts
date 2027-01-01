@@ -11,10 +11,13 @@
 // Nunca metade de uma live: o que falhar no caminho fecha o programa E a live do servidor (ProgramLive.stop). Se um dos dois
 // avisos se perder, cada lado encerra sozinho em 15 s: o programa sem quem o leia ou sem servidor, o servidor sem mensagem
 // nossa ou sem programa.
+//
+// Caiu no ar (o servidor reiniciou ou sumiu, ou o programa morreu): reconecta (ProgramLive.reopen). Abre tudo de novo com o
+// mesmo `live`; a presenca, o som e a lista de quem assiste ficam como estao.
 
 import { ScreenAudioHelperError, startScreenAudioCapture } from "@plugins/telinha/core/audio/screenAudio";
 import { type LocalCapture, peerLabel, publish, rt, setLastError } from "@plugins/telinha/core/context";
-import { errorText, log } from "@plugins/telinha/core/log";
+import { errorText, log, logThrottled } from "@plugins/telinha/core/log";
 import { getNative } from "@plugins/telinha/core/nativeApi";
 import { splitQuality } from "@plugins/telinha/core/quality/choice";
 import { onScreenAudioHelperProblem } from "@plugins/telinha/core/screenAudioChromium";
@@ -42,15 +45,26 @@ const WINDOW = 10;
 const STILL_FPS = 5;
 /** o encoder levando mais que isto por quadro nao chega a 60 por segundo */
 const SLOW_ENCODE_MS = 16;
+/** reconectando: por quanto tempo insiste, e a espera depois de cada tentativa (a ultima se repete) */
+const REOPEN_MS = 120_000;
+const REOPEN_WAIT_MS = [1000, 2000, 5000];
+/** o programa que falha mais que isto em CRASH_WINDOW_MS nao e reaberto */
+const MAX_CRASHES = 2;
+const CRASH_WINDOW_MS = 60_000;
 
-type Ended = "server" | "program" | "source";
+/** De quem e a culpa: "server" = o servidor sumiu ou esta sem live; "taken" = ele esta com a live de outro. */
+type Fault = "server" | "taken" | "program" | "source";
 
-const ENDED_TEXT: Record<Ended, string | null> = {
-    server: "O servidor da live parou de responder e a transmissão parou. Transmita de novo e escolha \"Direto do meu PC\".",
+const SERVER_ENDED_TEXT = "O servidor da live parou de responder e a transmissão parou. Transmita de novo e escolha \"Direto do meu PC\".";
+const ENDED_TEXT: Record<Fault | "late", string | null> = {
+    server: SERVER_ENDED_TEXT,
+    taken: SERVER_ENDED_TEXT,
+    late: "O servidor da live não voltou em 2 minutos e a transmissão parou. Transmita de novo e escolha \"Direto do meu PC\".",
     program: "O programa da live parou e a transmissão parou. Transmita de novo e escolha \"Direto do meu PC\".",
     source: null
 };
 const RETRYING_TEXT = "A conexão com o servidor caiu. Tentando de novo…";
+const REOPENING_TEXT = "Reconectando ao servidor da live…";
 
 const REFUSED_OFFER: Partial<Record<ServerMotivo, ServerErrorReason>> = { cheio: "full", semBanda: "full", codec: "codec", semResposta: "wait", muitosPedidos: "wait" };
 const LEFT_OUT = {
@@ -84,7 +98,11 @@ export interface ServerLiveHooks {
 type EventOf<E extends LiveEvent["ev"]> = Extract<LiveEvent, { ev: E; }>;
 
 /** Erro da abertura que ja e o texto para a tela. */
-class StartError extends Error { }
+class StartError extends Error {
+    constructor(text: string, readonly fault: Fault = "server") {
+        super(text);
+    }
+}
 
 /** para o "Copiar diagnóstico" */
 let lastProgram = "não abriu nesta partida";
@@ -106,15 +124,21 @@ class ProgramLive implements ServerLive {
     private readonly viewers = new Set<PeerId>();
     /** so o som (a imagem e do programa) */
     private readonly stream = new MediaStream();
+    /** o programa de agora; sem id com `running`, ele ainda esta abrindo */
     private id: number | undefined;
+    private running = false;
     private stopped = false;
     private onAir = false;
+    /** reconectando: performance.now() da ultima resposta do servidor antes da queda */
+    private down: number | null = null;
+    /** na abertura, o servidor encerrou ou sumiu: outro PC pode ter assumido, e o "encerrar" derrubaria a live dele */
+    private doubt = false;
+    /** performance.now() das ultimas falhas do programa */
+    private crashes: number[] = [];
 
     /** interrompe a abertura */
     private interrupt!: (e: unknown) => void;
-    private readonly failed = new Promise<never>((_, reject) => {
-        this.interrupt = reject;
-    });
+    private failed!: Promise<never>;
     private failure: unknown = null;
     private ready: EventOf<"ready"> | null = null;
     private routes: string | null = null;
@@ -130,6 +154,8 @@ class ProgramLive implements ServerLive {
     private asking = false;
     /** expulsos que o servidor ainda nao confirmou ter tirado */
     private readonly leaving = new Set<PeerId>();
+    /** mandaram a oferta com a live fora do servidor: ganham outro convite a cada tentativa, para nao desistirem */
+    private readonly waiting = new Set<PeerId>();
 
     private gpuClass = "";
     private recent: EventOf<"stats">[] = [];
@@ -143,7 +169,7 @@ class ProgramLive implements ServerLive {
     private notice: string | null = null;
 
     constructor(private readonly request: ServerLiveRequest, private readonly hooks: ServerLiveHooks, private readonly link: ServerLink) {
-        this.failed.catch(() => { });
+        this.begin();
         link.onNotice(n => this.onNotice(n));
     }
 
@@ -151,37 +177,15 @@ class ProgramLive implements ServerLive {
 
     async open() {
         const { source, kind, quality, withAudio, signal } = this.request;
-        const { resolution, fps } = splitQuality(quality);
         const cancel = () => this.fail(new StartError(signal.reason));
         signal.addEventListener("abort", cancel);
-        const timers = [setTimeout(() => this.fail(new StartError(this.routes === null ? SERVER_START_ERRORS.failed : SERVER_START_ERRORS.noReply)), START_MS)];
         try {
             // o som abre junto com o programa: depois dele, atrasaria a live
             const audio = withAudio ? this.openAudio() : null;
-            const started = await this.orFail(this.native.startLive({ source: source.id, maxHeight: resolution, fps, kbps: SERVER_KBPS[quality] }));
-            if (!started.ok) {
-                log.warn(`Programa da live: ${started.reason}`);
-                throw new StartError(started.problem === "source" ? this.noSourceText() : SERVER_START_ERRORS[started.problem]);
-            }
-            this.id = started.id;
-            void this.read();
-            const ready = await this.orFail(this.until(() => this.ready));
-            const routes = await this.orFail(this.until(() => this.routes));
-            lastProgram = `${ready.encoder} em ${ready.gpu}, prioridade ${ready.gpuClass}, ${ready.srcW}x${ready.srcH} → ${ready.w}x${ready.h} @ ${ready.fps} fps`;
-            log.info(`Programa da live: ${lastProgram}`);
-
-            const session = await this.orFail(this.register(ready, routes));
-            const sent = await this.orFail(this.native.sendLive(this.id, {
-                cmd: "connect", sid: session.sid, up: session.sobe, down: session.desce, upsalt: session.salSobe, downsalt: session.salDesce, routes: session.rotas.join(",")
-            }));
-            if (!sent) throw new StartError(SERVER_START_ERRORS.failed);
-            timers.push(setTimeout(() => this.fail(new StartError(SERVER_START_ERRORS.noReply)), CONNECT_MS));
-            await this.orFail(this.until(() => this.connected || null));
+            const ready = await this.launch();
             // so falta o som, que tem os prazos dele
-            for (const timer of timers) clearTimeout(timer);
             await this.orFail(audio);
-            // falhou entre a ultima espera e aqui
-            if (this.failure) throw this.failure;
+            this.assertAlive();
 
             this.onAir = true;
             this.hooks.started({
@@ -198,8 +202,59 @@ class ProgramLive implements ServerLive {
             throw new Error(this.startErrorText(e));
         } finally {
             signal.removeEventListener("abort", cancel);
+        }
+    }
+
+    /** Abre o programa e liga ele e o servidor um no outro. */
+    private async launch(): Promise<EventOf<"ready">> {
+        const { source, quality } = this.request;
+        const { resolution, fps } = splitQuality(quality);
+        this.assertAlive();
+        const timers = [setTimeout(() => this.fail(this.routes === null ? new StartError(SERVER_START_ERRORS.failed, "program") : new StartError(SERVER_START_ERRORS.noReply)), START_MS)];
+        try {
+            this.running = true;
+            const started = await this.orFail(this.native.startLive({ source: source.id, maxHeight: resolution, fps, kbps: SERVER_KBPS[quality] }));
+            if (!started.ok) {
+                log.warn(`Programa da live: ${started.reason}`);
+                throw started.problem === "source" ? new StartError(this.noSourceText(), "source") : new StartError(SERVER_START_ERRORS[started.problem], "program");
+            }
+            const { id } = started;
+            this.id = id;
+            void this.read(id);
+            const ready = await this.orFail(this.until(() => this.ready));
+            const routes = await this.orFail(this.until(() => this.routes));
+            lastProgram = `${ready.encoder} em ${ready.gpu}, prioridade ${ready.gpuClass}, ${ready.srcW}x${ready.srcH} → ${ready.w}x${ready.h} @ ${ready.fps} fps`;
+            log.info(`Programa da live: ${lastProgram}`);
+
+            // outro PC pode ter entrado enquanto o programa abria, e o "iniciar" derrubaria a live dele
+            if (this.down !== null) await this.orFail(this.vacate());
+            const session = await this.orFail(this.register(ready, routes));
+            const sent = await this.orFail(this.native.sendLive(id, {
+                cmd: "connect", sid: session.sid, up: session.sobe, down: session.desce, upsalt: session.salSobe, downsalt: session.salDesce, routes: session.rotas.join(",")
+            }));
+            if (!sent) throw new StartError(SERVER_START_ERRORS.failed, "program");
+            timers.push(setTimeout(() => this.fail(new StartError(SERVER_START_ERRORS.noReply)), CONNECT_MS));
+            await this.orFail(this.until(() => this.connected || null));
+            return ready;
+        } finally {
             for (const timer of timers) clearTimeout(timer);
         }
+    }
+
+    /** Uma abertura nova: nada do que o programa anterior disse vale para ela. */
+    private begin() {
+        this.failed = new Promise<never>((_, reject) => {
+            this.interrupt = reject;
+        });
+        this.failed.catch(() => { });
+        this.failure = this.ready = this.routes = this.check = this.heardAt = null;
+        this.connected = this.silent = this.unanswered = this.asking = false;
+        this.forgetFps();
+    }
+
+    /** Falhou (ou parou) entre a ultima espera e aqui. */
+    private assertAlive() {
+        if (this.failure) throw this.failure;
     }
 
     private fail(e: unknown) {
@@ -234,6 +289,7 @@ class ProgramLive implements ServerLive {
 
     /** "iniciar". Sem resposta, a live pode ter comecado la: so uma recusa dispensa o "encerrar". */
     private async register(ready: EventOf<"ready">, routes: string): Promise<Extract<ServerReply, { op: "pronto"; }>> {
+        this.assertAlive();
         const asked = this.link.ask("iniciar", {
             live: this.live, largura: ready.w, altura: ready.h, fps: ready.fps, kbps: ready.kbps, rotas: routes.split(",").filter(Boolean), retoma: false, ficam: []
         });
@@ -241,6 +297,8 @@ class ProgramLive implements ServerLive {
         const reply = await asked;
         if (reply.op !== "pronto") throw new ServerError("semResposta");
         this.heardAt = this.askedAt = performance.now();
+        // live nova: nao ha ninguem dentro para tirar
+        this.leaving.clear();
         return reply;
     }
 
@@ -269,20 +327,88 @@ class ProgramLive implements ServerLive {
 
     // #endregion
 
+    // #region reconectar
+
+    /** A live caiu no ar: tenta ate ela voltar, ate REOPEN_MS passar ou ate nao adiantar mais. */
+    private async reopen() {
+        const since = this.down!;
+        for (let tries = 0; ; tries++) {
+            // um programa so aceita um "connect", entao cada tentativa abre outro
+            this.closeProgram();
+            this.begin();
+            this.warn();
+            let vacated = false;
+            try {
+                await this.orFail(this.vacate());
+                vacated = true;
+                await this.launch();
+                this.assertAlive();
+                break;
+            } catch (e) {
+                if (this.stopped) return;
+                const fault = e instanceof StartError ? e.fault : e instanceof ServerError ? "server" : "program";
+                // so o comeco: o resto da frase da abertura manda clicar em Transmitir
+                const [text] = errorText(e).split(". ");
+                logThrottled("live-reopen", "warn", `Live pelo servidor: tentativa ${tries + 1} de voltar falhou: ${text}`, 30_000);
+                if (this.isFinal(fault)) return this.hooks.ended(text, ENDED_TEXT[fault]);
+                if (performance.now() - since >= REOPEN_MS) return this.hooks.ended(`o servidor da live não voltou em ${REOPEN_MS / 1000} s`, ENDED_TEXT.late);
+            }
+            this.closeProgram();
+            this.invite(this.waiting);
+            this.waiting.clear();
+            if (vacated) await this.release().catch(() => { });
+            // no processo principal: o Chromium atrasa os temporizadores daqui com a janela escondida atras do jogo
+            await this.native.waitLive(Math.min(REOPEN_WAIT_MS[Math.min(tries, REOPEN_WAIT_MS.length - 1)], since + REOPEN_MS - performance.now()));
+            if (this.stopped) return;
+        }
+        this.down = null;
+        this.waiting.clear();
+        this.invite(this.viewers);
+        this.warn();
+        log.info(`Live pelo servidor: voltou depois de ${Math.round((performance.now() - since) / 1000)} s`);
+    }
+
+    /**
+     * O servidor esta la e sem live? So entao o programa abre: abrir um a cada tentativa pesaria no jogo a toa. A nossa live
+     * que ficou presa nele sai antes; a de outro encerra a nossa.
+     */
+    private async vacate() {
+        const reply = await this.link.ask("estado");
+        if (reply.op !== "estado") throw new ServerError("semResposta");
+        if (reply.live === this.live) await this.link.ask("encerrar");
+        this.hosted = Promise.resolve(false);
+        if (reply.live && reply.live !== this.live) throw new StartError("o servidor está com outra live", "taken");
+    }
+
+    /** Conta a falha do programa, se foi dele. true = nao adianta (ou nao pode) reabrir. */
+    private isFinal(fault: Fault): boolean {
+        if (fault !== "program") return fault !== "server";
+        const now = performance.now();
+        this.crashes = [...this.crashes.filter(at => now - at < CRASH_WINDOW_MS), now];
+        return this.crashes.length > MAX_CRASHES;
+    }
+
+    // #endregion
+
     // #region programa
 
     /** Cada leitura chama a proxima sem temporizador, que o Chromium atrasa com a janela escondida (15 s sem ler encerram o programa). */
-    private async read() {
+    private async read(id: number) {
         try {
-            while (!this.stopped) {
-                const { events, ended } = await this.native.readLive(this.id!, READ_MS);
-                if (this.stopped) return;
-                for (const event of events) this.onEvent(event);
+            while (this.id === id) {
+                const { events, ended } = await this.native.readLive(id, READ_MS);
+                for (const event of events) {
+                    // este programa ja foi fechado, e o que ele diz nao e do proximo
+                    if (this.id !== id) return;
+                    this.onEvent(event);
+                }
+                if (this.id !== id) return;
                 this.check?.();
                 if (ended) return this.end("o programa fechou sozinho", "program");
                 this.beat();
             }
         } catch (e) {
+            if (this.id !== id) return;
             // tambem um evento torto: sem este laco, ninguem mais veria o fim do programa nem o do servidor
             log.warn(`Programa da live: falha ao ler (${errorText(e)})`);
             this.end("falha ao ler o programa", "program");
@@ -311,7 +437,7 @@ class ProgramLive implements ServerLive {
             case "error":
                 log.warn(`Programa da live: erro em ${e.stage} (${e.hr}): ${e.text}`);
                 // "command": uma linha nossa recusada, e ele segue. Ao abrir, essa linha e o "connect"
-                if (e.stage !== "command" || !this.onAir) this.end(`erro do programa em ${e.stage}`, "program");
+                if (e.stage !== "command" || !this.connected) this.end(`erro do programa em ${e.stage}`, "program");
                 break;
             case "end":
                 this.end(`o programa encerrou: ${e.reason}`, e.reason === "source-closed" ? "source" : e.reason.startsWith("server-") ? "server" : "program");
@@ -367,13 +493,17 @@ class ProgramLive implements ServerLive {
         this.asking = true;
         this.askedAt = now;
         for (const peerId of this.leaving) void this.take(peerId);
+        const { id } = this;
         void this.link.ask("estado").then(reply => {
-            if (reply.op !== "estado" || reply.live === this.live) return true;
+            if (this.id !== id || reply.op !== "estado" || reply.live === this.live) return true;
             // nao ha mais o que encerrar la: a live que estiver nele e de outro
             this.hosted = Promise.resolve(false);
-            this.end("o servidor não tem mais esta live", "server");
+            if (reply.live) this.end("o servidor está com outra live", "taken");
+            else this.end("o servidor não tem mais esta live", "server");
             return true;
         }, e => e instanceof ServerError && e.motivo !== "semResposta").then(answered => {
+            // resposta de antes da queda: nao diz nada da live de agora
+            if (this.id !== id) return;
             this.asking = false;
             this.unanswered = !answered;
             if (answered) this.heardAt = performance.now();
@@ -389,33 +519,58 @@ class ProgramLive implements ServerLive {
     }
 
     private warn() {
-        const text = this.silent || this.unanswered ? RETRYING_TEXT : this.slow;
+        const text = this.down !== null ? REOPENING_TEXT : this.silent || this.unanswered ? RETRYING_TEXT : this.slow;
         const { local } = rt;
         if (local?.server !== this || (local.captureWarning ?? null) === text) return;
         local.captureWarning = text;
         publish();
     }
 
-    private end(reason: string, why: Ended) {
+    /** O programa ou o servidor acabou. Abrindo (ou reabrindo), e a abertura que falhou. */
+    private end(reason: string, fault: Fault) {
         if (this.stopped) return;
-        // outro PC pode ter assumido o servidor: la, so encerra se a live ainda for a nossa
-        if (why === "server") this.hosted = this.hosted.then(hosted => hosted && this.stillHosted());
-        if (this.onAir) return this.hooks.ended(reason, ENDED_TEXT[why]);
-        log.warn(`A live pelo servidor não abriu: ${reason}`);
-        this.fail(new StartError({ server: SERVER_START_ERRORS.noReply, program: SERVER_START_ERRORS.failed, source: this.noSourceText() }[why]));
+        if (!this.onAir || this.down !== null) {
+            if (fault === "server") this.doubt = true;
+            log.warn(`A live pelo servidor não abriu: ${reason}`);
+            this.fail(new StartError({ server: SERVER_START_ERRORS.noReply, taken: SERVER_START_ERRORS.noReply, program: SERVER_START_ERRORS.failed, source: this.noSourceText() }[fault], fault));
+            return;
+        }
+        if (this.isFinal(fault)) return this.hooks.ended(reason, ENDED_TEXT[fault]);
+        log.warn(`Live pelo servidor: ${reason}; reconectando`);
+        this.down = this.heardAt!;
+        this.reopen().catch(e => {
+            if (this.stopped) return;
+            // sem este laco, a live ficaria no ar sem ninguem cuidando dela
+            log.warn(`Live pelo servidor: falha ao reconectar (${errorText(e)})`);
+            this.hooks.ended("falha ao reconectar", ENDED_TEXT.server);
+        });
     }
 
-    private async stillHosted() {
-        const reply = await this.link.ask("estado");
-        return reply.op === "estado" && reply.live === this.live;
+    /** Tira a nossa live do servidor. Se outro PC pode ter assumido (reconectando, ou o servidor encerrou na abertura), so a nossa. */
+    private async release() {
+        if (!await this.hosted) return;
+        if (this.down !== null || this.doubt) {
+            const reply = await this.link.ask("estado");
+            if (reply.op !== "estado" || reply.live !== this.live) return;
+        }
+        await this.link.ask("encerrar");
+    }
+
+    private closeProgram() {
+        if (!this.running) return;
+        this.running = false;
+        // sem id ele ainda esta abrindo: para o que houver
+        this.native.stopLive(this.id).catch(() => { });
+        this.id = undefined;
     }
 
     stop() {
         if (this.stopped) return;
         this.stopped = true;
-        void this.hosted.then(hosted => hosted ? this.link.ask("encerrar") : null).catch(() => { }).then(() => this.link.close());
-        // sem id ele ainda esta abrindo: para o que houver
-        this.native.stopLive(this.id).catch(() => { });
+        // a reabertura em andamento para aqui
+        this.fail(new StartError("a live foi parada"));
+        void this.release().catch(() => { }).then(() => this.link.close());
+        this.closeProgram();
         for (const t of this.stream.getTracks()) t.stop();
     }
 
@@ -437,9 +592,14 @@ class ProgramLive implements ServerLive {
         this.leaving.delete(peerId);
         this.viewers.add(peerId);
         log.info(`Mandando ${peerLabel(peerId)} para o servidor da live`);
-        this.hooks.reply(peerId, { op: "server", live: this.live, audio: this.hasAudio() });
+        this.invite([peerId]);
         if (this.hasAudio()) this.sendAudio(peerId);
         publish();
+    }
+
+    /** "A live vai pelo servidor". Repetido, cada um manda uma oferta nova na hora (watch.ts → again). */
+    private invite(peers: Iterable<PeerId>) {
+        for (const peerId of peers) this.hooks.reply(peerId, { op: "server", live: this.live, audio: this.hasAudio() });
     }
 
     private sendAudio(peerId: PeerId) {
@@ -457,6 +617,7 @@ class ProgramLive implements ServerLive {
     }
 
     dropViewer(peerId: PeerId) {
+        this.waiting.delete(peerId);
         this.leaving.add(peerId);
         void this.take(peerId);
     }
@@ -472,7 +633,8 @@ class ProgramLive implements ServerLive {
     }
 
     onOffer(peerId: PeerId, offer: ServerOffer) {
-        void this.join(peerId, offer);
+        if (this.down !== null) this.waiting.add(peerId);
+        else void this.join(peerId, offer);
     }
 
     private async join(peerId: PeerId, { live, n, sdp }: ServerOffer) {
