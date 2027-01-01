@@ -74,7 +74,7 @@ int Run(const wchar_t* path, UINT fps, UINT kbps, UINT busyMs) {
     Stats stats;
     control.Start();
     JsonLine("ready").Int("images", static_cast<long long>(images.size())).Int("fps", fps).Int("kbps", kbps).Send();
-    link.Open();
+    link.Open({});
     tick.Every(1000);
 
     const Hns step = kHnsPerSecond / fps;

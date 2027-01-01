@@ -54,7 +54,7 @@ void Live::Open() {
         .Int("fps", options_.fps).Int("kbps", options_.kbps).Num("monitorHz", static_cast<double>(kHnsPerSecond) / static_cast<double>(refresh), 0)
         .Int("borderOff", capture_.BorderOff()).Int("throttled", capture_.Throttled()).Str("gpuClass", GpuPriority())
         .Send();
-    if (options_.server) link_.emplace(networkSignal_.get(), options_.kbps).Open();
+    if (options_.server) link_.emplace(networkSignal_.get(), options_.kbps).Open(options_.stun);
 }
 
 void Live::Run() {

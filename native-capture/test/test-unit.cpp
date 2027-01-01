@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Testes do telinha-live que so usam o processador: contas de tamanho, ritmo, leitura do H.265, comandos do stdin e a conversao
-// de cor (os mesmos shaders, no desenhista por software do Windows, o WARP). Nao captura, nao codifica e nao toca na placa.
+// de cor (os mesmos shaders, no desenhista por software do Windows, o WARP), e a busca do endereco publico com um STUN de mentira em
+// 127.0.0.1. Nao captura, nao codifica, nao toca na placa e nao sai deste PC.
 //
 //     test-unit.exe           roda tudo; codigo 0 = passou
 //     test-unit.exe --stuck   a thread principal trava de proposito: fechado o stdin, o processo tem de morrer sozinho em 3 s
@@ -11,8 +12,10 @@
 
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "control.h"
@@ -210,6 +213,11 @@ void TestOptions() {
     for (const auto& bad : std::vector<std::vector<std::wstring>>{ {}, { L"--source" }, { L"--source", L"screen:0", L"--max-height", L"1081" },
              { L"--source", L"screen:0", L"--fps", L"60x" }, { L"--source", L"screen:0", L"--nada", L"1" } })
         Expect(!parse(bad), "argumento errado aceito", bad.empty() ? "" : Utf8(bad.back().c_str()));
+
+    for (const wchar_t* stun : { L"stun.exemplo.com:19302", L"192.0.2.1:3478" })
+        Expect(parse({ L"--source", L"screen:0", L"--server", L"--stun", stun }) && options.stun == stun, "--stun", Utf8(stun));
+    for (const wchar_t* bad : { L"", L"stun.exemplo.com", L":3478", L"stun.exemplo.com:", L"stun.exemplo.com:0", L"stun.exemplo.com:65536", L"stun.exemplo.com:3478x" })
+        Expect(!parse({ L"--source", L"screen:0", L"--server", L"--stun", bad }), "--stun errado aceito", Utf8(bad));
 }
 
 struct Picture {
@@ -400,6 +408,198 @@ void TestEvents() {
     Expect(line.find("\"fps\":") != std::string::npos && sscanf_s(line.c_str() + line.find("\"fps\":"), "\"fps\":%llu", &fps) == 1 && fps < 10, "fps sem as repetidas", line);
 }
 
+/** Uma porta UDP em 127.0.0.1, para fazer de conta que e um servidor. */
+class LocalPort {
+public:
+    LocalPort() : socket_(socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)) {
+        self_.sin_family = AF_INET;
+        self_.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int size = sizeof(self_);
+        bind(socket_, reinterpret_cast<const sockaddr*>(&self_), size);
+        getsockname(socket_, reinterpret_cast<sockaddr*>(&self_), &size);
+    }
+    ~LocalPort() { closesocket(socket_); }
+    LocalPort(const LocalPort&) = delete;
+    LocalPort& operator=(const LocalPort&) = delete;
+    const sockaddr_in& Address() const { return self_; }
+    std::wstring At(const wchar_t* name = L"127.0.0.1") const { return name + (L":" + std::to_wstring(ntohs(self_.sin_port))); }
+    void Send(const Bytes& data, const sockaddr_in& to) const {
+        sendto(socket_, reinterpret_cast<const char*>(data.data()), static_cast<int>(data.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+    }
+    /** O que chegar em ate `ms`; vazio = nada. */
+    Bytes Receive(DWORD ms, sockaddr_in& from) const {
+        Bytes data(1500);
+        int size = sizeof(from);
+        setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof(ms));
+        const int n = recvfrom(socket_, reinterpret_cast<char*>(data.data()), static_cast<int>(data.size()), 0, reinterpret_cast<sockaddr*>(&from), &size);
+        data.resize(n > 0 ? n : 0);
+        return data;
+    }
+
+private:
+    SOCKET socket_;
+    sockaddr_in self_ = {};
+};
+
+const std::string kPublic = "203.0.113.7:41234";
+
+/** A resposta certa a `question`, com o endereco `ip`:`port`. */
+Bytes StunAnswer(const Bytes& question, const char* ip = "203.0.113.7", UINT port = 41234) {
+    in_addr a = {};
+    inet_pton(AF_INET, ip, &a);
+    const UINT host = ntohl(a.s_addr) ^ 0x2112A442, mixed = port ^ 0x2112;
+    // antes do endereco, um campo que nao interessa e ocupa 3 bytes: o enchimento ate 4 tambem tem de ser pulado
+    Bytes m = Join({ { 1, 1, 0, 20, 0x21, 0x12, 0xA4, 0x42 }, { question.begin() + 8, question.end() }, { 0x80, 0x22, 0, 3, 'a', 'b', 'c', 0 }, { 0, 0x20, 0, 8, 0, 1 } });
+    for (const UINT b : { mixed >> 8, mixed, host >> 24, host >> 16, host >> 8, host }) m.push_back(static_cast<BYTE>(b));
+    return m;
+}
+
+bool IsStunQuestion(const Bytes& m) { return m.size() == 20 && std::equal(m.begin(), m.begin() + 8, Bytes{ 0, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42 }.begin()); }
+
+void TestPublicRoute() {
+    const std::vector<std::string> six = { "10.0.0.1:1", "10.0.0.2:1", "10.0.0.3:1", "10.0.0.4:1", "10.0.0.5:1", "10.0.0.6:1" };
+    const std::string five = "10.0.0.1:1,10.0.0.2:1,10.0.0.3:1,10.0.0.4:1,10.0.0.5:1,";
+    Expect(JoinRoutes(six, "") == five + "10.0.0.6:1" && JoinRoutes(six, kPublic) == five + kPublic && JoinRoutes({}, kPublic) == kPublic, "nunca mais de 6 rotas");
+    Expect(JoinRoutes(six, "10.0.0.6:1") == five + "10.0.0.6:1" && JoinRoutes(six, "10.0.0.6:2") == five + "10.0.0.6:2", "rota repetida: so com a mesma porta");
+
+    WSADATA data;
+    WSAStartup(MAKEWORD(2, 2), &data);
+    Event signal;
+    const LocalPort stun, stranger;
+    struct Result { std::string local, all; double ms; };
+    /** Pergunta a `server`, que responde a pergunta `n` (de 1 em diante) com `answer`. */
+    const auto ask = [&](const std::wstring& server, const std::function<void(int n, const Bytes& question, const sockaddr_in& from)>& answer,
+        Transport::Lookup lookup = GetAddrInfoW) {
+        const std::jthread fake([&](const std::stop_token& stop) {
+            for (int n = 0; !stop.stop_requested();) {
+                sockaddr_in from = {};
+                if (const Bytes question = stun.Receive(20, from); IsStunQuestion(question)) answer(++n, question, from);
+            }
+        });
+        Transport transport(signal.get());
+        transport.Open();
+        Result r = { transport.Routes({}), {}, 0 };
+        const Hns start = Now();
+        r.all = transport.Routes(server, lookup);
+        r.ms = Ms(Now() - start);
+        return r;
+    };
+    const auto found = [](const Result& r) { return r.all == r.local + (r.local.empty() ? "" : ",") + kPublic; };
+    const auto text = [](const Result& r) { return r.all + " em " + std::to_string(r.ms) + " ms; locais " + r.local; };
+    const auto good = [&](int, const Bytes& question, const sockaddr_in& from) {
+        for (int i = 0; i < 3; i++) stun.Send(StunAnswer(question), from);
+    };
+
+    for (const wchar_t* name : { L"127.0.0.1", L"localhost" }) {
+        const Result r = ask(stun.At(name), good);
+        Expect(found(r) && r.ms < 400, "resposta boa, tres vezes", text(r));
+    }
+
+    // cada resposta torta traz um endereco so dela: aceita, apareceria na lista no lugar do que vem por ultimo
+    Result r = ask(stun.At(), [&](int, const Bytes& question, const sockaddr_in& from) {
+        UINT port = 1;
+        stranger.Send(StunAnswer(question, "198.51.100.1", port++), from);
+        const auto bent = [&](const std::function<void(Bytes& m)>& bend, UINT at = 0) {
+            Bytes m = StunAnswer(question, "198.51.100.1", at ? at : port++);
+            bend(m);
+            stun.Send(m, from);
+        };
+        bent([](Bytes& m) { m[19] ^= 1; });                                     // de outra pergunta
+        bent([](Bytes& m) { m[4] ^= 1; });                                      // sem o numero fixo do STUN
+        bent([](Bytes& m) { m[1] = 0x11; });                                    // erro
+        bent([](Bytes& m) { m[0] = 0; });                                       // pergunta
+        bent([](Bytes& m) { m.push_back(0); });                                 // maior do que diz
+        bent([](Bytes& m) { m.pop_back(); });                                   // menor do que diz
+        bent([](Bytes& m) { m.resize(28); m[3] = 8; m[23] = 200; });            // campo que passa do fim
+        bent([](Bytes& m) { m.resize(28); m[3] = 8; });                         // sem endereco
+        bent([](Bytes& m) { m[33] = 2; });                                      // IPv6
+        bent([](Bytes& m) { m.resize(38); m[3] = 18; m[31] = 6; });             // endereco pela metade
+        bent([](Bytes&) { }, 65536);                                            // porta 0
+        bent([](Bytes& m) { m.resize(20); m[3] = 0; });
+        bent([](Bytes& m) { m.resize(3); });
+        bent([](Bytes& m) { m.clear(); });
+        bent([](Bytes& m) { m.resize(2000); });
+        stun.Send(StunAnswer(question), from);
+    });
+    Expect(found(r) && r.ms < 400, "resposta torta, de outra pergunta ou de outro endereco e ignorada", text(r));
+
+    r = ask(stun.At(), [&](int n, const Bytes& question, const sockaddr_in& from) { if (n == 2) good(n, question, from); });
+    Expect(found(r) && r.ms > 400, "a primeira pergunta se perdeu: pergunta de novo no meio do prazo", text(r));
+
+    if (const std::string mine = r.local.substr(0, r.local.find(':')); !mine.empty()) {   // vazio: PC sem rede nenhuma
+        r = ask(stun.At(), [&](int, const Bytes& question, const sockaddr_in& from) { stun.Send(StunAnswer(question, mine.c_str(), ntohs(from.sin_port)), from); });
+        Expect(r.all == r.local && r.ms < 400, "PC direto na internet: a rota publica ja esta na lista", text(r));
+    }
+
+    // o nome: nao existe; demora mais que o prazo; demora e sobra pouco para a resposta, que nao vem
+    r = ask(L"stun.invalid:3478", good, [](PCWSTR, PCWSTR, const ADDRINFOW*, PADDRINFOW*) -> INT { return WSAHOST_NOT_FOUND; });
+    Expect(r.all == r.local && r.ms < 400, "nome que nao existe", text(r));
+    r = ask(stun.At(), good, [](PCWSTR, PCWSTR, const ADDRINFOW*, PADDRINFOW*) -> INT { Sleep(2500); return WSAHOST_NOT_FOUND; });
+    Expect(r.all == r.local && r.ms > 900 && r.ms < 1500, "nome que o Windows nao acha nunca nao segura a live", text(r));
+    r = ask(stun.At(), [](int, const Bytes&, const sockaddr_in&) { }, [](PCWSTR name, PCWSTR port, const ADDRINFOW* hints, PADDRINFOW* list) -> INT {
+        Sleep(600);
+        return GetAddrInfoW(name, port, hints, list);
+    });
+    Expect(r.all == r.local && r.ms > 900 && r.ms < 1500, "nome lento e sem resposta: um prazo so para os dois", text(r));
+
+    const std::jthread fake([&] {
+        sockaddr_in from = {};
+        if (const Bytes question = stun.Receive(1000, from); IsStunQuestion(question)) good(1, question, from);
+    });
+    const std::string line = Written([&] { Link(signal.get(), 12000).Open(stun.At()); });
+    Expect(line.starts_with("{\"ev\":\"routes\",\"list\":\"") && line.ends_with(kPublic + "\"}\n"), "aviso das rotas", line);
+}
+
+/** O STUN nao responde a tempo, e as respostas dele chegam com a live ja procurando, e depois ligada a, um servidor no mesmo endereco. */
+void TestLateAnswer() {
+    WSADATA data;
+    WSAStartup(MAKEWORD(2, 2), &data);
+    Event signal;
+    const LocalPort server;
+    Transport transport(signal.get());
+    transport.Open();
+    const std::string local = transport.Routes({});
+    const Hns asked = Now();
+    const std::string all = transport.Routes(server.At());
+    const double ms = Ms(Now() - asked);
+    Expect(all == local && ms > 900 && ms < 1500, "sem resposta, so as locais", all + " em " + std::to_string(ms) + " ms");
+    sockaddr_in pc = {};
+    const Bytes question = server.Receive(50, pc), again = server.Receive(50, pc), third = server.Receive(50, pc);
+    Expect(IsStunQuestion(question) && question == again && third.empty(), "duas perguntas iguais");
+    if (!IsStunQuestion(question)) return;
+
+    Session session;
+    session.id = 0x123456;
+    session.upKey.fill(1);
+    session.downKey.fill(2);
+    session.routes = { server.Address() };
+    Cipher up(session.upKey, session.upSalt), down(session.downKey, session.downSalt);
+    const Bytes late = StunAnswer(question);
+    server.Send(late, pc);   // esta ja espera na porta quando o connect chega
+    const Hns start = Now();
+    transport.Connect(session);
+    std::string events;
+    double connected = 0, silent = 0;
+    for (double at = 0; at < 5000 && !silent; at = Ms(Now() - start)) {
+        Bytes probe = server.Receive(20, pc);
+        server.Send(late, pc);
+        if (at > 400 && !connected && probe.size() == kPacketHeader + 10 + kPacketTag && up.Open(probe.data(), 10)) {
+            Bytes echo = { 0xE2, 0x12, 0x34, 0x56, 0, 0, 0, 0, 0, 0, 0, 1 };   // a unica palavra do servidor em todo o teste
+            Bytes said = { 0x81, 0, 0, 0 };
+            said.insert(said.end(), probe.begin() + kPacketHeader + 4, probe.begin() + kPacketHeader + 8);
+            echo.resize(kPacketHeader + said.size() + kPacketTag);
+            down.Seal(said, echo.data());
+            server.Send(echo, pc);
+        }
+        for (const NetEvent event : transport.TakeNews().events) {
+            events += std::to_string(static_cast<int>(event)) + " ";
+            (event == NetEvent::connected ? connected : silent) = Ms(Now() - start);
+        }
+    }
+    const std::string got = events + "ligou em " + std::to_string(connected) + " ms, silencio em " + std::to_string(silent) + " ms";
+    Expect(events == "0 1 " && connected > 400 && silent - connected > 2900 && silent - connected < 3500, "resposta atrasada do STUN nao e o servidor", got);
+}
+
 void TestJson() {
     std::string text = "antes";
     unsigned long long n = 0;
@@ -522,6 +722,8 @@ int wmain(int argc, wchar_t** argv) {
         TestJson();
         TestConverter();
         TestEvents();
+        TestPublicRoute();
+        TestLateAnswer();
         TestGpuPriority();
         TestRate();
         TestControl();

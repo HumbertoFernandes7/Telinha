@@ -11,9 +11,9 @@ UINT NextRate(UINT current, UINT wanted, UINT cap) {
     return change * 20 >= current ? target : current;
 }
 
-void Link::Open() {
+void Link::Open(const std::wstring& stun) {
     transport_.Open();
-    JsonLine("routes").Str("list", transport_.LocalRoutes()).Send();
+    JsonLine("routes").Str("list", transport_.Routes(stun)).Send();
 }
 
 Link::News Link::Update() {

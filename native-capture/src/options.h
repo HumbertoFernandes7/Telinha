@@ -17,6 +17,7 @@ struct Options {
     bool stats = false;
     DWORD parent = 0;
     bool server = false;          // o video vai para o servidor que o "connect" disser (control.h)
+    std::wstring stun;            // "nome:porta" de um servidor STUN, para o --server dizer tambem o endereco publico; vazio = so os locais
     UINT throttle = 1;            // diagnostico: 0 = recebe todo quadro que o Windows montar
     UINT speed = 0;               // AVEncCommonQualityVsSpeed do codificador: 0 = mais leve, 100 = melhor imagem
 };

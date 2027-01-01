@@ -7,6 +7,7 @@
 #include <winsock2.h>
 
 #include <bcrypt.h>
+#include <ws2tcpip.h>
 
 #include <array>
 #include <atomic>
@@ -42,6 +43,9 @@ struct NetStats {
     UINT capKbps = 0;   // teto do servidor; 0 = ainda nao veio
 };
 
+/** Junta a rota da internet as deste PC, sem repetir. Com 6 na lista ela fica no lugar da ultima, que costuma ser de rede sem saida. */
+std::string JoinRoutes(std::vector<std::string> routes, const std::string& fromInternet);
+
 /** AES-128-GCM do Windows, um por sentido. */
 class Cipher {
 public:
@@ -71,10 +75,15 @@ public:
 
     // Tudo daqui ate o private e da thread principal.
 
-    /** Abre a porta. Nada sai nem chega antes do Connect. Lanca StageError. */
+    /** Abre a porta. Antes do Connect so passa por ela a pergunta do Routes. Lanca StageError. */
     void Open();
-    /** Os enderecos deste PC nessa porta: "192.168.0.10:52288,...", ate 6. */
-    std::string LocalRoutes() const;
+    using Lookup = decltype(&GetAddrInfoW);
+    /**
+     * Os enderecos deste PC nessa porta: "192.168.0.10:52288,...", ate 6. `stun` ("nome:porta", ou vazio) soma o da internet; se ele nao
+     * responder em 1 s, vao so os locais. Uma vez basta: o roteador guarda esse endereco por 30 s ou mais parado, o connect vem em
+     * menos de 12 s, e dai as sondas o mantem. `lookup`: so o teste troca.
+     */
+    std::string Routes(const std::wstring& stun, Lookup lookup = GetAddrInfoW) const;
     /** Procura o servidor e fica com a primeira rota que responder. Uma vez so. */
     void Connect(const Session& session);
     /** Da TCHAU ao servidor e fecha a porta. */
@@ -97,6 +106,9 @@ public:
     NetStats TakeStats();
 
 private:
+    std::vector<std::string> LocalRoutes() const;
+    std::string PublicRoute(const std::wstring& stun, Lookup lookup) const;
+
     static constexpr size_t kRtpHeader = 12, kMaxRtp = 1200;
     static constexpr size_t kMaxUnit = kMaxRtp - kRtpHeader;   // NAL ate aqui vai inteiro
     static constexpr size_t kMaxPiece = kMaxUnit - 3;          // maior que isso vai em pedacos

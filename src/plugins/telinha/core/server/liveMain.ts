@@ -12,6 +12,7 @@
 // argumentos, e nada daqui vai para log. Nada roda no carregamento do modulo.
 
 import { helperDir, spawnErrorProblem, spawnErrorReason, stopChild } from "@plugins/telinha/core/audio/screenAudioMain";
+import { ICE_SERVERS } from "@plugins/telinha/protocol";
 import { type ChildProcessWithoutNullStreams, spawn } from "child_process";
 import { once } from "events";
 import { existsSync } from "fs";
@@ -24,6 +25,8 @@ import type { LiveCommand, LiveEvent, LiveStart, StartLiveOptions } from "./type
 export const LIVE_HELPER = "telinha-live.exe";
 
 const WHO = "o programa da live";
+/** diz ao programa o endereco publico dele: e por ele que o servidor chega em quem transmite de outra casa */
+const STUN = String(ICE_SERVERS[0].urls).replace("stun:", "");
 const READY_TIMEOUT_MS = 5000;
 const IDLE_STOP_S = 15; // o plugin parou de ler (Discord recarregado ou travado): encerra o programa
 const READ_MAX_WAIT_MS = 5000;
@@ -214,7 +217,7 @@ export async function startLiveMain(source: string | null, { maxHeight, fps, kbp
     installExitHook();
     return open(exe, [
         "--source", source, "--max-height", String(maxHeight), "--fps", String(fps), "--kbps", String(kbps),
-        "--stats", "--parent", String(process.pid), "--server"
+        "--stats", "--parent", String(process.pid), "--server", "--stun", STUN
     ]);
 }
 

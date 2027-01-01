@@ -14,8 +14,8 @@ public:
     /** `signal`: avisado quando e hora de chamar Update. */
     Link(HANDLE signal, UINT kbps) : transport_(signal), wanted_(kbps), rate_(kbps) { transport_.SetRate(kbps); }
 
-    /** Abre a porta e diz as rotas deste PC ({"ev":"routes"}). */
-    void Open();
+    /** Abre a porta e diz as rotas deste PC ({"ev":"routes"}), com a da internet se o servidor `stun` responder (vazio = nem pergunta). */
+    void Open(const std::wstring& stun);
     void Connect(const Session& session) { transport_.Connect(session); }
     /** TCHAU ao servidor. */
     void Close() { transport_.Close(); }

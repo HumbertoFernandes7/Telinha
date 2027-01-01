@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "transport.h"
 
-#include <ws2tcpip.h>
-
 #include <iphlpapi.h>
 #include <mswsock.h>
 
 #include <algorithm>
+#include <thread>
 #include <utility>
 
 #include "hevc.h"
@@ -25,6 +24,8 @@ constexpr Hns kBurst = 2 * kHnsPerMs;
 constexpr Hns kResendWindow = 250;             // ms de reenvio que podem sair de uma vez, para uma perda em rajada voltar a tempo
 constexpr UINT64 kLossSample = 200;            // com menos pacotes, um perdido vira porcentagem demais
 constexpr size_t kMaxRoutes = 6;
+constexpr Hns kStunPatience = kHnsPerSecond;    // do nome a resposta: a live nao espera mais que isto pelo endereco publico
+constexpr size_t kStunHeader = 20;
 constexpr int kMaxPerTurn = 64;                // quem inunda a porta nao segura o envio
 
 void Put16(BYTE* p, UINT32 v) {
@@ -43,6 +44,12 @@ UINT32 Millis(Hns t) { return static_cast<UINT32>(t / kHnsPerMs); }
 
 bool Same(const sockaddr_in& a, const sockaddr_in& b) { return a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_port == b.sin_port; }
 
+std::string Text(const sockaddr_in& a) {
+    char ip[INET_ADDRSTRLEN] = {};
+    inet_ntop(AF_INET, &a.sin_addr, ip, sizeof(ip));
+    return ip + (":" + std::to_string(ntohs(a.sin_port)));
+}
+
 StageError NetworkError(int code = WSAGetLastError()) { return { "network", HRESULT_FROM_WIN32(code) }; }
 
 int UnitType(ByteSpan unit) { return unit[0] >> 1 & 0x3F; }
@@ -58,7 +65,67 @@ void Split(ByteSpan data, std::vector<ByteSpan>& units) {
     }
 }
 
+/** Onde fica o servidor STUN. O nome e procurado numa thread so para isso: sem internet, o Windows leva muitos segundos para desistir. */
+std::optional<sockaddr_in> Find(const std::wstring& stun, Hns deadline, Transport::Lookup lookup) {
+    struct Search {
+        std::wstring name, port;
+        Event done;
+        std::optional<sockaddr_in> found;
+    };
+    const auto search = std::make_shared<Search>();   // dos dois: a thread pode acabar bem depois daqui
+    const size_t colon = stun.rfind(L':');
+    search->name = stun.substr(0, colon);
+    search->port = stun.substr(colon + 1);
+    std::thread([search, lookup] {
+        ADDRINFOW hints = {};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        ADDRINFOW* list = nullptr;
+        if (!lookup(search->name.c_str(), search->port.c_str(), &hints, &list) && list) {
+            search->found = *reinterpret_cast<const sockaddr_in*>(list->ai_addr);
+            FreeAddrInfoW(list);
+        }
+        search->done.Set();
+    }).detach();
+    if (WaitForSingleObject(search->done.get(), Millis(deadline - Now())) != WAIT_OBJECT_0) return {};
+    return search->found;
+}
+
+/** O endereco que a resposta traz (XOR-MAPPED-ADDRESS, RFC 8489). Nada, se ela e de outra pergunta ou esta torta. */
+std::optional<sockaddr_in> PublicAddress(ByteSpan answer, const BYTE* question) {
+    const BYTE* m = answer.data();
+    // do byte 4 em diante o cabecalho e o da pergunta: o numero fixo do STUN e o sorteado
+    if (answer.size() < kStunHeader || Get16(m) != 0x0101 || Get16(m + 2) != answer.size() - kStunHeader ||
+        memcmp(m + 4, question + 4, kStunHeader - 4))
+        return {};
+    for (size_t at = kStunHeader; at + 4 <= answer.size();) {
+        const BYTE* value = m + at + 4;
+        const size_t size = Get16(m + at + 2);
+        if (size > answer.size() - at - 4) return {};
+        if (Get16(m + at) == 0x0020 && size == 8 && value[1] == 1) {
+            sockaddr_in found = {};
+            found.sin_family = AF_INET;
+            found.sin_port = htons(static_cast<u_short>(Get16(value + 2) ^ Get16(m + 4)));
+            found.sin_addr.s_addr = htonl(Get32(value + 4) ^ Get32(m + 4));
+            if (!found.sin_port) return {};   // o servidor da live recusaria a lista inteira
+            return found;
+        }
+        at += 4 + ((size + 3) & ~size_t{ 3 });
+    }
+    return {};
+}
+
 }  // namespace
+
+std::string JoinRoutes(std::vector<std::string> routes, const std::string& fromInternet) {
+    if (!fromInternet.empty() && std::ranges::find(routes, fromInternet) == routes.end()) {
+        if (routes.size() == kMaxRoutes) routes.pop_back();
+        routes.push_back(fromInternet);
+    }
+    std::string all;
+    for (const auto& r : routes) all += (all.empty() ? "" : ",") + r;
+    return all;
+}
 
 Cipher::Cipher(const std::array<BYTE, 16>& key, const std::array<BYTE, 4>& salt) : salt_(salt) {
     Check(HRESULT_FROM_NT(BCryptGenerateSymmetricKey(BCRYPT_AES_GCM_ALG_HANDLE, &key_, nullptr, 0, const_cast<PUCHAR>(key.data()),
@@ -102,7 +169,34 @@ void Transport::Open() {
     ring_ = std::make_unique_for_overwrite<Slot[]>(kRing);
 }
 
-std::string Transport::LocalRoutes() const {
+std::string Transport::Routes(const std::wstring& stun, Lookup lookup) const {
+    return JoinRoutes(LocalRoutes(), stun.empty() ? "" : PublicRoute(stun, lookup));
+}
+
+/** Pergunta pela porta do video, que e a que o roteador tem de abrir. Vazio = nao veio resposta que sirva. */
+std::string Transport::PublicRoute(const std::wstring& stun, Lookup lookup) const {
+    const Hns deadline = Now() + kStunPatience;
+    const auto server = Find(stun, deadline, lookup);
+    BYTE question[kStunHeader] = { 0, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42 };
+    if (!server || BCryptGenRandom(nullptr, question + 8, 12, BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return {};
+    for (const Hns until : { deadline - (deadline - Now()) / 2, deadline }) {   // duas vezes: a primeira pode se perder
+        sendto(socket_, reinterpret_cast<const char*>(question), sizeof(question), 0, reinterpret_cast<const sockaddr*>(&*server), sizeof(*server));
+        for (;;) {
+            BYTE data[1500];
+            sockaddr_in from = {};
+            int fromSize = sizeof(from);
+            const int n = recvfrom(socket_, reinterpret_cast<char*>(data), sizeof(data), 0, reinterpret_cast<sockaddr*>(&from), &fromSize);
+            if (n > 0 && Same(from, *server))
+                if (const auto found = PublicAddress({ data, static_cast<size_t>(n) }, question)) return Text(*found);
+            const Hns left = until - Now();
+            if (left <= 0) break;   // nunca entre o aviso e a leitura: o Windows so avisa do proximo pacote depois de um recvfrom
+            if (n < 0) WaitForSingleObject(packet_.get(), Millis(left) + 1);
+        }
+    }
+    return {};
+}
+
+std::vector<std::string> Transport::LocalRoutes() const {
     sockaddr_in self = {};
     int size = sizeof(self);
     getsockname(socket_, reinterpret_cast<sockaddr*>(&self), &size);
@@ -125,14 +219,12 @@ std::string Transport::LocalRoutes() const {
             if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK || (a->FirstGatewayAddress != nullptr) != gateway) continue;
             for (const auto* u = a->FirstUnicastAddress; u && routes.size() < kMaxRoutes; u = u->Next) {
                 const in_addr ip = reinterpret_cast<const sockaddr_in*>(u->Address.lpSockaddr)->sin_addr;
-                char text[INET_ADDRSTRLEN];
-                const bool useless = ip.S_un.S_un_b.s_b1 == 127 || (ip.S_un.S_un_b.s_b1 == 169 && ip.S_un.S_un_b.s_b2 == 254);
-                if (!useless && inet_ntop(AF_INET, &ip, text, sizeof(text))) routes.push_back(text + (":" + std::to_string(ntohs(self.sin_port))));
+                if (ip.S_un.S_un_b.s_b1 == 127 || (ip.S_un.S_un_b.s_b1 == 169 && ip.S_un.S_un_b.s_b2 == 254)) continue;
+                self.sin_addr = ip;
+                routes.push_back(Text(self));
             }
         }
-    std::string all;
-    for (const auto& r : routes) all += (all.empty() ? "" : ",") + r;
-    return all;
+    return routes;
 }
 
 void Transport::Connect(const Session& session) {

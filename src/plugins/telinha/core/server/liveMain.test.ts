@@ -17,6 +17,7 @@ import { after, before, beforeEach, describe, mock, test, type TestContext } fro
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 
+import { ICE_SERVERS } from "@plugins/telinha/protocol";
 import type { FakeChildProcess } from "@test/fakes/childProcess";
 import { eventually, flushPromises, useFakeClock } from "@test/fakes/clock";
 import { liveHost, READY, readyLine } from "@test/helpers/live-program";
@@ -69,8 +70,10 @@ describe("abrir", () => {
         const { proc, id, result } = await startReady(spawned);
         assert.equal(proc.command, exe);
         assert.deepEqual(proc.args, [
-            "--source", WINDOW, "--max-height", "1080", "--fps", "60", "--kbps", "12000", "--stats", "--parent", String(process.pid), "--server"
+            "--source", WINDOW, "--max-height", "1080", "--fps", "60", "--kbps", "12000", "--stats", "--parent", String(process.pid), "--server",
+            "--stun", "stun.l.google.com:19302"
         ]);
+        assert.ok(ICE_SERVERS.some(s => s.urls === `stun:${proc.args.at(-1)}`), "o STUN e um dos que o Telinha ja usa");
         assert.deepEqual(proc.options, { windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] });
         assert.deepEqual(result, { ok: true, id, pid: proc.pid });
         assert.deepEqual(await readLiveMain(id, 1000), { events: [READY], ended: false });

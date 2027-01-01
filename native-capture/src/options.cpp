@@ -71,6 +71,15 @@ bool ParseSource(const wchar_t* text, Options& o) {
     return false;
 }
 
+/** "nome:porta" ou "ipv4:porta". */
+bool ParseStun(const wchar_t* text, std::wstring& out) {
+    const wchar_t* colon = text ? wcsrchr(text, L':') : nullptr;
+    unsigned long long port = 0;
+    if (!colon || colon == text || !Number(colon + 1, 1, 65535, port)) return false;
+    out = text;
+    return true;
+}
+
 }  // namespace
 
 bool ParseOptions(int argc, wchar_t** argv, Options& o, std::string& why) {
@@ -102,6 +111,7 @@ bool ParseOptions(int argc, wchar_t** argv, Options& o, std::string& why) {
             o.throttle = static_cast<UINT>(n);
         } else if (name == L"--speed" && Number(v, 0, 100, n)) {
             o.speed = static_cast<UINT>(n);
+        } else if (name == L"--stun" && ParseStun(v, o.stun)) {
         } else if (name == L"--out" && v && *v) {
             o.out = v;
         } else {

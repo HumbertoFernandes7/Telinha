@@ -10,13 +10,14 @@
 // Uso:
 //     telinha-live.exe --source window:<HWND> | screen@<x>,<y> | screen:<indice ou HMONITOR>
 //                      [--max-height 720|1080|1440] [--fps 60] [--kbps 12000] [--seconds <n>]
-//                      [--out arquivo.h265] [--stats] [--parent <pid>] [--server] [--speed 0..100]
+//                      [--out arquivo.h265] [--stats] [--parent <pid>] [--server [--stun <ipv4 ou nome>:<porta>]] [--speed 0..100]
 //     telinha-live.exe --version
 //
 // screen@x,y e o monitor que tem esse ponto, em pixels reais (aceita negativo): e o unico jeito de dizer a tela certa, porque
 // cada programa numera os monitores do seu jeito. screen:0, o monitor principal, fica para as medidas.
 // --server abre uma porta UDP, diz as rotas deste PC e espera o comando connect. So codifica com o servidor respondendo: 3 s sem
-// resposta, segura; 15 s, encerra.
+// resposta, segura; 15 s, encerra. --stun soma as rotas o endereco publico dessa porta: o servidor da live precisa dele quando quem
+// transmite esta em outra casa. Sem resposta em 1 s, vao so as locais.
 // O quadro que sai tem um tamanho so, do comeco ao fim: 1280x720, 1920x1080 ou 2560x1440, pelo --max-height.
 //
 // Eventos no stdout e comandos no stdin, uma linha JSON cada (ver control.h):
