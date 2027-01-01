@@ -5,6 +5,8 @@
 //     test-unit.exe           roda tudo; codigo 0 = passou
 //     test-unit.exe --stuck   a thread principal trava de proposito: fechado o stdin, o processo tem de morrer sozinho em 3 s
 
+#include <winsock2.h>
+
 #include <mfapi.h>
 
 #include <cmath>
@@ -19,6 +21,7 @@
 #include "hevc.h"
 #include "json.h"
 #include "layout.h"
+#include "link.h"
 #include "options.h"
 #include "pacer.h"
 #include "stats.h"
@@ -185,7 +188,7 @@ void TestOptions() {
     }, reinterpret_cast<LPARAM>(&parse));
     Expect(parse({ L"--source", L"screen@-1080,200" }) == (MonitorFromPoint({ -1080, 200 }, MONITOR_DEFAULTTONULL) != nullptr), "ponto negativo");
     for (const wchar_t* bad : { L"", L"screen:63", L"screen:-1", L"screen:0x10000000000000000", L"window:1", L"screen@", L"screen@1", L"screen@a,b", L"screen@0,0,0",
-             L"screen@0,", L"screen@,0", L"screen@--1,0", L"screen@0 ,0", L"screen@1000000,0", L"screen@4294967296,0" })
+             L"screen@0,", L"screen@,0", L"screen@--1,0", L"screen@0 ,0", L"screen@1000000,0", L"screen@4294967296,0", L"screen@010,0", L"screen@0,0x10", L"screen@-00,0", L"screen@00,0" })
         Expect(!parse({ L"--source", bad }), "fonte errada aceita", Utf8(bad));
     for (const auto& bad : std::vector<std::vector<std::wstring>>{ {}, { L"--source" }, { L"--source", L"screen:0", L"--max-height", L"1081" },
              { L"--source", L"screen:0", L"--fps", L"60x" }, { L"--source", L"screen:0", L"--nada", L"1" } })
@@ -362,6 +365,36 @@ void TestEvents() {
     Expect(JsonUInt(line, "idleMs", idle) && idle < previous && JsonText(line, "gpuClass", text) && text == "high", "imagem nova zera o tempo parado", line);
     Sleep(60);
     Expect(JsonUInt(second(), "idleMs", idle) && idle >= 50, "parado de novo", std::to_string(idle));
+
+    Expect(line.find("\"loss\"") == std::string::npos && line.find("\"viewers\"") == std::string::npos, "sem servidor, sem numeros da rede", line);
+    const NetStats net = { 2.5, 31, 4, 3, 13636 };
+    line = Written([&] { stats.SendSecond({ 1920, 1080 }, "high", &net); });
+    Expect(line.find("\"h\":1080,\"loss\":2.5,\"rtt\":31,\"resent\":4,\"viewers\":3,\"cap\":13636,\"idleMs\":") != std::string::npos, "numeros da rede", line);
+
+    // tela parada: uma imagem nova e 50 repetidas em mais de 0,1 s. Contando as repetidas, daria centenas por segundo
+    Stats still;
+    still.Captured(1);
+    still.Encoded(Now(), Now(), Now(), Now(), 1000, true, false);
+    for (int i = 0; i < 50; i++) still.Encoded(Now(), Now(), Now(), Now(), 100, false, true);
+    Sleep(110);
+    line = Written([&] { still.SendTotal("stop"); });
+    unsigned long long encoded = 0, repeated = 0, fps = 0;
+    Expect(JsonUInt(line, "encoded", encoded) && encoded == 51 && JsonUInt(line, "repeated", repeated) && repeated == 50, "total com repetidas", line);
+    Expect(line.find("\"fps\":") != std::string::npos && sscanf_s(line.c_str() + line.find("\"fps\":"), "\"fps\":%llu", &fps) == 1 && fps < 10, "fps sem as repetidas", line);
+}
+
+void TestJson() {
+    std::string text = "antes";
+    unsigned long long n = 0;
+    for (const char* line : { R"({"x":{"cmd":"stop"}})", R"({"x":["cmd",{"cmd":"stop"}]})", R"({"x":"\"cmd\":\"stop\""})", R"({"x":"cmd","y":"stop"})", R"({"x":{"y":{}},"z":{"cmd":"stop"}})",
+             R"("cmd":"stop")", R"({"cmd)", R"({"cmd")", R"({"cmd":)", R"({"cmd":"stop)", R"({"x":"\)", "" })
+        Expect(!JsonText(line, "cmd", text), "campo que nao e do primeiro nivel", line);
+    for (const char* line : { R"({"cmd":"stop"})", R"({ "x" : {"cmd":"dance"}, "cmd" : "stop" })", R"({"x":[1,[2]],"cmd":"stop"})", R"({"x":"}","cmd":"stop"})", R"({"y":"a\\","cmd":"stop"})" })
+        Expect(JsonText(line, "cmd", text) && text == "stop", "campo do primeiro nivel", line);
+    for (const char* line : { R"({"n":8000.5})", R"({"n":8e3})", R"({"n":80x})", R"({"n":-1})", R"({"n":"8"})", R"({"n":})", R"({"x":{"n":8}})", R"({"n":1234567890123})" })
+        Expect(!JsonUInt(line, "n", n), "numero torto", line);
+    for (const char* line : { R"({"n":8000})", R"({"n":8000 , "x":1})", R"({"n": 8000,"x":{"n":1}})" })
+        Expect(JsonUInt(line, "n", n) && n == 8000, "numero", line);
 }
 
 /** A classe deste processo no agendador da placa: pedir e ler nao usa a placa. */
@@ -373,6 +406,18 @@ void TestGpuPriority() {
     const std::string after = GpuPriority();
     printf("  prioridade na placa: %s, pedida %s\n", before.c_str(), after.c_str());
     Expect(after == "high", "prioridade pedida e relida", after);
+}
+
+void TestRate() {
+    struct Case { const char* what; UINT current, wanted, cap, rate; };
+    for (const Case& c : { Case{ "sem teto", 12000, 12000, 0, 12000 }, { "teto acima do pedido", 12000, 12000, 20000, 12000 },
+             { "3 amigos nao mudam 12 Mbps", 12000, 12000, 13636, 12000 }, { "4 amigos", 12000, 12000, 10227, 10227 },
+             { "menos de 5% nao mexe", 12000, 12000, 11401, 12000 }, { "5% mexe", 12000, 12000, 11400, 11400 },
+             { "o teto subiu", 10227, 12000, 20000, 12000 }, { "subiu menos de 5%", 11500, 12000, 20000, 11500 },
+             { "de volta dos 5%", 11400, 12000, 20000, 12000 } }) {
+        const UINT rate = NextRate(c.current, c.wanted, c.cap);
+        Expect(rate == c.rate, c.what, std::to_string(rate));
+    }
 }
 
 /** So no fim: fechado o stdin, a leitura derruba este processo em 3 s. */
@@ -390,16 +435,47 @@ void TestControl() {
     std::string huge = R"({"cmd":"stop","x":")";
     huge.resize(64 * 1024 + 1, 'x');
     for (const std::string& bad : std::vector<std::string>{ "lixo", R"({"cmd":"dance"})", R"({"kbps":8000})", R"({"cmd":"bitrate"})",
-             R"({"cmd":"bitrate","kbps":1})", R"({"cmd":"bitrate","kbps":"8000"})", huge }) {
+             R"({"cmd":"bitrate","kbps":1})", R"({"cmd":"bitrate","kbps":"8000"})", R"({"x":{"cmd":"stop"}})", R"({"x":{"cmd":"bitrate","kbps":8000}})", huge }) {
         send(bad + "\n");
         const bool told = WaitForSingleObject(control.changed.get(), 300) == WAIT_OBJECT_0;
         Expect(told && control.TakeRefused().size() == 1 && !control.kbps, "linha recusada", bad.substr(0, 40));
     }
+    for (const char* blank : { "\n", "\r\n", "\n\r\n\n" }) send(blank);
+    Expect(WaitForSingleObject(control.changed.get(), 100) == WAIT_TIMEOUT && control.TakeRefused().empty(), "linha vazia e ignorada");
     Expect(WaitForSingleObject(control.stop.get(), 50) == WAIT_TIMEOUT, "linha recusada parou o programa");
     std::string full = R"({"cmd":"keyframe")";
     full.resize(64 * 1024 - 1, ' ');
     send(full + "}\n");
     Expect(WaitForSingleObject(control.changed.get(), 300) == WAIT_OBJECT_0 && control.keyframe.exchange(false), "linha de 64 KB vale");
+
+    // connect: cada campo torto e recusado pelo nome, sem repetir o que veio, e o certo ainda vale depois
+    const std::string key = "00112233445566778899aabbCCDDEEFF", salt = "0a0b0c0d", good = "192.168.0.110:8788,200.1.2.3:41234";
+    struct Fields { const char* wrong; std::string sid, up, down, upsalt, downsalt, routes; };
+    const auto connect = [](const Fields& f) {
+        return R"({"cmd":"connect","sid":)" + f.sid + R"(,"up":")" + f.up + R"(","down":")" + f.down + R"(","upsalt":")" + f.upsalt + R"(","downsalt":")" +
+            f.downsalt + R"(","routes":")" + f.routes + "\"}\n";
+    };
+    for (const Fields& f : { Fields{ "sid", "16777216", key, key, salt, salt, good }, { "sid", "\"7\"", key, key, salt, salt, good },
+             { "up", "7", key.substr(2), key, salt, salt, good }, { "up", "7", "zz" + key.substr(2), key, salt, salt, good }, { "down", "7", key, key + "00", salt, salt, good },
+             { "upsalt", "7", key, key, "", salt, good }, { "downsalt", "7", key, key, salt, "0a0b0c0-", good }, { "routes", "7", key, key, salt, salt, "" },
+             { "routes", "7", key, key, salt, salt, "192.168.0.110" }, { "routes", "7", key, key, salt, salt, "192.168.0.110:" },
+             { "routes", "7", key, key, salt, salt, "192.168.0.110:0" }, { "routes", "7", key, key, salt, salt, "192.168.0.110:65536" },
+             { "routes", "7", key, key, salt, salt, "192.168.0.110:87x8" }, { "routes", "7", key, key, salt, salt, "192.168.0:8788" },
+             { "routes", "7", key, key, salt, salt, "telinha.com:8788" }, { "routes", "7", key, key, salt, salt, good + "," },
+             { "routes", "7", key, key, salt, salt, good + "," + good + "," + good + ",1.2.3.4:5" } }) {
+        send(connect(f));
+        const bool told = WaitForSingleObject(control.changed.get(), 300) == WAIT_OBJECT_0;
+        const auto why = control.TakeRefused();
+        Expect(told && why.size() == 1 && why[0] == std::string("connect invalido: ") + f.wrong && !control.TakeConnect(), "connect torto", std::string(f.wrong) + " " + f.routes);
+    }
+    send(connect({ "", "16777215", key, key.substr(2) + "00", salt, "ffffffff", good }));
+    Expect(WaitForSingleObject(control.changed.get(), 300) == WAIT_OBJECT_0 && control.TakeRefused().empty(), "connect certo");
+    const auto session = control.TakeConnect();
+    Expect(session && session->id == 0xFFFFFF && session->upKey[1] == 0x11 && session->upKey[15] == 0xFF && session->downKey[0] == 0x11 && session->downKey[15] == 0 &&
+            session->upSalt[3] == 0x0D && session->downSalt[0] == 0xFF && session->routes.size() == 2 && ntohs(session->routes[0].sin_port) == 8788 &&
+            ntohl(session->routes[1].sin_addr.s_addr) == 0xC8010203, "campos do connect");
+    send(connect({ "", "1", key, key, salt, salt, good }));
+    Expect(WaitForSingleObject(control.changed.get(), 300) == WAIT_OBJECT_0 && control.TakeRefused().size() == 1 && !control.TakeConnect(), "segundo connect recusado");
 
     send("{\"cmd\":\"bitrate\", \"kbps\" : 8000}\n{\"cmd\":\"key");
     Expect(WaitForSingleObject(control.changed.get(), 1000) == WAIT_OBJECT_0 && control.kbps == 8000 && !control.keyframe, "comando de taxa");
@@ -426,9 +502,11 @@ int wmain(int argc, wchar_t** argv) {
         TestRepeater();
         TestHevc();
         TestOptions();
+        TestJson();
         TestConverter();
         TestEvents();
         TestGpuPriority();
+        TestRate();
         TestControl();
     } catch (const StageError& e) {
         printf("FALHOU: erro em %s (0x%08lX)\n", e.stage, static_cast<unsigned long>(e.hr));

@@ -56,6 +56,7 @@ void Live::Open() {
         .Int("fps", options_.fps).Int("kbps", options_.kbps).Num("monitorHz", static_cast<double>(kHnsPerSecond) / static_cast<double>(refresh), 0)
         .Int("borderOff", capture_.BorderOff()).Int("throttled", capture_.Throttled()).Str("gpuClass", GpuPriority())
         .Send();
+    if (options_.server) link_.emplace(networkSignal_.get(), options_.kbps).Open();
 }
 
 void Live::Run() {
@@ -78,6 +79,12 @@ void Live::Run() {
 }
 
 const char* Live::Loop() {
+    // o TCHAU sai em qualquer fim, tambem no erro, e antes de fechar a placa, que pode travar
+    const struct Goodbye {
+        std::optional<Link>& link;
+        ~Goodbye() { if (link) link->Close(); }
+    } goodbye{ link_ };
+
     winrt::handle parent;
     if (options_.parent) {
         parent.attach(OpenProcess(SYNCHRONIZE, FALSE, options_.parent));
@@ -85,11 +92,11 @@ const char* Live::Loop() {
     }
     const Hns deadline = options_.seconds > 0 ? Now() + static_cast<Hns>(options_.seconds * kHnsPerSecond) : 0;
     tick_.Every(1000);
-    // sem ninguem no teclado o Windows apagaria a tela ou suspenderia o PC no meio da live; vale enquanto esta thread viver
-    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+    if (!link_) KeepAwake(true);   // pelo servidor, so enquanto ele responde
 
-    enum : DWORD { kStop, kEncoder, kFrame, kPace, kCommand, kTick, kParent };
-    const HANDLE waits[] = { control_.stop.get(), encoderSignal_.get(), capture_.arrived.get(), pace_.get(), control_.changed.get(), tick_.get(), parent.get() };
+    enum : DWORD { kStop, kEncoder, kFrame, kPace, kCommand, kNetwork, kTick, kParent };
+    const HANDLE waits[] = { control_.stop.get(), encoderSignal_.get(), capture_.arrived.get(), pace_.get(), control_.changed.get(), networkSignal_.get(),
+        tick_.get(), parent.get() };
     const DWORD count = parent ? kParent + 1 : kParent;
     for (;;) {
         const DWORD woke = WaitForMultipleObjects(count, waits, FALSE, INFINITE) - WAIT_OBJECT_0;
@@ -99,11 +106,17 @@ const char* Live::Loop() {
         case kEncoder: CollectOutput(); break;
         case kFrame: TakeFrames(); break;
         case kCommand: ApplyCommands(); break;
+        case kNetwork:
+            if (const char* reason = ApplyNetwork()) return reason;
+            break;
         case kPace: break;
         case kTick:
             CheckEncoder();
             ReportSize();
-            if (options_.stats && !stats_.SendSecond(converter_->Canvas(), GpuPriority())) return "stdout-closed";
+            if (options_.stats) {
+                const NetStats net = link_ ? link_->TakeStats() : NetStats{};
+                if (!stats_.SendSecond(converter_->Canvas(), GpuPriority(), link_ ? &net : nullptr)) return "stdout-closed";
+            }
             if (deadline && Now() >= deadline) return "seconds";
             break;
         default: throw StageError{ "wait", LastError() };
@@ -122,7 +135,7 @@ bool Live::SourceAlive() const {
 /** Uma vez por segundo: a placa sumiu, ou o codificador tem quadro na mao e nao entrega nada (ha driver que para sem dar erro). */
 void Live::CheckEncoder() {
     Check(gpu_.device->GetDeviceRemovedReason(), "gpu-lost");
-    const bool waiting = pending_ || !inFlight_.empty();
+    const bool waiting = !Held() && (pending_ || !inFlight_.empty());
     silentTicks_ = waiting && !delivered_ ? silentTicks_ + 1 : 0;
     delivered_ = false;
     if (silentTicks_ >= kMaxSilentTicks) throw StageError{ "encoder-stuck", HRESULT_FROM_WIN32(ERROR_TIMEOUT) };
@@ -131,11 +144,25 @@ void Live::CheckEncoder() {
 void Live::ApplyCommands() {
     for (const char* why : control_.TakeRefused()) SendError("command", E_INVALIDARG, why);
     if (control_.keyframe.exchange(false)) key_ = true;
-    if (const UINT kbps = control_.kbps.exchange(0)) {
-        options_.kbps = kbps;
-        encoder_.SetBitrate(kbps);
-        JsonLine("bitrate").Int("kbps", kbps).Send();
+    if (const UINT kbps = control_.kbps.exchange(0)) SetRate(link_ ? link_->Want(kbps) : kbps);
+    if (const auto session = control_.TakeConnect()) {
+        if (link_) link_->Connect(*session);
+        else SendError("command", E_INVALIDARG, "connect sem --server");
     }
+}
+
+void Live::SetRate(UINT kbps) {
+    encoder_.SetBitrate(kbps);
+    JsonLine("bitrate").Int("kbps", kbps).Send();
+}
+
+const char* Live::ApplyNetwork() {
+    const Link::News news = link_->Update();
+    if (news.key) key_ = true;
+    // a imagem que esperava pode ter muitos segundos: com a hora velha, a proxima pareceria atrasada por tudo isso para quem assiste
+    if (news.started && pending_) pending_.composed = pending_.arrived = Now();
+    if (news.kbps) SetRate(news.kbps);
+    return news.end;
 }
 
 void Live::TakeFrames() {
@@ -159,6 +186,7 @@ void Live::ReportSize() {
 }
 
 void Live::Pump() {
+    if (Held()) return;
     if (!pending_) {
         if (!converter_->HasImage() || (!key_ && !repeater_.Due(Now()))) return;
         // tela parada: refaz a ultima imagem. Nunca com ela ainda no codificador; mas se ele a soltou sem entregar nada (pulou,
@@ -213,6 +241,7 @@ void Live::CollectOutput() {
         if (inFlight_.empty()) return;
         const InFlight& f = inFlight_.front();
         stats_.Encoded(f.composed, f.arrived, f.submitted, Now(), size + prefix.size(), key, f.repeated);
+        if (link_) link_->Send(prefix, { data, size }, f.time, key);
         DropOldest();
     });
 }

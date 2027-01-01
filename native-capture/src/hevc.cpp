@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "hevc.h"
 
+#include <cstring>
+
 namespace {
 
 constexpr int kFirstIrap = 16, kLastIrap = 23;   // tipos de NAL de quadro-chave
 constexpr int kLastVcl = 31;                     // ate aqui e imagem; os de cabecalho vem antes
 constexpr int kVps = 32, kPps = 34;
 
-/** Comeco do proximo 00 00 01 a partir de `at`, ou `size`. */
+}  // namespace
+
 size_t NextStart(const BYTE* data, size_t size, size_t at) {
-    for (; at + 3 <= size; at++)
-        if (data[at] == 0 && data[at + 1] == 0 && data[at + 2] == 1) return at;
+    while (at + 3 <= size) {   // procura o 1, que e bem mais raro que os outros: o envio passa por aqui com a imagem inteira
+        const auto* one = static_cast<const BYTE*>(memchr(data + at + 2, 1, size - at - 2));
+        if (!one) break;
+        at = static_cast<size_t>(one - data) - 1;
+        if (data[at] == 0 && data[at - 1] == 0) return at - 1;
+    }
     return size;
 }
-
-}  // namespace
 
 const std::vector<BYTE>& ParameterSets::Inspect(const BYTE* data, size_t size, bool& key) {
     key = false;

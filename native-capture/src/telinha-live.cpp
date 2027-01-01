@@ -5,7 +5,7 @@
  */
 
 // telinha-live.exe: captura uma tela ou janela e codifica UMA vez em H.265 na placa de video. Sem janela, sem icone, sem
-// console. Nesta fatia o video vai para um arquivo ou e descartado; o envio ao servidor vem depois.
+// console. O video vai para o servidor (--server), para um arquivo (--out) ou e descartado.
 //
 // Uso:
 //     telinha-live.exe --source window:<HWND> | screen@<x>,<y> | screen:<indice ou HMONITOR>
@@ -14,12 +14,15 @@
 //     telinha-live.exe --version
 //
 // screen@x,y e o monitor que tem esse ponto, em pixels reais (aceita negativo): e o unico jeito de dizer a tela certa, porque
-// cada programa numera os monitores do seu jeito. screen:0, o monitor principal, fica para as medidas. --server ainda nao faz nada.
+// cada programa numera os monitores do seu jeito. screen:0, o monitor principal, fica para as medidas.
+// --server abre uma porta UDP, diz as rotas deste PC e espera o comando connect. So codifica com o servidor respondendo: 3 s sem
+// resposta, segura; 15 s, encerra.
 // O quadro que sai tem um tamanho so, do comeco ao fim: 1280x720, 1920x1080 ou 2560x1440, pelo --max-height.
 //
 // Eventos no stdout e comandos no stdin, uma linha JSON cada (ver control.h):
 //     {"ev":"ready",...}  {"ev":"stats",...}  {"ev":"size",...}  {"ev":"bitrate",...}
-//     {"ev":"end","reason":"seconds|stop|source-closed|parent-gone|stdout-closed|out-closed",...}
+//     {"ev":"routes","list":"<ip>:<porta>,..."}  {"ev":"net","state":"connected|silent|back|lost|bye"}     so com --server
+//     {"ev":"end","reason":"seconds|stop|source-closed|parent-gone|stdout-closed|out-closed|server-gone|server-bye",...}
 //     {"ev":"error","stage":"...","hr":"0x...","text":"..."}     e o programa acaba (codigo 1). Abrir de novo resolve quando a
 //                                                                   etapa e gpu-lost (a placa reiniciou) ou encoder-stuck.
 //                                                                   Com a etapa command, so a linha do stdin foi recusada: segue

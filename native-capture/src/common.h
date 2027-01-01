@@ -47,6 +47,12 @@ inline Hns Now() {
 
 inline double Ms(Hns t) { return static_cast<double>(t) / kHnsPerMs; }
 
+/**
+ * Sem ninguem no teclado o Windows apagaria a tela ou suspenderia o PC no meio da live. Vale para a thread que chama, enquanto ela
+ * viver.
+ */
+inline void KeepAwake(bool on) { SetThreadExecutionState(ES_CONTINUOUS | (on ? ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED : 0)); }
+
 /** Evento do Windows que se fecha sozinho. Auto-reset: cada aviso acorda uma vez. */
 class Event {
 public:

@@ -33,11 +33,12 @@ std::vector<HMONITOR> Monitors() {
     return list;
 }
 
-/** Coordenada da tela: o que fica a esquerda ou acima do monitor principal e negativo. */
+/** Coordenada da tela, so em decimal (010 seria 8, e a live sairia de outra tela). A esquerda ou acima do principal e negativa. */
 bool Coordinate(const std::wstring& text, LONG& out) {
     const bool negative = text.starts_with(L'-');
+    const wchar_t* digits = text.c_str() + negative;
     unsigned long long n = 0;
-    if (!Number(text.c_str() + negative, 0, LONG_MAX, n)) return false;
+    if ((digits[0] == L'0' && digits[1]) || !Number(digits, 0, LONG_MAX, n)) return false;
     out = negative ? -static_cast<LONG>(n) : static_cast<LONG>(n);
     return true;
 }

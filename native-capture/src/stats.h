@@ -24,6 +24,8 @@ private:
     Hns max_ = 0;
 };
 
+struct NetStats;
+
 class Stats {
 public:
     void Captured(UINT frames) {
@@ -34,8 +36,8 @@ public:
     void Skipped(UINT frames) { now_.skipped += frames; }
     /** `composed` = hora da imagem (o Windows da a hora em que ela APARECE na tela, uns 6 ms depois do aviso); `arrived` = aviso da captura. */
     void Encoded(Hns composed, Hns arrived, Hns submitted, Hns done, size_t bytes, bool key, bool repeated);
-    /** Linha do segundo que passou; zera a contagem dele. */
-    bool SendSecond(Size out, const char* gpuClass);
+    /** Linha do segundo que passou; zera a contagem dele. `net`: so na live pelo servidor. */
+    bool SendSecond(Size out, const char* gpuClass, const NetStats* net = nullptr);
     bool SendTotal(const char* reason);
 
 private:

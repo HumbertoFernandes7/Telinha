@@ -12,6 +12,7 @@
 #include "encoder.h"
 #include "gpu.h"
 #include "hevc.h"
+#include "link.h"
 #include "options.h"
 #include "pacer.h"
 #include "stats.h"
@@ -39,13 +40,17 @@ private:
     void DropOldest();
     void CheckEncoder();
     void ApplyCommands();
+    const char* ApplyNetwork();   // devolve o motivo do fim, ou nullptr
+    void SetRate(UINT kbps);
     void ReportSize();
     bool SourceAlive() const;
+    /** Pelo servidor, so se codifica com ele ouvindo. */
+    bool Held() const { return link_ && !link_->Sending(); }
     void Write(const BYTE* data, size_t size);
 
     Options options_;
     Control control_;
-    Event encoderSignal_;
+    Event encoderSignal_, networkSignal_;
     WaitTimer pace_, tick_;
     Gpu gpu_;
     Capture capture_;
@@ -56,6 +61,7 @@ private:
     ParameterSets parameters_;
     Stats stats_;
     winrt::file_handle file_;
+    std::optional<Link> link_;   // so com --server
 
     CapturedFrame pending_;
     std::deque<InFlight> inFlight_;

@@ -8,6 +8,9 @@
 
 #include "common.h"
 
+/** Comeco do proximo 00 00 01 a partir de `at`, ou `size`. */
+size_t NextStart(const BYTE* data, size_t size, size_t at);
+
 class ParameterSets {
 public:
     /** Olha um quadro. `key` = quadro-chave. Devolve o que mandar ANTES dele (vazio quase sempre: ele ja traz tudo). */

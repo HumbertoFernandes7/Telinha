@@ -2,6 +2,7 @@
 #include "json.h"
 
 #include <cstdio>
+#include <cstring>
 
 JsonLine::JsonLine(const char* ev) : text_("{\"ev\":\"") { text_.append(ev).push_back('"'); }
 
@@ -71,14 +72,22 @@ bool SendError(const char* stage, HRESULT hr, const std::string& text) {
 
 namespace {
 
-/** Posicao do valor de "key": ou npos. */
+/** Posicao do valor de `key` no primeiro nivel da linha, ou npos. O que esta dentro de texto, objeto ou lista nao conta. */
 size_t ValueAt(const std::string& line, const char* key) {
     const std::string quoted = std::string("\"") + key + "\"";
-    size_t at = line.find(quoted);
-    if (at == std::string::npos) return at;
-    at = line.find_first_not_of(" \t", at + quoted.size());
-    if (at == std::string::npos || line[at] != ':') return std::string::npos;
-    return line.find_first_not_of(" \t", at + 1);
+    int depth = 0;
+    for (size_t at = 0; at < line.size(); at++) {
+        if (line[at] == '{' || line[at] == '[') depth++;
+        if (line[at] == '}' || line[at] == ']') depth--;
+        if (line[at] != '"') continue;
+        const size_t start = at;
+        for (at++; at < line.size() && line[at] != '"'; at++)
+            if (line[at] == '\\') at++;
+        const size_t colon = line.find_first_not_of(" \t", at + 1);
+        if (depth == 1 && colon != std::string::npos && line[colon] == ':' && !line.compare(start, at + 1 - start, quoted))
+            return line.find_first_not_of(" \t", colon + 1);
+    }
+    return std::string::npos;
 }
 
 }  // namespace
@@ -100,5 +109,5 @@ bool JsonUInt(const std::string& line, const char* key, unsigned long long& out)
         if (++digits > 12) return false;
         out = out * 10 + static_cast<unsigned>(line[at] - '0');
     }
-    return true;
+    return at == line.size() || strchr(" \t\r,}", line[at]);   // 8000.5 e 8e3 nao sao 8000
 }

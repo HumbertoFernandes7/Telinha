@@ -2,7 +2,8 @@
 rem Compila native-capture\bin\telinha-live.exe (x64, CRT estatico, sem dependencias alem do Windows).
 rem Requer Visual Studio 2022+ ou Build Tools com "Desenvolvimento para desktop com C++" (MSVC x64 + Windows SDK 10.0.26100+).
 rem Uso: native-capture\build.cmd [--test] [--copy-to-dist]   (--test compila tambem bin\test-window.exe, a janela de teste, e
-rem compila e roda bin\test-unit.exe, os testes que so usam o processador; --copy-to-dist copia o exe para dist\)
+rem bin\prova.exe, o transporte sem a placa; e compila e roda bin\test-unit.exe, os testes que so usam o processador;
+rem --copy-to-dist copia o exe para dist\)
 setlocal EnableExtensions
 set "ROOT=%~dp0"
 set "TEST="
@@ -48,33 +49,43 @@ cl /nologo /std:c++20 /O2 /Gy /Gw /MP /MT /W4 /WX /EHsc /permissive- /GS /guard:
    /Fo"%ROOT%obj\\" "%ROOT%src\*.cpp" "%ROOT%obj\telinha-live.res" ^
    /Fe"%ROOT%bin\telinha-live.exe" ^
    /link /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /GUARD:CF /CETCOMPAT /Brepro /OPT:REF /OPT:ICF /INCREMENTAL:NO ^
-   windowsapp.lib d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib user32.lib gdi32.lib
+   windowsapp.lib d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib user32.lib gdi32.lib ws2_32.lib bcrypt.lib iphlpapi.lib
 if errorlevel 1 exit /b 1
 
 echo [native-capture] OK: %ROOT%bin\telinha-live.exe
 certutil -hashfile "%ROOT%bin\telinha-live.exe" SHA256 | findstr /v /c:"CertUtil"
 
-if defined TEST (
-    cl /nologo /std:c++20 /O2 /MT /W4 /WX /EHsc /permissive- /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DWINRT_LEAN_AND_MEAN ^
-       /external:anglebrackets /external:W0 /I"%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" /Fo"%ROOT%obj\\" "%ROOT%test\test-window.cpp" ^
-       /Fe"%ROOT%bin\test-window.exe" /link /INCREMENTAL:NO windowsapp.lib d3d11.lib user32.lib
-    if errorlevel 1 exit /b 1
-    echo [native-capture] OK: %ROOT%bin\test-window.exe
+rem goto, e nao um bloco entre parenteses: nele o "exit /b 1" que nao e o ultimo comando sai com codigo 0, e a falha passa por sucesso
+if not defined TEST goto dist
+cl /nologo /std:c++20 /O2 /MT /W4 /WX /EHsc /permissive- /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DWINRT_LEAN_AND_MEAN ^
+   /external:anglebrackets /external:W0 /I"%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" /Fo"%ROOT%obj\\" "%ROOT%test\test-window.cpp" ^
+   /Fe"%ROOT%bin\test-window.exe" /link /INCREMENTAL:NO windowsapp.lib d3d11.lib user32.lib
+if errorlevel 1 exit /b 1
+echo [native-capture] OK: %ROOT%bin\test-window.exe
 
-    cl /nologo /std:c++20 /O2 /MT /W4 /WX /EHsc /permissive- /guard:cf /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DWINRT_LEAN_AND_MEAN ^
-       /external:anglebrackets /external:W0 /I"%ROOT%src" /I"%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" /Fo"%ROOT%obj\\" "%ROOT%test\test-unit.cpp" ^
-       "%ROOT%obj\control.obj" "%ROOT%obj\converter.obj" "%ROOT%obj\encoder.obj" "%ROOT%obj\gpu.obj" "%ROOT%obj\hevc.obj" "%ROOT%obj\json.obj" ^
-       "%ROOT%obj\options.obj" "%ROOT%obj\stats.obj" ^
-       /Fe"%ROOT%bin\test-unit.exe" /link /INCREMENTAL:NO windowsapp.lib d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib user32.lib gdi32.lib
-    if errorlevel 1 exit /b 1
-    "%ROOT%bin\test-unit.exe"
-    if errorlevel 1 exit /b 1
-)
+cl /nologo /std:c++20 /O2 /MT /W4 /WX /EHsc /permissive- /guard:cf /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DWINRT_LEAN_AND_MEAN ^
+   /external:anglebrackets /external:W0 /I"%ROOT%src" /I"%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" /Fo"%ROOT%obj\\" "%ROOT%test\test-unit.cpp" ^
+   "%ROOT%obj\control.obj" "%ROOT%obj\converter.obj" "%ROOT%obj\encoder.obj" "%ROOT%obj\gpu.obj" "%ROOT%obj\hevc.obj" "%ROOT%obj\json.obj" ^
+   "%ROOT%obj\link.obj" "%ROOT%obj\options.obj" "%ROOT%obj\stats.obj" "%ROOT%obj\transport.obj" ^
+   /Fe"%ROOT%bin\test-unit.exe" /link /INCREMENTAL:NO windowsapp.lib d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib user32.lib gdi32.lib ^
+   ws2_32.lib bcrypt.lib iphlpapi.lib
+if errorlevel 1 exit /b 1
 
-if defined DIST (
-    if not exist "%ROOT%..\dist" mkdir "%ROOT%..\dist"
-    copy /y "%ROOT%bin\telinha-live.exe" "%ROOT%..\dist\telinha-live.exe" >nul
-    if errorlevel 1 exit /b 1
-    echo [native-capture] copiado para dist\telinha-live.exe
-)
+rem o transporte sozinho, com um video gravado no lugar da placa: quem o usa e o servidor\interop_test.go
+cl /nologo /std:c++20 /O2 /MT /W4 /WX /EHsc /permissive- /guard:cf /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DWINRT_LEAN_AND_MEAN ^
+   /external:anglebrackets /external:W0 /I"%ROOT%src" /I"%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" /Fo"%ROOT%obj\\" "%ROOT%test\prova.cpp" ^
+   "%ROOT%obj\control.obj" "%ROOT%obj\hevc.obj" "%ROOT%obj\json.obj" "%ROOT%obj\link.obj" "%ROOT%obj\stats.obj" "%ROOT%obj\transport.obj" ^
+   /Fe"%ROOT%bin\prova.exe" /link /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /INCREMENTAL:NO windowsapp.lib ws2_32.lib bcrypt.lib iphlpapi.lib
+if errorlevel 1 exit /b 1
+echo [native-capture] OK: %ROOT%bin\prova.exe
+
+"%ROOT%bin\test-unit.exe"
+if errorlevel 1 exit /b 1
+
+:dist
+if not defined DIST exit /b 0
+if not exist "%ROOT%..\dist" mkdir "%ROOT%..\dist"
+copy /y "%ROOT%bin\telinha-live.exe" "%ROOT%..\dist\telinha-live.exe" >nul
+if errorlevel 1 exit /b 1
+echo [native-capture] copiado para dist\telinha-live.exe
 exit /b 0
