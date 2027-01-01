@@ -142,9 +142,10 @@ describe("tamanho dos quadros: ligar", () => {
         assert.ok(even === undefined, "ainda esperando");
         assert.deepEqual([fake.holders.length, since().length], [0, 0]);
         fake.worker.emit({ type: "running" });
-        // o navegador roda as microtarefas entre uma mensagem e outra
-        await pending;
+        // o navegador so garante as microtarefas entre uma mensagem e outra: um await a mais antes do listener perderia esta
+        await Promise.resolve();
         fake.worker.emit({ type: "size", source: { width: 1219, height: 800 }, out: { width: 1224, height: 804 } });
+        await pending;
         assert.deepEqual(even!.outputSize(), { width: 1224, height: 804 });
         assert.equal(fake.holders.length, 1);
         even!.stop();
@@ -158,6 +159,19 @@ describe("tamanho dos quadros: ligar", () => {
         await clock.tickAsync(COPY_START_TIMEOUT_MS);
         assert.ok(await pending === null);
         assert.deepEqual(since(), [`${OFF} (o Worker não respondeu em ${COPY_START_TIMEOUT_MS / 1000} s)`]);
+        assert.equal(fake.generators[0].readyState, "ended");
+        assert.equal(fake.worker.terminated, true);
+        assert.equal(fake.holders.length, 0);
+    });
+
+    test("null: o Worker cai antes de assumir a leitura; o gerador para e ele é terminado", async () => {
+        const fake = fakeCopyEnv({ running: false });
+        const since = logMark();
+        const pending = start(fake.env);
+        await new Promise(setImmediate);
+        fake.worker.fail("sem memória");
+        assert.ok(await pending === null);
+        assert.deepEqual(since(), [`${OFF} (sem memória)`]);
         assert.equal(fake.generators[0].readyState, "ended");
         assert.equal(fake.worker.terminated, true);
         assert.equal(fake.holders.length, 0);

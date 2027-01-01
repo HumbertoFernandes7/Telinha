@@ -676,6 +676,36 @@ describe("acerto do tamanho: entrar, sair, trocar e falhar", () => {
         assertNeverOriginal();
     });
 
+    // 01/01/2027: com a janela ocupada na passagem da leitura, o Chromium perdia um quadro; depois de 2, a imagem parava
+    test("regressão: trocar a qualidade não mexe na live no ar até o Worker novo assumir a leitura", async () => {
+        await start(1219, 800);
+        const v = await watcher("assume");
+        videoSenderOf(v.pc)!.stats = videoSenderStats({ mimeType: "video/H264", codecFmtp: fmtp("640032"), encoderImplementation: NVENC, powerEfficientEncoder: true, framesEncoded: 900, bytesSent: 1_500_000 });
+        await seconds(rig, 1);
+        const [worker] = fake.workers;
+        const [generator] = fake.generators;
+        const { track } = latest();
+        const { script } = fake;
+        fake.script = (w, d) => { if (w === worker || d?.op !== "run") script(w, d); };
+        const added = rig.room.streamsAdded.length;
+
+        const swapping = start(1219, 800, windowOptions({ quality: "720p60" }));
+        await turns();
+        assert.equal(fake.workers.length, 2);
+        assert.deepEqual(fake.worker.ops(), ["run"]);
+        assert.ok(!worker.ops().includes("stop"), "a peça antiga segue");
+        assert.deepEqual([track.readyState, generator.readyState], ["live", "live"]);
+        same(videoSenderOf(v.pc)?.track, generator, "quem assiste segue na faixa antiga");
+        assert.equal(rig.room.streamsAdded.length, added);
+
+        fake.worker.emit({ type: "running" });
+        await swapping;
+        await turns();
+        assert.equal(worker.ops().at(-1), "stop");
+        same(videoSenderOf(v.pc)?.track, fake.generators[1], "agora a faixa nova");
+        assertNeverOriginal();
+    });
+
     test("trocar de fonte e de qualidade: a peça nova liga antes, a antiga para, e quem assiste recebe a faixa nova", async () => {
         await start(1219, 800);
         const v = await watcher("troca");
