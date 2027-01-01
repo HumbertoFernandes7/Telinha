@@ -245,6 +245,11 @@ func (l *live) cuidaDaPerda(agora time.Time) {
 		}
 	}
 	maioria := nova && altos*2 > n // com um amigo so, e ele
+	if nova && b.dobras > 0 && b.doi(l.tetoMbps()) && agora.Sub(b.subiuEm) <= logoDepois {
+		// Subiu de volta para onde doeu: basta um. Com internet quase igual a do outro, so o mais fraco perde neste degrau, e
+		// sairia da live cabendo no de baixo.
+		maioria = true
+	}
 	if b.espera > 0 {
 		b.espera--
 	}

@@ -793,6 +793,31 @@ func TestBandaInternetNoLimite(t *testing.T) {
 	}
 }
 
+// Dois amigos com internet quase igual, os dois no limite, e um roteador com 100 KB de fila em cada casa: o teto acha o que
+// serve aos dois, e o mais fraco nao sai.
+func TestBandaInternetParecida(t *testing.T) {
+	t.Parallel()
+	for _, cabe := range [][2]float64{{9, 9.18}, {9, 9.3}, {9, 9.45}, {5, 5.2}, {12, 12.4}} {
+		casa, p := novaCasa(t, 2), &codificador{16000, 16000}
+		var naFila, perda [2]float64
+		for s := range 3600 {
+			manda := p.manda(casa.l.tetoMbps())
+			for i := range cabe {
+				chega := manda * (1 + min(0.25, perda[i]/100))
+				naFila[i] = max(0, naFila[i]+chega-cabe[i])
+				passou := max(0, naFila[i]-0.8)
+				naFila[i] -= passou
+				perda[i] = 100 * passou / chega
+			}
+			casa.segundo(manda, 0, perda[0], perda[1])
+			if len(casa.l.espectadores()) < 2 {
+				t.Errorf("%v Mbps: saiu alguem aos %d s", cabe, s)
+				break
+			}
+		}
+	}
+}
+
 // Wi-Fi com um soluco de vez em quando, e internet de sobra: o teto volta, em vez de afundar. Cada caso fica a ate 10
 // pontos do que a live usava sem a espera dobrada.
 func TestBandaSolucoDeWiFi(t *testing.T) {
