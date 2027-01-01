@@ -227,6 +227,18 @@ describe("startScreenAudioCapture: falhas (a transmissao segue sem audio)", () =
     });
 });
 
+describe("fonte escolhida (live pelo servidor)", () => {
+    test("sem ela o nativo e chamado sem argumento; com ela, recebe o id e o log diz que e so a janela", async t => {
+        const { native } = setup(t);
+        (await startScreenAudioCapture()).stop();
+        const mark = getEventLog().length;
+        const capture = await startScreenAudioCapture({ sourceId: "window:1234:0" });
+        t.after(() => capture.stop());
+        assert.deepEqual(native.calls.filter(c => c.name === "startScreenAudio").map(c => c.args), [[], ["window:1234:0"]]);
+        assert.match(logsSince(mark).join("\n"), /capturando só o app da janela/);
+    });
+});
+
 describe("saida por AudioWorklet", () => {
     test("monta o AudioContext 48 kHz, carrega o worklet por blob:, liga so ao destino da faixa e devolve a faixa", async t => {
         let moduleSource = "";
