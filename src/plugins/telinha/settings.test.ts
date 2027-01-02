@@ -34,7 +34,7 @@ import { migrateAccessSettings, migrateCodecSettings, migrateGpuCaptureSettings,
 const STORED_KEYS = [
     "groupPassword", "rejectOutsiders", "defaultAccess", "requireVerifiedIdentity", "defaultResolution", "defaultFps", "autoQuality", "jitterCushion",
     "shareAudioByDefault", "playSounds", "codec", "codecStatus", "autoUpdate", "shareDiagnostics", "gpuCapture", "gpuPriorityMode", "captureBoostStatus",
-    "screenAudioChromium", "liveServer", "liveServerAddress", "liveServerList", "programCapture", "liveServerInfo"
+    "screenAudioChromium", "liveServer", "liveServerAddress", "liveServerList", "captureByProgram", "liveServerInfo"
 ];
 
 describe("as opcoes", () => {
@@ -65,9 +65,16 @@ describe("as opcoes", () => {
             gpuPriorityMode: "realtime",
             liveServer: false,
             liveServerAddress: "",
-            programCapture: false,
+            captureByProgram: true,
             liveServerInfo: { via: "direct" }
         });
+    });
+
+    test("quem abriu a 0.4.21, com a captura pelo programa desligada e gravada, passa a ter ela ligada", () => {
+        pluginSettings.load({ programCapture: false });
+        assert.equal(settings.store.captureByProgram, true);
+        pluginSettings.load({ programCapture: false, captureByProgram: false });
+        assert.equal(settings.store.captureByProgram, false, "quem desliga continua com ela desligada");
     });
 
     test("toda opcao tem titulo e descricao em portugues na pagina do plugin (menos a linha de estado, que e um componente)", () => {

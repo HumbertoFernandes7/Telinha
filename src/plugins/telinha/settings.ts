@@ -223,12 +223,13 @@ export const settings = definePluginSettings({
         hidden: (): boolean => !serverSendSupported() || !settings.store.liveServer,
         component: () => liveServerListElement()
     },
-    // core/programCapture.ts diz se serve neste PC; lida no comeco de cada transmissao
-    programCapture: {
+    // core/programCapture.ts diz se serve neste PC; lida no comeco de cada transmissao. Na 0.4.21 a chave era programCapture e
+    // nascia desligada: o Vencord grava o padrao ao ler, entao so um nome novo liga para quem ja abriu aquela versao
+    captureByProgram: {
         type: OptionType.BOOLEAN,
-        displayName: "Captura pelo programa do Telinha (em teste)",
-        description: "O programa do Telinha captura a tela uma vez só, e a mesma imagem serve para o servidor e para quem recebe direto do seu PC. Se o servidor lotar, quem chega depois recebe direto, sozinho. Vale na próxima transmissão.",
-        default: false,
+        displayName: "Captura pelo programa do Telinha",
+        description: "O programa do Telinha captura a tela uma vez só, e a mesma imagem serve para o servidor e para quem recebe direto do seu PC. Se o servidor lotar, quem chega depois recebe direto, sozinho. Se ela não servir no seu PC, a captura é a do Discord. Vale na próxima transmissão.",
+        default: true,
         hidden: () => !serverSendSupported()
     },
     // a ultima escolha de "Enviar por" (ui/SourcePickerModal.tsx) e o que se sabe do servidor salvo (core/server/owner.ts);

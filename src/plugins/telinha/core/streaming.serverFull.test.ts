@@ -134,7 +134,7 @@ describe("o servidor da live lotou", () => {
     beforeEach(async t => {
         (t as TestContext).mock.getter(navigator, "userAgent", () => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) discord/1.0");
         setServerLinkOpener(openTunnelLink);
-        pluginSettings.load({ codec: "h265", requireVerifiedIdentity: false, liveServer: true, liveServerAddress: `http://127.0.0.1:8787#${TOKEN}`, programCapture: true });
+        pluginSettings.load({ codec: "h265", requireVerifiedIdentity: false, liveServer: true, liveServerAddress: `http://127.0.0.1:8787#${TOKEN}`, captureByProgram: true });
         rig = createRig({ beforeSession: h265Pc });
         audio = installWebAudio();
         resetScreenAudioChromiumForTests();
@@ -176,7 +176,7 @@ describe("o servidor da live lotou", () => {
     // #region a opcao
 
     test("desligada: cheio e o erro de sempre, e o programa abre com os argumentos de sempre", async () => {
-        pluginSettings.set("programCapture", false);
+        pluginSettings.set("captureByProgram", false);
         await onAir({ withAudio: true });
         await watch("peerA");
         assert.deepEqual(program.started, [{ source: "screen:0:0", maxHeight: 1080, fps: 60, kbps: 12_000 }]);
@@ -658,7 +658,7 @@ describe("o servidor da live lotou", () => {
 
     for (const on of [true, false]) {
         test(`sem ninguem direto: os mesmos passos com a opcao ${on ? "ligada" : "desligada"}`, async () => {
-            pluginSettings.set("programCapture", on);
+            pluginSettings.set("captureByProgram", on);
             await onAir();
             server.refuse = {};
             await watch("peerA");

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// "Captura pelo programa do Telinha" (opcao programCapture, em teste): a imagem que o telinha-live.exe captura alimenta tambem os
+// "Captura pelo programa do Telinha" (opcao captureByProgram): a imagem que o telinha-live.exe captura alimenta tambem os
 // envios diretos (programTrack.ts). Aqui se decide se ela serve neste PC; sem servir, tudo fica como na 0.4.20.
 
 import { type CodecSetting, settings } from "@plugins/telinha/settings";
@@ -29,9 +29,14 @@ let refused: string | null = null;
 /** por onde foi a ultima live, e por que */
 let lastPath = "nenhuma live nesta partida";
 
+/** A opcao vale neste PC? Fora do Windows ela vem ligada e escondida, e tudo fica como sem ela. */
+export function programCaptureOn(): boolean {
+    return settings.store.captureByProgram && serverSendSupported();
+}
+
 /** Por que a captura pelo programa nao serve agora; null = serve. Consultada uma vez por transmissao. Nunca rejeita. */
 export async function programCaptureProblem(): Promise<string | null> {
-    if (!settings.store.programCapture) return "a opção está desligada";
+    if (!settings.store.captureByProgram) return "a opção está desligada";
     if (!serverSendSupported()) return "só existe no Windows";
     const page = (globalThis as any).TelinhaImages as PageImages | undefined;
     if (!page) return "o carregador do Telinha não ligou a ponte das imagens";
@@ -59,19 +64,19 @@ export function programGpuServes(gpu: string): boolean {
 
 /** O servidor da live esta cheio, e isso nao impede a live: ela vai direto deste PC, com quem chegar depois. */
 export function fullGoesDirect(answer: unknown): boolean {
-    return !!settings.store.programCapture && answer instanceof ServerError && (answer.motivo === "ocupado" || answer.motivo === "cheio");
+    return programCaptureOn() && answer instanceof ServerError && (answer.motivo === "ocupado" || answer.motivo === "cheio");
 }
 
 /** Por onde a live foi, e por que: uma linha no log e no diagnostico. */
 export function noteLivePath(path: string) {
-    if (!settings.store.programCapture) return;
+    if (!programCaptureOn()) return;
     lastPath = path;
     log.info(`Captura pelo programa: live ${path}`);
 }
 
-/** Para o "Copiar diagnóstico"; null = desligada. */
+/** Para o "Copiar diagnóstico"; null = desligada, ou fora do Windows. */
 export function programCaptureDiagnostics(): string | null {
-    return settings.store.programCapture ? `captura pelo programa: ligada; última live: ${lastPath}` : null;
+    return programCaptureOn() ? `captura pelo programa: ligada; última live: ${lastPath}` : null;
 }
 
 /** So para testes. */

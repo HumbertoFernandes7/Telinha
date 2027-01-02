@@ -48,7 +48,7 @@ import { errorText, log, logThrottled, notePrivateTitle } from "./log";
 import { getNative, type TelinhaNative } from "./nativeApi";
 import { containedCount, containPeerConnection, isContained, renegotiate, type SendPlan } from "./peerConnection";
 import { me, sendPresence } from "./presence";
-import { fullGoesDirect, HIDDEN_ENCODER_TEXT, noteLivePath, refuseProgramCapture } from "./programCapture";
+import { fullGoesDirect, HIDDEN_ENCODER_TEXT, noteLivePath, programCaptureOn, refuseProgramCapture } from "./programCapture";
 import { CaptureMonitor } from "./quality/captureMonitor";
 import { isQuality, QUALITIES, RESOLUTION_WIDTH, sourceSizeNote } from "./quality/choice";
 import { QualityController } from "./quality/controller";
@@ -604,7 +604,7 @@ export async function startStreaming(opts: StreamOptions): Promise<"server" | "d
         })).track;
 
         // desligada, nem uma espera a mais entre o clique e o getDisplayMedia
-        if (settings.store.programCapture || onAir?.program) {
+        if (programCaptureOn() || onAir?.program) {
             const opened = await openDirectProgram(source, opts.quality, {
                 clickedAt, misfit,
                 openSound: opts.withAudio ? async image => {
