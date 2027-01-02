@@ -35,6 +35,7 @@ import type { CaptureSource, PeerId, Quality } from "@plugins/telinha/types";
 
 import { openServerLink, programProblem, SERVER_START_ERRORS, serverSendSupported, serverStartError } from "./availability";
 import { PROJECT_SERVER } from "./flags";
+import { CRASH_WINDOW_MS, CrashCount, readProgram } from "./program";
 import { SERVER_KBPS } from "./rates";
 import { LIVE_HELPER, type LiveEvent, ServerError, type ServerLink, type ServerLive, type ServerMotivo, type ServerNotice, type ServerOffer, type ServerReply, type StartLiveOptions } from "./types";
 import { setServerHandlers } from "./wire";
@@ -43,8 +44,6 @@ import { setServerHandlers } from "./wire";
 const START_MS = 12_000;
 /** do "connect" ate o programa falar com o servidor */
 const CONNECT_MS = 5000;
-/** o programa conta os numeros dele 1 vez por segundo: a leitura volta antes disto e serve de relogio */
-const READ_MS = 1000;
 const ALIVE_MS = 2000;
 /** o servidor encerra a live de quem ficou este tempo sem falar com ele */
 const SILENCE_MS = 15_000;
@@ -59,9 +58,6 @@ const REOPEN_MS = 120_000;
 const REOPEN_WAIT_MS = [1000, 2000, 5000];
 /** reconectando: quanto o servidor tem para responder antes de o programa so com as imagens abrir */
 const ASK_FIRST_MS = 500;
-/** o programa que falha mais que isto em CRASH_WINDOW_MS nao e reaberto */
-const MAX_CRASHES = 2;
-const CRASH_WINDOW_MS = 60_000;
 
 /** De quem e a culpa: "server" = o servidor sumiu ou esta sem live; "taken" = ele esta com a live de outro. */
 type Fault = "server" | "taken" | "program" | "source";
@@ -151,8 +147,7 @@ class ProgramLive implements ServerLive {
     private doubt = false;
     /** o servidor se foi de vez (loseServer): todos recebem direto */
     private alone = false;
-    /** performance.now() das ultimas falhas do programa */
-    private crashes: number[] = [];
+    private readonly crashes = new CrashCount();
 
     /** interrompe a abertura */
     private interrupt!: (e: unknown) => void;
@@ -266,7 +261,7 @@ class ProgramLive implements ServerLive {
             throw started.problem === "source" ? new StartError(this.noSourceText(), "source") : new StartError(SERVER_START_ERRORS[started.problem], "program");
         }
         this.id = started.id;
-        void this.read(started.id);
+        this.read(started.id);
         return started.id;
     }
 
@@ -494,37 +489,23 @@ class ProgramLive implements ServerLive {
 
     /** Conta a falha do programa, se foi dele. true = nao adianta (ou nao pode) reabrir. */
     private isFinal(fault: Fault): boolean {
-        if (fault !== "program") return fault === "source";
-        const now = performance.now();
-        this.crashes = [...this.crashes.filter(at => now - at < CRASH_WINDOW_MS), now];
-        return this.crashes.length > MAX_CRASHES;
+        return fault === "program" ? this.crashes.add() : fault === "source";
     }
 
     // #endregion
 
     // #region programa
 
-    /** Cada leitura chama a proxima sem temporizador, que o Chromium atrasa com a janela escondida (15 s sem ler encerram o programa). */
-    private async read(id: number) {
-        try {
-            while (this.id === id) {
-                const { events, ended } = await this.native.readLive(id, READ_MS);
-                for (const event of events) {
-                    // este programa ja foi fechado, e o que ele diz nao e do proximo
-                    if (this.id !== id) return;
-                    this.onEvent(event);
-                }
-                if (this.id !== id) return;
+    private read(id: number) {
+        void readProgram(id, {
+            current: () => this.id === id,
+            event: e => this.onEvent(e),
+            read: ended => {
                 this.check?.();
-                if (ended) return this.end("o programa fechou sozinho", "program");
-                this.beat();
-            }
-        } catch (e) {
-            if (this.id !== id) return;
-            // tambem um evento torto: sem este laco, ninguem mais veria o fim do programa nem o do servidor
-            log.warn(`Programa da live: falha ao ler (${errorText(e)})`);
-            this.end("falha ao ler o programa", "program");
-        }
+                if (!ended) this.beat();
+            },
+            end: reason => this.end(reason, "program")
+        });
     }
 
     private onEvent(e: LiveEvent) {

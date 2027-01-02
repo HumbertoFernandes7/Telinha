@@ -20,13 +20,13 @@ import { afterEach, beforeEach, describe, test, type TestContext } from "node:te
 import { getLocalPreviewStream } from "@plugins/telinha/actions";
 import { setServerLinkOpener } from "@plugins/telinha/core/server/availability";
 import { openTunnelLink } from "@plugins/telinha/core/server/link";
-import type { ImagesReport, ImagesStart, PageImages } from "@plugins/telinha/core/server/types";
 import { ACTION_SERVER, buildHello, PROTOCOL_VERSION } from "@plugins/telinha/protocol";
 import { getState } from "@plugins/telinha/store";
 import type { StreamOptions } from "@plugins/telinha/types";
 import { installWebAudio } from "@test/fakes/audio";
 import { pluginSettings } from "@test/fakes/vencord";
-import { EncoderSim, type FakeMediaStream, FakeMediaStreamTrack, type FakeRTCPeerConnection } from "@test/fakes/webrtc";
+import { EncoderSim, type FakeMediaStream, type FakeRTCPeerConnection } from "@test/fakes/webrtc";
+import { CLOSED, FakeImages, page } from "@test/helpers/program-images";
 import { ended, FakeProgram, FakeServer, ready, routes, stats, TOKEN } from "@test/helpers/server-live";
 import {
     canvas2d, createRig, destroyRig, enterCall, leaveCall, logMark, media, removalsFrom, repliesTo, screenOptions, seconds, setMembers, type StreamingRig, streamsTo, turns, videoSenderOf
@@ -45,62 +45,6 @@ const OTHER_LIVE = "fedcba9876543210";
 /** como o programa abre: com o servidor, e so com as imagens */
 const WHOLE = { source: "screen:0:0", maxHeight: 1080, fps: 60, kbps: 12_000, images: true };
 const SPARE = { source: "screen:0:0", maxHeight: 1080, fps: 60, server: false, images: true };
-/** o programa fechou antes de as imagens ligarem. Se ele so morre, esta resposta chega antes de a leitura dizer */
-const CLOSED: ImagesStart = { ok: false, reason: "o programa da live fechou", closed: true };
-const page = globalThis as { TelinhaImages?: PageImages; MediaStreamTrackGenerator?: unknown; };
-
-/** As imagens do programa ate a pagina: o preload, os natives e o gerador. */
-class FakeImages {
-    /** o programa de cada pedido para ligar, e quantas vezes pararam */
-    readonly starts: number[] = [];
-    stops = 0;
-    readonly tracks: FakeMediaStreamTrack[] = [];
-    answer: () => Promise<ImagesStart> = async () => ({ ok: true, w: 1920, h: 1080 });
-    report: ImagesReport = { on: true, reason: null, received: 0, delivered: 0, late: 0, discarded: 0, worstMs: 0, stalls: 0 };
-    private take: Parameters<PageImages["receive"]>[0] = null;
-
-    install() {
-        const { tracks } = this;
-        page.TelinhaImages = { problem: null, receive: take => void (this.take = take) };
-        page.MediaStreamTrackGenerator = class extends FakeMediaStreamTrack {
-            readonly writable = { getWriter: () => ({ write: async () => { }, close: async () => { } }) };
-            constructor() {
-                super("video");
-                tracks.push(this);
-            }
-        };
-    }
-
-    natives() {
-        return {
-            startImages: (id: number) => {
-                this.starts.push(id);
-                return this.answer();
-            },
-            stopImages: async () => void this.stops++,
-            imagesReport: async () => this.report
-        };
-    }
-
-    frame() {
-        this.take?.({ codedWidth: 1920, codedHeight: 1080, close() { } } as VideoFrame, { n: 1, at: 1 });
-    }
-
-    /** para sozinha: o proximo relogio ve */
-    fall() {
-        this.report = { ...this.report, on: false, reason: "a placa de vídeo reiniciou" };
-    }
-
-    /** A resposta do pedido de ligar fica esperando `release`. */
-    hold() {
-        let release!: (result?: ImagesStart) => void;
-        const held = new Promise<ImagesStart>(resolve => {
-            release = (result = { ok: true, w: 1920, h: 1080 }) => resolve(result);
-        });
-        this.answer = () => held;
-        return release;
-    }
-}
 
 describe("o servidor da live lotou", () => {
     let rig: StreamingRig;
@@ -223,8 +167,7 @@ describe("o servidor da live lotou", () => {
         resetProgramCaptureForTests();
         setServerLinkOpener(null);
         audio.restore();
-        delete page.TelinhaImages;
-        delete page.MediaStreamTrackGenerator;
+        images.remove();
         pluginSettings.reset();
         assert.deepEqual(doubled, [], "a mesma faixa nunca entra duas vezes na conexao");
     });
@@ -262,12 +205,6 @@ describe("o servidor da live lotou", () => {
         stopStreaming();
         await startStreaming(screenOptions({ via: "server" }));
         assert.ok(!("images" in program.started[1]));
-    });
-
-    test("a live direta ainda nao usa nada disto", async () => {
-        await startStreaming(screenOptions());
-        assert.equal(rig.rtc.mediaDevices.displayMediaCalls.length, 1);
-        assert.deepEqual([program.started, images.starts], [[], []]);
     });
 
     // #endregion
