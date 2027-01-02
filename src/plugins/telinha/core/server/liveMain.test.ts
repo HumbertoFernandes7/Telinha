@@ -23,7 +23,7 @@ import { eventually, flushPromises, useFakeClock } from "@test/fakes/clock";
 import { liveHost, READY, readyLine } from "@test/helpers/live-program";
 import { feed, feedErr } from "@test/helpers/wpd-audio";
 
-import { liveServerCallMain, readLiveMain, sendLiveMain, startLiveMain, stopLiveMain, waitLiveMain } from "./liveMain";
+import { liveServerCallMain, readLiveMain, sendLiveMain, startLiveMain, stopLiveMain, tapImagesMain, waitLiveMain } from "./liveMain";
 import { LIVE_HELPER, type LiveCommand, type LiveEvent, type LiveStart } from "./types";
 
 const OPTS = { maxHeight: 1080, fps: 60, kbps: 12_000 } as const;
@@ -54,8 +54,8 @@ const problemOf = (r: LiveStart) => (r.ok ? "ok" : r.problem);
 const reasonOf = (r: LiveStart) => (r.ok ? "" : r.reason);
 
 /** Abre e deixa o programa dizer "ready". */
-async function startReady(spawned: FakeChildProcess[]) {
-    const promise = startLiveMain(WINDOW, OPTS);
+async function startReady(spawned: FakeChildProcess[], opts: Parameters<typeof startLiveMain>[1] = OPTS) {
+    const promise = startLiveMain(WINDOW, opts);
     await flushPromises();
     const proc = spawned.at(-1)!;
     await feed(proc, readyLine());
@@ -78,6 +78,23 @@ describe("abrir", () => {
         assert.deepEqual(result, { ok: true, id, pid: proc.pid });
         assert.deepEqual(await readLiveMain(id, 1000), { events: [READY], ended: false });
         assert.equal(proc.stdinEnded, false, "stdin aberto: se fecha, a live acaba");
+    });
+
+    test("com as imagens: o processo que as recebe; sem o servidor, nem ele, nem o STUN, nem a taxa", async t => {
+        const base = ["--source", WINDOW, "--max-height", "1080", "--fps", "60"];
+        const pid = String(process.pid);
+        const cases: [object, string[]][] = [
+            [{ ...OPTS, images: true }, [...base, "--kbps", "12000", "--stats", "--parent", pid, "--server", "--stun", "stun.l.google.com:19302", "--images", pid]],
+            [{ maxHeight: 1080, fps: 60, server: false }, [...base, "--stats", "--parent", pid, "--images", pid]],
+            [{ ...OPTS, server: true, images: false }, [...base, "--kbps", "12000", "--stats", "--parent", pid, "--server", "--stun", "stun.l.google.com:19302"]]
+        ];
+        for (const [opts, args] of cases) await t.test(JSON.stringify(opts), async t => {
+            const { spawned } = liveHost(t);
+            assert.deepEqual((await startReady(spawned, opts as never)).proc.args, args);
+            stopLiveMain();
+        });
+        liveHost(t);
+        assert.equal(problemOf(await startLiveMain(WINDOW, { maxHeight: 1080, fps: 60, images: true })), "failed", "com o servidor, a taxa e obrigatoria");
     });
 
     test("fora do Windows, sem a fonte, qualidade torta ou sem o exe: recusa sem abrir nada e sem derrubar a live no ar", async t => {
@@ -406,6 +423,45 @@ describe("ler", () => {
         assert.equal((await orphan).ended, false);
         assert.deepEqual(await readLiveMain(id, 1000), { events: [], ended: true });
         proc.exit(0);
+    });
+});
+
+describe("as imagens (core/server/imagesMain.ts)", () => {
+    const TEXTURES = { ev: "textures", set: 1, handles: "1", w: 1920, h: 1080, vendor: 1, device: 2 };
+    const IMAGE = { ev: "image", set: 1, i: 0, n: 0, at: 5 };
+
+    test("vao na hora para quem as recebe, e nunca para a fila do plugin, com ou sem quem receba", async t => {
+        const { spawned } = liveHost(t);
+        const { proc, id } = await startReady(spawned, { ...OPTS, images: true });
+        await readLiveMain(id, 0);
+        await feed(proc, line(TEXTURES) + line(IMAGE));
+        const seen: object[] = [];
+        const send = tapImagesMain(id, { onEvent: e => seen.push(e), onClosing: () => seen.push({ closing: true }) })!;
+        const refused = { ev: "error", stage: "command", hr: "0x80070057", text: "images: sem memória" };
+        await feed(proc, line(TEXTURES) + line(IMAGE) + line({ ev: "bitrate", kbps: 8000 }) + line(refused));
+        assert.deepEqual(seen, [TEXTURES, IMAGE, refused]);
+        assert.deepEqual(await readLiveMain(id, 0), { events: [{ ev: "bitrate", kbps: 8000 }, refused], ended: false });
+
+        // o plugin nao manda por elas: so quem conta as texturas
+        for (const cmd of [{ cmd: "images", on: 1 }, { cmd: "free", set: 1, i: 0 }]) assert.equal(sendLiveMain(id, cmd as never), false);
+        send({ cmd: "free", set: 1, i: 0 });
+        stopLiveMain(id);
+        send({ cmd: "images", on: 1 });
+        await flushPromises();
+        assert.equal(stdinOf(proc), '{"cmd":"free","set":1,"i":0}\n{"cmd":"stop"}\n');
+        proc.exit(0);
+        await flushPromises();
+        assert.deepEqual(seen.slice(3), [{ closing: true }], "uma vez so, antes do stop");
+        assert.equal(tapImagesMain(id, {} as never), null);
+    });
+
+    test("sem o servidor, so o stop vale", async t => {
+        const { spawned } = liveHost(t);
+        const { proc, id } = await startReady(spawned, { maxHeight: 1080, fps: 60, server: false });
+        for (const cmd of [CONNECT, { cmd: "bitrate", kbps: 8000 }, { cmd: "keyframe" }] as LiveCommand[]) assert.equal(sendLiveMain(id, cmd), false, cmd.cmd);
+        assert.equal(sendLiveMain(id, { cmd: "stop" }), true);
+        await flushPromises();
+        assert.equal(stdinOf(proc), '{"cmd":"stop"}\n');
     });
 });
 
