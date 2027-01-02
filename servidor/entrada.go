@@ -115,6 +115,7 @@ type entradaUDP struct {
 	le, escreve  cipher.AEAD
 	salLe, salEs [4]byte
 	conta        atomic.Uint64
+	chegou       taxa // tudo o que veio com a chave, e nao so o video (entraDemais)
 	rotas        []netip.AddrPort
 	inicio       time.Time
 	fim          chan struct{}
@@ -170,11 +171,16 @@ func (e *entradaUDP) pacote(d []byte, de netip.AddrPort, agora time.Time) {
 	c := binary.BigEndian.Uint64(d[4:])
 	n := nonce(e.salLe, c)
 	m, err := e.le.Open(d[tamCab:tamCab], n[:], d[tamCab:], d[:tamCab])
-	if err != nil || len(m) == 0 || m[0] == mSonda && len(m) < tamSonda {
+	if err != nil {
 		return
 	}
 	e.mu.Lock()
 	if e.acabou || !e.jan.aceita(c) {
+		e.mu.Unlock()
+		return
+	}
+	e.chegou.soma(len(d)) // ate o que nao serve. O repetido nao: quem o grava no caminho acabaria com a live dos outros
+	if len(m) == 0 || m[0] == mSonda && len(m) < tamSonda {
 		e.mu.Unlock()
 		return
 	}

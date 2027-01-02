@@ -250,7 +250,7 @@ func (v *vivo) Write(b []byte) (int, error) {
 // freia segura o relay que passou do limite. Sem live não há o que proteger.
 func (k *carteiro) freia(ctx context.Context, v *volume) error {
 	falta := janelaRelay - time.Since(v.desde)
-	if falta <= 0 || v.quadros <= maxQuadrosRelay && v.bytes <= maxBytesRelay || k.p.s.noAr() == nil {
+	if falta <= 0 || v.quadros <= maxQuadrosRelay && v.bytes <= maxBytesRelay || len(k.p.s.todas()) == 0 {
 		return nil
 	}
 	select {

@@ -220,7 +220,7 @@ func TestConfig(t *testing.T) {
 	env := func(v string) func(string) string { return func(string) string { return v } }
 	ok := []string{"-ip", "192.168.0.50"}
 	c, err := leConfig(append(ok, "-token-arquivo", arquivo), env(""))
-	if err != nil || c.stun != "" || c.http != "127.0.0.1:8787" || c.maxEspectadores != 5 {
+	if err != nil || c.stun != "" || c.http != "127.0.0.1:8787" || c.maxEspectadores != 5 || c.pesoEntrada != 0.5 {
 		t.Fatalf("%v %+v", err, c)
 	}
 	if d, err := leConfig(ok, env(tokenTeste)); err != nil || d.token != c.token {
@@ -232,6 +232,7 @@ func TestConfig(t *testing.T) {
 		{"-ip", "192.168.0.50", "-http", "-"},
 		{"-ip", "192.168.0.50", "-stun", "stun.exemplo.com"}, {"-ip", "192.168.0.50", "-stun", ":3478"},
 		{"-ip", "192.168.0.50", "-total-mbps", "1"}, {"-ip", "192.168.0.50", "-total-mbps", "8.5"}, {"-ip", "192.168.0.50", "-max-espectadores", "0"},
+		{"-ip", "192.168.0.50", "-peso-entrada", "-0.1"}, {"-ip", "192.168.0.50", "-peso-entrada", "NaN"}, {"-ip", "192.168.0.50", "-peso-entrada", "Inf"},
 	} {
 		if _, err := leConfig(args, env(tokenTeste)); err == nil {
 			t.Errorf("devia recusar %v", args)
@@ -239,6 +240,9 @@ func TestConfig(t *testing.T) {
 	}
 	if _, err := leConfig(append(ok, "-modo-teste", "-http", "-"), env(tokenTeste)); err != nil {
 		t.Error(err)
+	}
+	if c, err := leConfig(append(ok, "-peso-entrada", "0"), env(tokenTeste)); err != nil || c.pesoEntrada != 0 {
+		t.Errorf("no cabo: %v, peso %v", err, c.pesoEntrada)
 	}
 	if _, err := leConfig(ok, env("curto")); err == nil || strings.Contains(err.Error(), "curto") {
 		t.Errorf("token curto: %v", err)

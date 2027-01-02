@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -84,21 +85,23 @@ func TestLinhasNaoEsperamAMaisLenta(t *testing.T) {
 // O PC que sumiu da rede não fecha a entrada: o servidor tem de sair sozinho, e não sair enquanto chegam linhas vazias.
 func TestLinhasSemNinguem(t *testing.T) {
 	t.Parallel()
-	manda, _, fim := porLinha(t, http.NotFoundHandler(), 200*time.Millisecond)
-	for range 8 {
-		_, _ = io.WriteString(manda, "\n")
+	synctest.Test(t, func(t *testing.T) { // com o relógio de verdade, um PC ocupado atrasa as linhas e o servidor sai com razão
+		manda, _, fim := porLinha(t, http.NotFoundHandler(), prazoSemLinha)
+		for range 8 {
+			_, _ = io.WriteString(manda, "\n")
+			select {
+			case err := <-fim:
+				t.Fatal("saiu com o PC vivo:", err)
+			case <-time.After(prazoSemLinha - time.Second):
+			}
+		}
 		select {
 		case err := <-fim:
-			t.Fatal("saiu com o PC vivo:", err)
-		case <-time.After(50 * time.Millisecond):
+			if err == nil {
+				t.Error("devia dizer por que saiu")
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("continuou sem ninguém do outro lado")
 		}
-	}
-	select {
-	case err := <-fim:
-		if err == nil {
-			t.Error("devia dizer por que saiu")
-		}
-	case <-time.After(2 * time.Second):
-		t.Error("continuou sem ninguém do outro lado")
-	}
+	})
 }

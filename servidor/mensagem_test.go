@@ -149,9 +149,7 @@ func (f *fio) conecta(t *testing.T, r respostaMsg) {
 	f.srv = netip.MustParseAddrPort(r.Rotas[0])
 	f.sai = func(d []byte) { _, _ = f.c.Load().WriteToUDPAddrPort(d, f.srv) }
 	f.usa(k)
-	f.sonda(false)
-	espera(t, "o eco", 2*time.Second, func() bool { return f.ve(func() bool { return f.ecos > 0 }) })
-	f.sonda(true)
+	f.abreCaminho(t)
 	go func() {
 		for {
 			select {
@@ -169,19 +167,11 @@ func (f *fio) conecta(t *testing.T, r respostaMsg) {
 func ofertaDeAmigo(t *testing.T, codec string, muda ...ajuste) (*amigo, string) {
 	t.Helper()
 	a := &amigo{pacotes: map[int64]*rtp.Packet{}, resumos: map[uint32][32]byte{}}
-	a.pc = par(t, muda, codec)
+	a.pc = par(t, append(muda, cobra(t)), codec)
 	if _, err := a.pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
 		t.Fatal(err)
 	}
-	a.pc.OnTrack(func(f *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		for {
-			p, _, err := f.ReadRTP()
-			if err != nil {
-				return
-			}
-			a.recebe(p)
-		}
-	})
+	a.pc.OnTrack(a.assiste)
 	o, err := a.pc.CreateOffer(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -220,9 +210,7 @@ func fechada(a *amigo) func() bool {
 }
 
 func lugares(s *servidor) int {
-	s.mu.Lock()
-	l := s.live
-	s.mu.Unlock()
+	l := s.noAr()
 	if l == nil {
 		return -1
 	}
@@ -230,9 +218,7 @@ func lugares(s *servidor) int {
 }
 
 func conectados(s *servidor) int {
-	s.mu.Lock()
-	l := s.live
-	s.mu.Unlock()
+	l := s.noAr()
 	if l == nil {
 		return -1
 	}
@@ -250,7 +236,7 @@ func TestMensagemTransmite(t *testing.T) {
 	if r.Amigos != 5 || r.TetoKbps != 20000 || r.Rotas[0] != s.mux.LocalAddr().String() {
 		t.Errorf("pronto: %d amigos, teto %d, rotas %d", r.Amigos, r.TetoKbps, len(r.Rotas))
 	}
-	if v := avisos(r); !slices.Equal(v, []string{"mudou:" + nomeLive}) {
+	if v := avisos(r); !slices.Equal(v, []string{"mudou:"}) {
 		t.Errorf("avisos do iniciar: %v", v)
 	}
 	a, e := entra(t, url, "ana")
@@ -278,7 +264,7 @@ func TestMensagemTransmite(t *testing.T) {
 	if v := avisos(fim); fim.Op != "ok" || !slices.Equal(v, []string{"encerrada:encerrada", "mudou:"}) {
 		t.Errorf("encerrar: %s, avisos %v", fim.Op, v)
 	}
-	if s.estado().Live != nil {
+	if noEstado(s) != nil {
 		t.Error("a live continua")
 	}
 	if r := fala(t, url, "encerrar", nil); r.Op != "ok" {
@@ -294,11 +280,11 @@ func TestMensagemIniciarAssume(t *testing.T) {
 	espera(t, "ana conectar", 10*time.Second, func() bool { return conectados(s) == 1 })
 	r := fala(t, url, "iniciar", pedidoIniciar(campos{"live": "fedcba9876543210"}))
 	// o aviso do fim da antiga nao pode ser lido como se fosse da nova
-	if v := avisos(r); r.Op != "pronto" || !slices.Equal(v, []string{"mudou:fedcba9876543210"}) {
+	if v := avisos(r); r.Op != "pronto" || !slices.Equal(v, []string{"mudou:"}) {
 		t.Errorf("iniciar outra vez: %s %s, avisos %v", r.Op, r.Motivo, v)
 	}
 	espera(t, "ana ser desligada", 3*time.Second, fechada(a))
-	if e := fala(t, url, "estado", nil); e.Live != "fedcba9876543210" || s.estado().Live == nil {
+	if e := fala(t, url, "estado", nil); e.Live != "fedcba9876543210" || noEstado(s) == nil {
 		t.Errorf("estado: %q", e.Live)
 	}
 }
@@ -544,16 +530,16 @@ func TestMensagemSilencio(t *testing.T) {
 		s, url := sobe(t, nil)
 		comPrograma(t, url)
 		time.Sleep(14 * time.Second)
-		if s.estado().Live == nil {
+		if noEstado(s) == nil {
 			t.Fatal("acabou antes de 14 s")
 		}
 		fala(t, url, "estado", nil) // deu sinal: a conta recomeca
 		time.Sleep(14 * time.Second)
-		if s.estado().Live == nil {
+		if noEstado(s) == nil {
 			t.Fatal("acabou mesmo com sinal no meio")
 		}
 		time.Sleep(2 * time.Second)
-		if s.estado().Live != nil {
+		if noEstado(s) != nil {
 			t.Fatal("16 s sem mensagem e a live continua")
 		}
 		if v := avisos(fala(t, url, "estado", nil)); !slices.Equal(v, []string{"encerrada:semCanal", "mudou:"}) {
@@ -567,9 +553,9 @@ func TestMensagemSilencio(t *testing.T) {
 		espera(t, "a live acabar", semPrograma+3*time.Second, func() bool {
 			time.Sleep(time.Second)
 			v = append(v, avisos(fala(t, url, "estado", nil))...)
-			return s.estado().Live == nil && len(v) > 2
+			return noEstado(s) == nil && len(v) > 2
 		})
-		if !slices.Equal(v, []string{"mudou:" + nomeLive, "encerrada:semPrograma", "mudou:"}) {
+		if !slices.Equal(v, []string{"mudou:", "encerrada:semPrograma", "mudou:"}) {
 			t.Errorf("avisos: %v", v)
 		}
 	})
@@ -606,7 +592,13 @@ func TestPrazoLongoEsperaOAmigo(t *testing.T) {
 	time.Sleep(12 * time.Second)
 	fala(t, url, "estado", nil)
 	responde(t, a, r.Resposta)
-	espera(t, "conectar depois de 12 s", 8*time.Second, func() bool { return conectados(s) == 1 })
+	for conectados(s) != 1 { // num PC ocupado demora, mas a vaga continua la: quem da o prazo e o servidor
+		if lugares(s) != 1 {
+			t.Fatal("o servidor desistiu do amigo")
+		}
+		fala(t, url, "estado", nil) // sem ouvir quem transmite, a live acaba
+		time.Sleep(time.Second)
+	}
 }
 
 // E os testes do servidor nao param: sao eles que abrem o firewall daqui para o endereco do amigo.
@@ -655,15 +647,15 @@ func TestMensagemFimNaoCaiNaFilaDaNova(t *testing.T) {
 	s, url := sobe(t, nil)
 	fala(t, url, "iniciar", pedidoIniciar(nil))
 	var nova respostaMsg
+	l := s.noAr()
 	s.mu.Lock()
-	l := s.live
 	l.ent = aoFechar{l.ent, func() {
 		nova = fala(t, url, "iniciar", pedidoIniciar(campos{"live": "fedcba9876543210"}))
 	}}
 	s.mu.Unlock()
 	l.encerra(fimSemPrograma)
 	v := append(avisos(nova), avisos(fala(t, url, "estado", nil))...)
-	if !slices.Equal(v, []string{"mudou:fedcba9876543210"}) {
+	if !slices.Equal(v, []string{"mudou:"}) {
 		t.Errorf("avisos: %v", v)
 	}
 }
@@ -678,9 +670,7 @@ func TestMensagemRotasFiltradas(t *testing.T) {
 	if r.Op != "pronto" {
 		t.Fatalf("iniciar: %s %s", r.Op, r.Motivo)
 	}
-	s.mu.Lock()
-	rotas := s.live.ent.(*entradaUDP).rotas
-	s.mu.Unlock()
+	rotas := s.noAr().ent.(*entradaUDP).rotas
 	if want := []netip.AddrPort{netip.MustParseAddrPort("192.168.0.5:5000")}; !slices.Equal(rotas, want) {
 		t.Errorf("rotas: %v", rotas)
 	}
@@ -711,34 +701,34 @@ func TestMensagemEntrarNoFimDaLive(t *testing.T) {
 	comPrograma(t, url)
 	_, o := ofertaDeAmigo(t, "H265r")
 	quem := identidade{amigo: "ana"}
-	if _, _, err := s.entra(o, quem); err != nil {
+	if _, _, err := s.entra(s.noAr(), o, quem); err != nil {
 		t.Fatal(err)
 	}
-	s.mu.Lock()
-	l := s.live
-	s.mu.Unlock()
+	l := s.noAr()
 	velha := l.espectadores()[0]
 
 	// com a fila de avisos presa, a conexao nova para depois de entrar na lista, ao avisar a saida da velha
 	s.balcao.mu.Lock()
 	fim := make(chan error, 1)
 	go func() {
-		_, _, err := s.entra(o, quem)
+		_, _, err := s.entra(s.noAr(), o, quem)
 		fim <- err
 	}()
 	var nova *espectador
-	for prazo := time.Now().Add(3 * time.Second); nova == nil && time.Now().Before(prazo); time.Sleep(time.Millisecond) {
+	for nova == nil {
+		select {
+		case err := <-fim:
+			s.balcao.mu.Unlock()
+			t.Fatal("o entrar acabou sem esperar o aviso:", err)
+		case <-time.After(time.Millisecond):
+		}
 		if v := l.espectadores(); len(v) == 1 && v[0] != velha {
 			nova = v[0]
 		}
 	}
-	if nova == nil {
-		s.balcao.mu.Unlock()
-		t.Fatal("a conexao nova nao entrou")
-	}
 	// o que o encerra faz com ela
 	s.mu.Lock()
-	s.live = nil
+	s.lives.Store(nil)
 	s.mu.Unlock()
 	_ = nova.pc.Close()
 	s.balcao.mu.Unlock()

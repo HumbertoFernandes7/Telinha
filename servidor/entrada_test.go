@@ -18,10 +18,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/pion/interceptor"
-	"github.com/pion/interceptor/pkg/nack"
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
@@ -269,6 +269,25 @@ func (a *amigo) monta(de, ate int64) {
 	}
 	a.hora = hora
 	a.resumos[hora] = [32]byte(h.Sum(nil))
+}
+
+// assiste le o video da faixa. Como o Chromium, 3 s sem imagem nova pedem quadro-chave: sem isso, um pacote que nao volta
+// mais deixaria este amigo parado para sempre.
+func (a *amigo) assiste(f *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+	n, ultima := 0, time.Now()
+	for {
+		p, _, err := f.ReadRTP()
+		if err != nil {
+			return
+		}
+		a.recebe(p)
+		if v := a.n(); v != n {
+			n, ultima = v, time.Now()
+		} else if time.Since(ultima) > 3*time.Second {
+			ultima = time.Now()
+			_ = a.pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: uint32(f.SSRC())}})
+		}
+	}
 }
 
 func (a *amigo) n() int { a.mu.Lock(); defer a.mu.Unlock(); return len(a.resumos) }
@@ -989,6 +1008,18 @@ func (f *fio) transmite() {
 	}
 }
 
+// espera e o espera contado em segundos de live (60 imagens mandadas), e nao de relogio: num PC ocupado o programa de
+// mentira faz bem menos de 60 por segundo, e o prazo anda com ele.
+func (f *fio) espera(t *testing.T, oque string, segundos int, ok func() bool) {
+	t.Helper()
+	mandou := func() (n int) { f.ve(func() bool { n = len(f.resumos); return true }); return n }
+	for fim := mandou() + 60*segundos; !ok(); time.Sleep(10 * time.Millisecond) {
+		if mandou() > fim {
+			t.Fatalf("não aconteceu em %d s de live: %s", segundos, oque)
+		}
+	}
+}
+
 // liveUDP poe uma live do programa no ar, com o caminho aberto e sem video ainda.
 func liveUDP(t *testing.T) (*servidor, string, *live, *fio) {
 	t.Helper()
@@ -1004,41 +1035,33 @@ func liveUDP(t *testing.T) (*servidor, string, *live, *fio) {
 		}
 	}
 	f.abre(t)
-	l, k, err := s.inicia(titular{}, novoID(), []netip.AddrPort{f.rota()}, h265Programa)
+	l, k, err := s.inicia(titular{}, nil, novoID(), []netip.AddrPort{f.rota()}, h265Programa, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.usa(k)
-	f.sonda(false)
-	espera(t, "o eco", 2*time.Second, func() bool { return f.ve(func() bool { return f.ecos > 0 }) })
-	f.sonda(true)
-	espera(t, "o retorno", 2*time.Second, func() bool { return f.ve(func() bool { return f.retorno != nil }) })
+	f.abreCaminho(t)
 	return s, url, l, f
+}
+
+// abreCaminho repete as sondas ate a resposta, como o programa de verdade. O prazo e o do servidor, que sem nenhuma desiste.
+func (f *fio) abreCaminho(t *testing.T) {
+	t.Helper()
+	espera(t, "o eco", semPrograma, func() bool { f.sonda(false); return f.ve(func() bool { return f.ecos > 0 }) })
+	espera(t, "o retorno", semPrograma, func() bool { f.sonda(true); return f.ve(func() bool { return f.retorno != nil }) })
 }
 
 func novoAmigo(t *testing.T, url string) *amigo {
 	t.Helper()
-	cobra, err := nack.NewGeneratorInterceptor(nack.GeneratorInterval(20 * time.Millisecond))
-	if err != nil {
-		t.Fatal(err)
-	}
 	a := &amigo{pacotes: map[int64]*rtp.Packet{}, resumos: map[uint32][32]byte{}}
 	// O programa de mentira devolve centenas de pacotes de uma vez, e o de verdade espalha: com o buffer de fabrica uma parte
 	// se perderia aqui mesmo, e o reenvio tem limite.
 	_, folgado := novoCaboRuim(t)
-	a.pc = par(t, []ajuste{folgado, func(_ *webrtc.SettingEngine, r *interceptor.Registry) { r.Add(cobra) }}, "AV1", "H265r")
+	a.pc = par(t, []ajuste{folgado, cobra(t)}, "AV1", "H265r")
 	if _, err := a.pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
 		t.Fatal(err)
 	}
-	a.pc.OnTrack(func(f *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		for {
-			p, _, err := f.ReadRTP()
-			if err != nil {
-				return
-			}
-			a.recebe(p)
-		}
-	})
+	a.pc.OnTrack(a.assiste)
 	if codigo, corpo, _ := negocia(t, a.pc, url+"/whep"); codigo != http.StatusCreated {
 		t.Fatalf("whep: %d %s", codigo, corpo)
 	}
@@ -1079,7 +1102,7 @@ func TestProgramaRepassa(t *testing.T) {
 	for _, x := range []*amigo{a, b, c} {
 		confere(t, x, f.programa)
 	}
-	if e := s.estado().Live; e.Perdidos != 0 || e.EntradaMbps == 0 {
+	if e := noEstado(s); e.Perdidos != 0 || e.EntradaMbps == 0 {
 		t.Errorf("/estado: %d perdidos, %v Mbps entrando", e.Perdidos, e.EntradaMbps)
 	}
 }
@@ -1097,23 +1120,55 @@ func TestProgramaComPerda(t *testing.T) {
 	espera(t, "o amigo conectar", 10*time.Second, func() bool { return l.conectados() == 1 })
 	f.perde.Store(50)
 	go f.transmite()
-	espera(t, "3 s de imagem", 10*time.Second, func() bool { return a.n() > 180 })
+	f.espera(t, "3 s de imagem", 10, func() bool { return a.n() > 180 })
 	confere(t, a, f.programa)
-	if e := s.estado().Live; e.Recuperados == 0 {
+	if e := noEstado(s); e.Recuperados == 0 {
 		t.Error("nada foi recuperado")
 	}
 }
 
-// Os primeiros pacotes da sessao se perdem e voltam por reenvio: a conta de perdas termina em 0, e nao negativa.
+// Os primeiros pacotes da sessao se perdem e voltam por reenvio: a conta de perdas termina em 0, e nao negativa. O relogio
+// e o do synctest: no de verdade, um PC ocupado passa dos 400 ms em que o servidor ainda cobra.
 func TestProgramaPerdeOComeco(t *testing.T) {
 	t.Parallel()
-	_, _, l, f := liveUDP(t)
-	f.perde.Store(1000)
-	go f.transmite()
-	time.Sleep(100 * time.Millisecond)
-	f.perde.Store(0)
-	espera(t, "o comeco voltar e a conta zerar", 3*time.Second, func() bool {
-		return l.seq.recuperados.Load() > 0 && l.seq.perdidos.Load() == 0
+	synctest.Test(t, func(t *testing.T) {
+		s := &servidor{cfg: config{totalMbps: 45, liveMbps: 20, maxEspectadores: 5}, desvio: &desvio{}}
+		l, k, err := s.inicia(titular{}, nil, novoID(), []netip.AddrPort{casaPC}, h265Programa, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rede := make(chan []byte, 1000)
+		defer close(rede)
+		go func() { // uma goroutine so, como a que le o socket
+			for d := range rede {
+				s.desvio.desvia(d, casaPC)
+			}
+		}()
+		perde, perdidos := false, int64(0)
+		p := &programa{agora: time.Now}
+		p.sai = func(d []byte) {
+			if perde {
+				perdidos++
+				return
+			}
+			rede <- d
+		}
+		e := l.ent.(*entradaUDP)
+		e.mu.Lock()
+		e.manda = func(d []byte, _ netip.AddrPort) { p.chega(d) }
+		e.mu.Unlock()
+		defer s.encerra("fim do teste")
+		p.usa(k)
+		p.sonda(true)
+		for i := range 60 {
+			p.ve(func() bool { perde = i < 6; return true }) // os primeiros 100 ms
+			p.imagem(12000)
+			time.Sleep(time.Second / 60)
+		}
+		synctest.Wait()
+		if v, n := l.seq.recuperados.Load(), l.seq.perdidos.Load(); v != perdidos || n != 0 {
+			t.Errorf("sumiram %d: %d recuperados, %d perdidos", perdidos, v, n)
+		}
 	})
 }
 
@@ -1128,7 +1183,7 @@ func TestProgramaBuraco(t *testing.T) {
 	time.Sleep(700 * time.Millisecond)
 	f.perde.Store(0)
 	n := a.n()
-	espera(t, "a imagem voltar", 2*time.Second, func() bool { return a.n() > n+5 })
+	f.espera(t, "a imagem voltar", 2, func() bool { return a.n() > n+5 })
 	confere(t, a, f.programa)
 }
 
@@ -1144,7 +1199,7 @@ func TestProgramaTrocaPorta(t *testing.T) {
 	_ = velha.Close()
 	f.ve(func() bool { f.retorno = nil; return true })
 	n := a.n()
-	espera(t, "imagem e retorno pela porta nova", 2*time.Second, func() bool {
+	f.espera(t, "imagem e retorno pela porta nova", 2, func() bool {
 		return a.n() > n+30 && f.ve(func() bool { return f.retorno != nil })
 	})
 	if destino(l) != f.rota() {
@@ -1189,8 +1244,33 @@ func TestProgramaAtaque(t *testing.T) {
 	if destino(l) != f.rota() {
 		t.Error("o servidor passou a responder para outro endereco")
 	}
+
+	// Quem transmite outra live tem as chaves da propria, e o sid da vizinha vai aberto no pacote: nem assim ele entra nela.
+	outra, ks, err := s.inicia(titular{"bia", ""}, nil, outraLive, nil, h265Programa, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sonda := make([]byte, tamSonda)
+	sonda[0], sonda[1] = mSonda, sondaEscolhido
+	com := func(k chaves, sid uint32) []byte {
+		k.sid = sid
+		return sela(k, gcm(k.sobe), 1<<30, sonda)
+	}
+	var kf chaves
+	f.ve(func() bool { kf = f.k; return true })
+	for _, d := range [][]byte{com(kf, ks.sid), com(ks, kf.sid), com(ks, ks.sid)} { // so a ultima vale
+		_, _ = c.Write(d)
+	}
+	e := outra.ent.(*entradaUDP)
+	espera(t, "a sonda certa chegar", 3*time.Second, func() bool { return destino(outra).IsValid() })
+	if n := e.chegou.pacotes.Load(); n != 1 {
+		t.Errorf("%d pacotes contados na outra live, e so um tinha a chave dela", n)
+	}
+	if destino(l) != f.rota() {
+		t.Error("a chave da outra live mudou o endereco desta")
+	}
 	n := a.n()
-	espera(t, "a live seguir", 2*time.Second, func() bool { return a.n() > n+30 })
+	f.espera(t, "a live seguir", 2, func() bool { return a.n() > n+30 })
 	confere(t, a, f.programa)
 }
 
@@ -1204,24 +1284,24 @@ func TestProgramaDaTchau(t *testing.T) {
 	f.manda(mTchau, 1)
 	espera(t, "a sessao sair do desvio", time.Second, func() bool { return sessoes(s) == 0 })
 	time.Sleep(200 * time.Millisecond)
-	if v := s.estado().Live; v == nil || len(v.Espectadores) != 1 || a.pc.ConnectionState() != webrtc.PeerConnectionStateConnected {
+	if v := noEstado(s); v == nil || len(v.Espectadores) != 1 || a.pc.ConnectionState() != webrtc.PeerConnectionStateConnected {
 		t.Fatal("o TCHAU derrubou a live")
 	}
 	l.ent.(*entradaUDP).bate(time.Now().Add(semPrograma - time.Second))
-	if s.estado().Live == nil {
+	if noEstado(s) == nil {
 		t.Error("a live acabou antes dos 15 s")
 	}
 	l.ent.(*entradaUDP).bate(time.Now().Add(semPrograma + time.Second))
-	if s.estado().Live != nil {
+	if noEstado(s) != nil {
 		t.Error("a live nao acabou")
 	}
 }
 
-// Uma live por vez, venha de onde vier; ao encerrar, o programa e avisado e a sessao sai do desvio.
+// No modo de teste, uma live por vez, venha de onde vier; ao encerrar, o programa e avisado e a sessao sai do desvio.
 func TestProgramaVaga(t *testing.T) {
 	t.Parallel()
 	s, url, l, f := liveUDP(t)
-	if _, _, err := s.inicia(titular{}, novoID(), nil, h265Programa); !errors.Is(err, errOcupado) {
+	if _, _, err := s.inicia(titular{}, nil, novoID(), nil, h265Programa, time.Now()); !errors.Is(err, errOcupado) {
 		t.Errorf("segunda live do programa: %v", err)
 	}
 	if codigo, _, _ := negocia(t, comVideo(t), url+"/whip"); codigo != http.StatusConflict {
@@ -1235,7 +1315,7 @@ func TestProgramaVaga(t *testing.T) {
 	if codigo, _, _ := negocia(t, comVideo(t), url+"/whip"); codigo != http.StatusCreated {
 		t.Errorf("WHIP depois de encerrar: %d", codigo)
 	}
-	if _, _, err := s.inicia(titular{}, novoID(), nil, h265Programa); !errors.Is(err, errOcupado) {
+	if _, _, err := s.inicia(titular{}, nil, novoID(), nil, h265Programa, time.Now()); !errors.Is(err, errOcupado) {
 		t.Errorf("programa com o WHIP no ar: %v", err)
 	}
 	if n := sessoes(s); n != 0 {

@@ -57,13 +57,20 @@ type pedido struct {
 type campos = map[string]any
 
 type balcao struct {
-	porta sync.Mutex // um pedido que muda a live de cada vez: um "tirar" nao passa na frente do "entrar" que ja chegou
+	portas sync.Map // conta -> *sync.Mutex (portaDe)
 
 	mu       sync.Mutex
-	ouvido   time.Time   // a ultima mensagem de quem transmite; quem confere e a vistoria (canal.go)
-	vigia    *time.Timer // o mesmo no modo de teste: encerra a live de quem parou de falar
+	vigia    *time.Timer // no modo de teste, encerra a live de quem parou de falar; com canal, quem confere e a vistoria (canal.go)
 	avisos   []campos
 	recentes ritmo
+}
+
+// portaDe deixa passar um pedido que muda a live de cada vez: um "tirar" nao passa na frente do "entrar" que ja chegou. E uma
+// por conta: o "entrar" de uma pessoa, que pode levar segundos, nao segura a live de outra, e dois PCs da mesma conta nao
+// comecam juntos.
+func (b *balcao) portaDe(conta string) *sync.Mutex {
+	m, _ := b.portas.LoadOrStore(conta, &sync.Mutex{})
+	return m.(*sync.Mutex)
 }
 
 // avisa conta a todos os canais. pares: chave, valor, chave, valor.
@@ -171,22 +178,19 @@ func (s *servidor) atende(p pedido) (campos, error) {
 	return s.despacha(titular{}, p, agora)
 }
 
-// despacha faz o que o pedido de `de` manda. A live de outro titular ele so consegue ver. Pelo canal, o pedido diz de que live
-// fala: um "encerrar" que atrasou no caminho nao pode derrubar a seguinte da mesma pessoa.
+// despacha faz o que o pedido de `de` manda, e so com a live dele. Pelo canal, o pedido diz de que live fala: um "encerrar" que
+// atrasou no caminho nao pode derrubar a seguinte da mesma pessoa.
 func (s *servidor) despacha(de titular, p pedido, agora time.Time) (campos, error) {
 	if p.Op == "estado" {
-		return s.situacao(de), nil
+		return s.situacao(de)
 	}
-	s.balcao.porta.Lock()
-	defer s.balcao.porta.Unlock()
-	l, peloCanal := s.noAr(), de != titular{}
+	porta := s.balcao.portaDe(de.conta)
+	porta.Lock()
+	defer porta.Unlock()
+	l, peloCanal := s.liveDe(de), de != titular{}
 	switch p.Op {
-	case "iniciar":
-		if l != nil && l.titular != de {
-			return campos{"op": "erro", "motivo": "ocupado", "quem": l.conta}, nil
-		}
 	case "entrar", "tirar", "encerrar":
-		if peloCanal && (l == nil || l.titular != de || l.id != p.Live) {
+		if peloCanal && (l == nil || l.id != p.Live) {
 			return nil, errSemLive
 		}
 	}
@@ -194,11 +198,13 @@ func (s *servidor) despacha(de titular, p pedido, agora time.Time) (campos, erro
 	case "iniciar":
 		return s.iniciar(de, p, agora)
 	case "entrar":
-		return s.entrar(p)
+		return s.entrar(l, p)
 	case "tirar":
-		return s.tirar(p)
+		return s.tirar(l, p)
 	case "encerrar":
-		s.encerra(fimEncerrada)
+		if l != nil {
+			l.encerra(fimEncerrada)
+		}
 		return campos{"op": "ok"}, nil
 	case "reassumir": // nao existe: o canal novo de quem transmite continua a live sem pedir nada
 		return nil, errSemLive
@@ -206,19 +212,29 @@ func (s *servidor) despacha(de titular, p pedido, agora time.Time) (campos, erro
 	return nil, errVersao
 }
 
-// situacao e a resposta do "estado". `quem`, so quando a live e de outro titular: pode ser a mesma conta, em outro PC.
-func (s *servidor) situacao(de titular) campos {
+// situacao e a resposta do "estado": a live da conta de quem pergunta, com `quem` se ela e de outro PC. A de outra conta nunca
+// aparece, nem o ID dela: o plugin 0.4.20 leria "o servidor esta com outra live" e pararia de vez a dele. Sem live e sem lugar, os
+// campos vem com errOcupado: com esse erro o 0.4.20 espera, e com um "livre" abriria o programa de captura a cada tentativa.
+func (s *servidor) situacao(de titular) (campos, error) {
 	r := campos{"op": "estado", "live": "", "max": s.cfg.maxEspectadores, "tetoKbps": int(s.cfg.liveMbps * 1000)}
-	if l := s.noAr(); l != nil {
+	l, err := s.daConta(de.conta)
+	if l != nil {
 		r["live"], r["tetoKbps"] = l.id, int(l.tetoMbps()*1000)
 		if l.titular != de {
 			r["quem"] = l.conta
 		}
 	}
-	return r
+	return r, err
 }
 
 func (s *servidor) iniciar(de titular, p pedido, agora time.Time) (campos, error) {
+	velha, err := s.daConta(de.conta)
+	if err != nil { // de novo em poeNoAr, que e quem decide
+		return nil, err
+	}
+	if velha != nil && velha.titular != de {
+		return campos{"op": "erro", "motivo": "ocupado", "quem": velha.conta}, nil
+	}
 	// tudo e conferido antes de mexer na live que esta no ar
 	if b, err := hex.DecodeString(p.Live); err != nil || len(b) != 8 {
 		return nil, errOferta
@@ -244,16 +260,15 @@ func (s *servidor) iniciar(de titular, p pedido, agora time.Time) (campos, error
 		return nil, errSemLive
 	}
 
-	s.encerra(fimAssumida) // a que esta no ar, se ha uma, e de quem pede
-	b := &s.balcao
-	b.mu.Lock()
-	b.ouvido = agora // antes de ela aparecer: a vistoria acharia o silencio da anterior
-	b.mu.Unlock()
-	l, k, err := s.inicia(de, p.Live, rotas, formato{nome: "H265", relogio: 90000, fmtp: "level-id=" + strconv.Itoa(nivel) + ";" + fmtpH265DaLive})
+	l, k, err := s.inicia(de, velha, p.Live, rotas, formato{nome: "H265", relogio: 90000, fmtp: "level-id=" + strconv.Itoa(nivel) + ";" + fmtpH265DaLive}, agora)
 	if err != nil {
 		return nil, err
 	}
+	if velha != nil { // so agora: se a nova nao entrasse, ela continuaria
+		velha.encerra(fimAssumida)
+	}
 	if s.cfg.modoTeste {
+		b := &s.balcao
 		b.mu.Lock()
 		if b.vigia != nil {
 			b.vigia.Stop()
@@ -262,7 +277,7 @@ func (s *servidor) iniciar(de titular, p pedido, agora time.Time) (campos, error
 		b.avisos = nil // os da live anterior nao podem ser lidos como desta
 		b.mu.Unlock()
 	}
-	s.avisa("mudou", "live", p.Live)
+	s.avisa("mudou", "live", "") // vai a todos os canais, e por isso sem o id
 	return campos{
 		"op": "pronto", "rotas": s.minhasRotas(), "sid": k.sid,
 		"sobe": hex.EncodeToString(k.sobe[:]), "desce": hex.EncodeToString(k.desce[:]),
@@ -285,24 +300,23 @@ func (s *servidor) minhasRotas() []string {
 	return append(rotas, net.JoinHostPort(c.Address(), strconv.Itoa(c.Port())))
 }
 
-func (s *servidor) entrar(p pedido) (campos, error) {
+func (s *servidor) entrar(l *live, p pedido) (campos, error) {
 	if p.Amigo == "" || len(p.Amigo) > maxAmigo || len(p.Quem) > maxAmigo || len(p.Oferta) > maxOfertaAmigo ||
 		strings.Count(p.Oferta, "a=candidate:") > maxCandidatosAmigo ||
 		!strings.Contains(p.Oferta, "m=video ") { // sem video nenhum o defeito e da oferta, nao do codec do amigo
 		return nil, errOferta
 	}
-	_, resposta, err := s.entra(p.Oferta, identidade{amigo: p.Amigo, quem: p.Quem, impressao: impressao(p.Oferta)})
+	_, resposta, err := s.entra(l, p.Oferta, identidade{amigo: p.Amigo, quem: p.Quem, impressao: impressao(p.Oferta)})
 	if err != nil {
 		return nil, err
 	}
 	return campos{"op": "entrou", "amigo": p.Amigo, "resposta": resposta}, nil
 }
 
-func (s *servidor) tirar(p pedido) (campos, error) {
+func (s *servidor) tirar(l *live, p pedido) (campos, error) {
 	if p.Amigo == "" {
 		return nil, errOferta
 	}
-	l := s.noAr()
 	if l == nil {
 		return nil, errSemLive
 	}
