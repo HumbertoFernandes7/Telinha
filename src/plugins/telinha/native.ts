@@ -444,9 +444,9 @@ export function sendLive(_: IpcMainInvokeEvent, id: number, cmd: LiveCommand): b
     return sendLiveMain(id, cmd);
 }
 
-/** Sem `id`: para qualquer um, mesmo ainda abrindo. */
-export function stopLive(_: IpcMainInvokeEvent, id?: number): void {
-    stopLiveMain(typeof id === "number" ? id : undefined);
+/** Sem `id`: para qualquer um, mesmo ainda abrindo. Cumpre quando ele saiu. */
+export function stopLive(_: IpcMainInvokeEvent, id?: number): Promise<void> {
+    return stopLiveMain(typeof id === "number" ? id : undefined);
 }
 
 /** So no build de teste: uma mensagem ao servidor da live, pelo tunel em 127.0.0.1. */

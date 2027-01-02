@@ -338,10 +338,11 @@ export function sendLiveMain(id: number, cmd: LiveCommand): boolean {
     return writeLine(current, line);
 }
 
-/** Encerra o programa (`id` omitido = qualquer um, mesmo ainda abrindo). Seguro de chamar a qualquer momento. */
-export function stopLiveMain(id?: number) {
+/** Encerra o programa (`id` omitido = qualquer um, mesmo ainda abrindo). Seguro de chamar a qualquer momento. Cumpre quando ele saiu. */
+export function stopLiveMain(id?: number): Promise<void> {
     if (id === undefined) turn++;
     if (current && (id === undefined || current.id === id)) close(current, "a live foi parada");
+    return leaving;
 }
 
 /**

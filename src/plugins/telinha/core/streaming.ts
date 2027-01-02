@@ -37,6 +37,7 @@ import {
     whyNoGpuSendHere, whyNoHwOnlyHere
 } from "./codec";
 import { blockOf, captureTrackOf, getPc, type LocalCapture, type PeerEntry, peerLabel, publish, rt, setLastError } from "./context";
+import { type DirectProgram, openDirectProgram } from "./directProgram";
 import { type EvenTrack, firstFrameSize, type FrameSize, startEvenTrack } from "./evenTrack";
 import { DUAL_GPU_BAR_SUFFIX } from "./gpuAdapters";
 import { discordHwAccelSetting } from "./hwAccel";
@@ -47,6 +48,7 @@ import { errorText, log, logThrottled, notePrivateTitle } from "./log";
 import { getNative, type TelinhaNative } from "./nativeApi";
 import { containedCount, containPeerConnection, isContained, renegotiate, type SendPlan } from "./peerConnection";
 import { me, sendPresence } from "./presence";
+import { noteLivePath } from "./programCapture";
 import { CaptureMonitor } from "./quality/captureMonitor";
 import { isQuality, QUALITIES, RESOLUTION_WIDTH, sourceSizeNote } from "./quality/choice";
 import { QualityController } from "./quality/controller";
@@ -459,6 +461,60 @@ async function recheckChromiumAudio(native: TelinhaNative, stream: MediaStream, 
     return true;
 }
 
+/** O programa da live troca a imagem dos envios, ou acabou com a live (server/live.ts, directProgram.ts). */
+const programHooks = (kind: "screen" | "window") => ({
+    images: (even: EvenTrack | null) => useProgramImages(rt.local!, even),
+    ended(reason: string, text: string | null) {
+        stopStreaming(reason);
+        setLastError(text ?? captureEndedText(kind)?.message ?? CAPTURE_ENDED_TEXT);
+    }
+});
+
+/** A captura do Chromium (getDisplayMedia), com o som que vem junto com ela. */
+async function captureWithChromium(native: TelinhaNative, source: CaptureSource, quality: Quality, wantAudio: boolean, wantScreenAudio: boolean, helperName: string) {
+    const profile = QUALITY[quality];
+    // Nada de await longo entre o clique e o getDisplayMedia: a busca do PID para o audio roda no
+    // main em paralelo e o handler espera por ela (ver native.ts). Tela inteira com audio: a pergunta do som pelo
+    // Chromium vai junto com o preparo (um so vai-e-volta de IPC); o main refaz a mesma trava no preparo e so entrega
+    // o loopbackWithoutChrome se ela passar, e o handler so da audio se o getDisplayMedia pedir (so pedimos se passou)
+    const [chromium] = await Promise.all([
+        wantScreenAudio && !isPipeWireSource(source.id) ? chromiumScreenAudio(native) : null,
+        native.prepareDisplayMedia(source.id, source.name, wantAudio || wantScreenAudio)
+    ]);
+    // tela inteira: o audio pelo Chromium do Discord (loopbackWithoutChrome) ou, sem ele, pelo telinha-audio.exe
+    const screenViaChromium = wantScreenAudio && chromium?.available === true;
+    const audioPath = !(wantAudio || wantScreenAudio) ? " sem áudio"
+        : wantAudio ? " com áudio" : screenViaChromium ? " com áudio pelo Chromium do Discord" : ` com áudio ${helperName}`;
+    log.info(`Iniciando transmissão: ${source.id.startsWith("screen:") ? "tela" : "janela"} "${source.name}" em ${quality}${audioPath}`);
+    if (wantScreenAudio && chromium && !screenViaChromium) log.info(`Som da tela pelo Chromium indisponível: ${chromium.reason}`);
+
+    let stream: MediaStream;
+    let handlerCalled: boolean | null = null;
+    try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+            video: {
+                width: { ideal: profile.width, max: profile.width },
+                height: { ideal: profile.height, max: profile.height },
+                frameRate: { ideal: profile.fps, max: profile.fps }
+            },
+            audio: wantAudio || screenViaChromium ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false
+        });
+    } catch (e) {
+        const report = await native.finishDisplayMedia().catch(() => null);
+        handlerCalled = report ? report.handlerCalled : false;
+        if (report?.error) log.warn("Handler de captura: " + report.error);
+        throw new Error(captureErrorMessage(e, handlerCalled));
+    }
+
+    const report = await native.finishDisplayMedia().catch(() => null);
+    const [video] = stream.getVideoTracks();
+    if (!video) {
+        stream.getTracks().forEach(t => t.stop());
+        throw new Error("A captura veio sem vídeo.");
+    }
+    return { stream, video, report, screenViaChromium };
+}
+
 const HWACCEL_OFF_TEXT = "A aceleração de hardware do Discord está desligada: sem ela, o Telinha não transmite. Ligue em Configurações > Avançado > Aceleração de hardware (o Discord reinicia).";
 
 export async function startStreaming(opts: StreamOptions): Promise<void> {
@@ -504,6 +560,8 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
     noteStreamStarting(true);
     /** o acerto do tamanho dos quadros desta captura (core/evenTrack.ts); ate o rt.local ser dela, um erro para ele no catch */
     let even: EvenTrack | null = null;
+    /** a captura desta live e a do programa; null = a do Chromium */
+    let program: DirectProgram | null = null;
 
     try {
         const native = getNative();
@@ -516,71 +574,68 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
             return;
         }
 
-        // Nada de await longo entre o clique e o getDisplayMedia: a busca do PID para o audio roda no
-        // main em paralelo e o handler espera por ela (ver native.ts). Tela inteira com audio: a pergunta do som pelo
-        // Chromium vai junto com o preparo (um so vai-e-volta de IPC); o main refaz a mesma trava no preparo e so entrega
-        // o loopbackWithoutChrome se ela passar, e o handler so da audio se o getDisplayMedia pedir (so pedimos se passou)
-        const [chromium] = await Promise.all([
-            wantScreenAudio && !pipeWire ? chromiumScreenAudio(native) : null,
-            native.prepareDisplayMedia(source.id, source.name, wantAudio || wantScreenAudio)
-        ]);
-        // tela inteira: o audio pelo Chromium do Discord (loopbackWithoutChrome) ou, sem ele, pelo telinha-audio.exe
-        const screenViaChromium = wantScreenAudio && chromium?.available === true;
+        /**
+         * Trocando: o que impede a troca agora. De novo, antes do audio da tela (que toma o lugar do audio no ar: screenAudio.ts →
+         * superseded): um espectador pode ter entrado durante a captura (o envio H.264 dele ainda nao mandou nada), ou a placa travou
+         * nesse meio tempo (noGpuSendText: a captura nova recusaria todo mundo). Desiste sem mexer na captura no ar: so a nova
+         * para. Daqui ate a troca, quem pede para assistir espera (deferredJoins) e recebe a captura nova: nada novo comeca no envio
+         * que o stopCapture vai desmontar
+         */
+        const swapBlock = () => {
+            if (!onAir) return null;
+            const late = recaptureLock(qualityLockOf(onAir), onAir.source.id === source.id) ?? noGpuSendText();
+            if (!late) deferredJoins ??= new Set();
+            return late;
+        };
+        let late: string | null | undefined;
+        let audioCutText: string | null = null;
+        const openScreenAudio = async (sourceId?: string) => (await startScreenAudioCapture({
+            sourceId,
+            onEnded: reason => {
+                // ainda antes de ir ao ar: o aviso e repetido depois que o rt.lastError e limpo, como o do corte
+                audioCutText = `A transmissão continua, mas sem áudio: ${reason}.`;
+                setLastError(audioCutText);
+            }
+        })).track;
+
+        // desligada, nem uma espera a mais entre o clique e o getDisplayMedia
+        if (settings.store.programCapture || onAir?.program) {
+            const opened = await openDirectProgram(source, opts.quality, {
+                openSound: opts.withAudio ? async image => {
+                    // trocando, ele cala o som que esta no ar: so com a imagem pronta
+                    if (onAir) await image;
+                    late = swapBlock();
+                    return late ? null : openScreenAudio(source.id);
+                } : undefined,
+                before: onAir?.program
+            }, programHooks(kind));
+            if (typeof opened === "string") {
+                late = undefined;
+                audioCutText = null;
+                noteLivePath(`direta, com a captura do Chromium (${opened})`);
+            } else {
+                program = opened;
+                log.info(`Iniciando transmissão: ${kind === "screen" ? "tela" : "janela"} "${source.name}" em ${opts.quality} ${opts.withAudio ? "com" : "sem"} áudio, pelo programa do Telinha`);
+                noteLivePath(`direta, com a imagem do programa (${program.describe()})`);
+            }
+        }
+
         const helperName = pipeWire ? "pelo PipeWire" : "pelo ajudante telinha-audio.exe";
-        const audioPath = !(wantAudio || wantScreenAudio) ? " sem áudio"
-            : wantAudio ? " com áudio" : screenViaChromium ? " com áudio pelo Chromium do Discord" : ` com áudio ${helperName}`;
-        log.info(`Iniciando transmissão: ${kind === "screen" ? "tela" : "janela"} "${source.name}" em ${opts.quality}${audioPath}`);
-        if (wantScreenAudio && chromium && !screenViaChromium) log.info(`Som da tela pelo Chromium indisponível: ${chromium.reason}`);
-
-        let stream: MediaStream;
-        let handlerCalled: boolean | null = null;
-        try {
-            stream = await navigator.mediaDevices.getDisplayMedia({
-                video: {
-                    width: { ideal: profile.width, max: profile.width },
-                    height: { ideal: profile.height, max: profile.height },
-                    frameRate: { ideal: profile.fps, max: profile.fps }
-                },
-                audio: wantAudio || screenViaChromium ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false
-            });
-        } catch (e) {
-            const report = await native.finishDisplayMedia().catch(() => null);
-            handlerCalled = report ? report.handlerCalled : false;
-            if (report?.error) log.warn("Handler de captura: " + report.error);
-            throw new Error(captureErrorMessage(e, handlerCalled));
-        }
-
-        const report = await native.finishDisplayMedia().catch(() => null);
-        const [video] = stream.getVideoTracks();
-        if (!video) {
-            stream.getTracks().forEach(t => t.stop());
-            throw new Error("A captura veio sem vídeo.");
-        }
-        // de novo, antes do audio da tela (que toma o lugar do audio no ar: screenAudio.ts → superseded): um espectador
-        // pode ter entrado durante o getDisplayMedia (o envio H.264 dele ainda nao mandou nada), ou a placa travou nesse meio
-        // tempo (noGpuSendText: a captura nova recusaria todo mundo). Desiste sem mexer na captura no ar: so a nova para. Daqui
-        // ate a troca, quem pede para assistir espera (deferredJoins) e recebe a captura nova: nada novo comeca no envio que o
-        // stopCapture vai desmontar
-        const late = onAir && (recaptureLock(qualityLockOf(onAir), onAir.source.id === source.id) ?? noGpuSendText());
+        const captured = program ? null : await captureWithChromium(native, source, opts.quality, wantAudio, wantScreenAudio, helperName);
+        const stream = captured?.stream ?? new MediaStream(program!.sound ? [program!.sound] : []);
+        const video = captured?.video ?? program!.even.track;
+        const screenViaChromium = captured?.screenViaChromium === true;
+        if (late === undefined) late = swapBlock();
         if (late) {
             stream.getTracks().forEach(t => t.stop());
             throw new Error(late);
         }
-        if (onAir) deferredJoins = new Set();
         // o som pelo Chromium: a trava de novo agora que a captura abriu (se o servico de audio subiu num Utility so agora, a
         // voz da call vazaria na live); reprovou = tira a faixa e segue so com video
-        let audioCutText: string | null = null;
         if (screenViaChromium && await recheckChromiumAudio(native, stream, () => true, "logo depois da captura abrir")) audioCutText = CHROMIUM_AUDIO_CUT_TEXT;
-        if (wantScreenAudio && !screenViaChromium) {
+        if (captured && wantScreenAudio && !screenViaChromium) {
             try {
-                const screenAudio = await startScreenAudioCapture({
-                    onEnded: reason => {
-                        // ainda antes de ir ao ar: o aviso e repetido depois que o rt.lastError e limpo, como o do corte
-                        audioCutText = `A transmissão continua, mas sem áudio: ${reason}.`;
-                        setLastError(audioCutText);
-                    }
-                });
-                stream.addTrack(screenAudio.track);
+                stream.addTrack(await openScreenAudio());
             } catch (e) {
                 log.warn(`${e instanceof Error ? e.message : String(e)} Transmitindo a tela sem áudio.`);
                 // o exe foi barrado (Smart App Control/antivirus) ou nao existe: fica registrado em screenAudioHelperBlock()
@@ -594,7 +649,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         // captura pela placa de video: a copia na hora (cada quadro copiado na chegada para uma textura nossa antes dos
         // envios, o "mini rollback", core/captureCopy.ts) esta desligada de fabrica desde a 0.3.8 (COPY_ON_ARRIVAL):
         // os envios usam a captura direto. Ligada (so em teste) e indisponivel: null, tambem direto
-        const texture = textureCaptureActive();
+        const texture = !program && textureCaptureActive();
         // com a textura, a janela chega no tamanho exato dela, e o encoder H.265 da placa nao aceita impar: os envios usam a
         // faixa completada com preto (core/evenTrack.ts), seja qual for o codec (quem entra depois pode ir em outro). Tela: so
         // quando e impar ou pode ficar (screenGoesDirect). null (nao ligou, ja logou; com o PC carregado o Worker pode passar
@@ -609,6 +664,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         // segue em 1280x720, e ainda pode ficar impar). Conta o menor dos dois
         const before = onAir?.source.id === source.id ? onAir.limit : undefined;
         const limit = before && before.height < profile.height ? before : { width: profile.width, height: profile.height };
+        even = program?.even ?? null;
         if (texture) {
             const { width = 0, height = 0 } = real ?? video.getSettings();
             const odd = oddSize(width, height);
@@ -637,11 +693,11 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         video.contentHint = "motion";
         if (made) made.contentHint = "motion";
         if (audio) audio.contentHint = "music";
-        if (wantAudio) log.info(`Áudio: ${audio ? "capturando" : "sem faixa de áudio"} — ${report?.audio?.reason ?? "sem decisão do handler"}`);
+        if (captured && wantAudio) log.info(`Áudio: ${audio ? "capturando" : "sem faixa de áudio"} — ${captured.report?.audio?.reason ?? "sem decisão do handler"}`);
         else if (screenViaChromium) {
             log.info(audio
                 ? "Áudio da tela: pelo Chromium do Discord (sem o Discord)"
-                : `Áudio da tela: o Chromium do Discord não entregou faixa de áudio; transmitindo a tela sem áudio — ${report?.audio?.reason ?? "sem decisão do handler"}`);
+                : `Áudio da tela: o Chromium do Discord não entregou faixa de áudio; transmitindo a tela sem áudio — ${captured!.report?.audio?.reason ?? "sem decisão do handler"}`);
         } else if (wantScreenAudio) log.info(`Áudio da tela: ${audio ? `${helperName} (o PC sem o Discord)` : "sem faixa de áudio"}`);
 
         // numa tela o getSettings() ainda pode dizer o tamanho pedido: aparece o do 1o quadro
@@ -665,7 +721,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         if (previous) stopCapture(previous, "trocando de fonte");
 
         const local: LocalCapture = {
-            stream: made ? new MediaStream([made, ...stream.getAudioTracks()]) : stream, captureTrack: video, copy, even, onlyVp9, limit,
+            stream: made ? new MediaStream([made, ...stream.getAudioTracks()]) : stream, ...(program ? { program } : { captureTrack: video, limit }), copy, even, onlyVp9,
             source: { ...source }, quality: opts.quality, info, startedAt: Date.now(), viewers: new Set(),
             access: access.access, password: access.password
         };
@@ -694,7 +750,8 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
             if (extras?.local === local) checkCaptureSize(extras);
         });
 
-        video.addEventListener("ended", () => {
+        // o fim da captura pelo programa quem diz e ele (programHooks)
+        captured?.video.addEventListener("ended", () => {
             if (rt.local !== local) return;
             // com a "Captura pela placa de vídeo" valendo, a placa de video que reinicia tambem encerra a captura (core/captureBoost.ts)
             const gpu = captureEndedText(kind);
@@ -708,7 +765,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         const sizeNote = sourceSizeNote(local.quality, kind, info.height, info.width);
         if (sizeNote) log.info(sizeNote);
         // o modo da captura (live com jogo pesado, core/captureBoost.ts): para comparar com e sem pelo "fonte N" do envio
-        noteCaptureStarted();
+        noteCaptureStarted(!!program);
         // o peso da live (placa de video e processador do Discord e do jogo, core/liveWeight.ts): so mede
         void startLiveWeight(local.source.id);
         sendPresence();
@@ -719,7 +776,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         publish();
         // o acerto morreu no meio: NUNCA de volta para a faixa original (um quadro impar para o H.265 e derruba o Discord). Por
         // ultimo porque, se ele ja morreu, a chamada vem na hora
-        even?.onFail(() => {
+        if (!program) even?.onFail(() => {
             if (rt.local !== local) return;
             stopStreaming("o acerto do tamanho dos quadros parou");
             setLastError(EVEN_FAILED_TEXT);
@@ -727,6 +784,9 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
     } catch (e) {
         // o rt.local ainda nao e desta captura: o stopCapture nunca vai parar o acerto dela
         if (even && rt.local?.even !== even) even.stop();
+        if (program && rt.local?.program !== program) void program.shut();
+        // a live que ficou no ar: o programa dela tinha fechado para dar lugar a captura nova
+        if (onAir && rt.local === onAir) void onAir.program?.reopen();
         const msg = e instanceof Error ? e.message : String(e);
         log.error("Não foi possível transmitir: " + msg);
         setLastError(msg);
@@ -751,6 +811,7 @@ async function startServerLive(source: CaptureSource, kind: "screen" | "window",
                 const local: LocalCapture = { ...started, qualityLock: QUALITY_LOCK_SERVER, ...(chosenAccess ?? { access: "all", password: null }) };
                 rt.local = local;
                 setLastError(notice);
+                noteLivePath("pelo servidor");
                 const { info } = local;
                 log.info(`Transmitindo ${info.width}x${info.height} @ ${info.fps} fps${info.hasAudio ? " com áudio" : ""} pelo servidor · quem pode assistir: ${ACCESS_LABEL[local.access]}`);
                 sendPresence();
@@ -758,12 +819,8 @@ async function startServerLive(source: CaptureSource, kind: "screen" | "window",
             },
             reply,
             remove: removeFrom,
-            images: even => useProgramImages(rt.local!, even),
             direct: sendDirectFromServer,
-            ended(reason, text) {
-                stopStreaming(reason);
-                setLastError(text ?? captureEndedText(kind)?.message ?? CAPTURE_ENDED_TEXT);
-            }
+            ...programHooks(kind)
         });
     } finally {
         serverStart = null;
@@ -930,8 +987,8 @@ function swapVideo(local: LocalCapture, from: MediaStreamTrack, to: MediaStreamT
 
 /**
  * Live pelo servidor com gente que nao coube nele (server/live.ts → goDirect): a imagem do programa vira a captura dos envios
- * diretos, com a qualidade automatica e os vigias de sempre. Outra faixa no meio = a anterior parou, e ela entra nos mesmos
- * envios. null = ninguem mais recebe direto.
+ * diretos, com a qualidade automatica e os vigias de sempre. Outra faixa no meio (tambem na live direta: directProgram.ts) = a
+ * anterior parou, e ela entra nos mesmos envios. null = ninguem mais recebe direto.
  */
 function useProgramImages(local: LocalCapture, even: EvenTrack | null) {
     const before = local.even;
@@ -1003,6 +1060,7 @@ function stopCapture(local: LocalCapture, reason: string) {
     local.stream.getTracks().forEach(t => t.stop());
     local.copy?.stop();
     local.even?.stop();
+    void local.program?.shut();
     local.captureTrack?.stop();
     // a senha vale so para esta captura (trocando de fonte, a nova ja recebeu uma copia)
     local.password = null;
@@ -2423,7 +2481,7 @@ const MAX_OTHERS = 8;
 /** O que esta em volta de um envio na hora em que ele para (sendTrace.ts): de onde vem a imagem dele e os outros envios. So leitura. */
 function traceAround(peerId: PeerId, local: LocalCapture): string {
     const { width, height } = captureSizeOf(local);
-    const feed = local.even ? "faixa corrigida" : local.copy ? "cópia na hora" : "captura direta";
+    const feed = local.even ? local.captureTrack ? "faixa corrigida" : "imagem do programa" : local.copy ? "cópia na hora" : "captura direta";
     const active = [...local.viewers].flatMap(id => {
         const s = sends.get(id);
         return s ? [{ id, s }] : [];

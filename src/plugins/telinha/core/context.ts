@@ -13,6 +13,7 @@ import type {
 import type { MessageAction, Room } from "trystero";
 
 import type { CaptureCopy } from "./captureCopy";
+import type { DirectProgram } from "./directProgram";
 import type { EvenTrack } from "./evenTrack";
 import { isIdentityConfigured } from "./identity/config";
 import type { PeerIdentity } from "./identity/policy";
@@ -112,6 +113,8 @@ export interface LocalCapture {
     password: string | null;
     /** live pelo servidor; ausente = direta */
     server?: ServerLive;
+    /** live direta com a imagem do programa (`even`, sem `captureTrack`); ausente = a captura do Chromium */
+    program?: DirectProgram;
 }
 
 export interface ViewerEntry {

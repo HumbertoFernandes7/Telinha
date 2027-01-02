@@ -19,6 +19,8 @@ const AMD_TEXT = "placa de vídeo AMD, ainda não testada";
 
 /** o que esta partida do Discord ja mostrou que nao serve */
 let refused: string | null = null;
+/** por onde foi a ultima live, e por que */
+let lastPath = "nenhuma live nesta partida";
 
 /** Por que a captura pelo programa nao serve agora; null = serve. Consultada uma vez por transmissao. Nunca rejeita. */
 export async function programCaptureProblem(): Promise<string | null> {
@@ -42,7 +44,20 @@ export function programGpuServes(gpu: string): boolean {
     return false;
 }
 
+/** Por onde a live foi, e por que: uma linha no log e no diagnostico. */
+export function noteLivePath(path: string) {
+    if (!settings.store.programCapture) return;
+    lastPath = path;
+    log.info(`Captura pelo programa: live ${path}`);
+}
+
+/** Para o "Copiar diagnóstico"; null = desligada. */
+export function programCaptureDiagnostics(): string | null {
+    return settings.store.programCapture ? `captura pelo programa: ligada; última live: ${lastPath}` : null;
+}
+
 /** So para testes. */
 export function resetProgramCaptureForTests() {
     refused = null;
+    lastPath = "nenhuma live nesta partida";
 }

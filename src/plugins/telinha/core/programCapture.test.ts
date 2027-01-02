@@ -16,7 +16,7 @@ import { settings } from "@plugins/telinha/settings";
 import { installNative, type NativeEnv } from "@test/fakes/native";
 import { pluginSettings } from "@test/fakes/vencord";
 
-import { programCaptureProblem, programGpuServes, refuseProgramCapture, resetProgramCaptureForTests } from "./programCapture";
+import { noteLivePath, programCaptureDiagnostics, programCaptureProblem, programGpuServes, refuseProgramCapture, resetProgramCaptureForTests } from "./programCapture";
 import type { PageImages } from "./server/types";
 
 const AMD = "placa de vídeo AMD, ainda não testada";
@@ -70,4 +70,14 @@ test("placa AMD: pelo ambiente, e pelo nome da que o programa abriu, que vale at
         assert.equal(programGpuServes(gpu), false, gpu);
         assert.equal(await programCaptureProblem(), AMD);
     }
+});
+
+test("o diagnostico diz por onde foi a ultima live; desligada, nem existe", () => {
+    assert.equal(programCaptureDiagnostics(), "captura pelo programa: ligada; última live: nenhuma live nesta partida");
+    noteLivePath("pelo servidor");
+    pluginSettings.load({});
+    noteLivePath("direta");
+    assert.equal(programCaptureDiagnostics(), null);
+    pluginSettings.load({ programCapture: true });
+    assert.equal(programCaptureDiagnostics(), "captura pelo programa: ligada; última live: pelo servidor");
 });

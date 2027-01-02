@@ -245,6 +245,20 @@ describe("um por vez", () => {
         old.proc.exit(0);
     });
 
+    test("parar cumpre quando o programa saiu: a captura do Chromium so entra com ele fechado", async t => {
+        const { spawned } = liveHost(t);
+        for (const byId of [true, false]) {
+            const { proc, id } = await startReady(spawned);
+            let left = false;
+            const stopping = stopLiveMain(byId ? id : undefined).then(() => void (left = true));
+            await flushPromises();
+            assert.equal(left, false, "ele ainda esta saindo");
+            proc.exit(0);
+            await stopping;
+        }
+        await stopLiveMain();
+    });
+
     test("parar pelo id so para aquele; parar de novo nao faz nada", async t => {
         const { spawned } = liveHost(t);
         const { proc, id } = await startReady(spawned);

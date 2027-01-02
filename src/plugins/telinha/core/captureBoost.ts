@@ -33,6 +33,7 @@ import { pendingRealtimeStop, realtimeTestActive, recoverDiscordGpuBoost, startR
 import { evenTrackDiagnostics } from "./evenTrack";
 import { errorText, log } from "./log";
 import { getNativeOrNull } from "./nativeApi";
+import { programCaptureDiagnostics } from "./programCapture";
 import { programTrackDiagnostics } from "./programTrack";
 
 const GPU_CAPTURE = "Captura pela placa de vídeo";
@@ -438,9 +439,10 @@ export function captureEndedText(kind: "screen" | "window"): { log: string; mess
 /**
  * Uma transmissao acabou de comecar (core/streaming.ts): a linha do modo da captura e da prioridade, para comparar com e
  * sem; com a opcao ligada, pede a prioridade alta (a resposta vem numa linha logo depois). Trocar de fonte no ar mantem.
+ * `byProgram`: a captura e a do programa (core/directProgram.ts), e o modo do Chromium nao diz nada dela.
  */
-export function noteCaptureStarted(): void {
-    log.info(`Modo da captura: ${captureModeText(gpuCapture)} · prioridade na placa de vídeo: ${priorityModeText()}`);
+export function noteCaptureStarted(byProgram = false): void {
+    log.info(`Modo da captura: ${byProgram ? "pelo programa do Telinha" : captureModeText(gpuCapture)} · prioridade na placa de vídeo: ${priorityModeText()}`);
     if (gpuPriorityOn() && hasPriorityNative() && !priorityActive) void raisePriority();
 }
 
@@ -465,7 +467,7 @@ export function captureBoostNeedsRestart(): boolean {
 export function captureBoostDiagnostics(): string {
     try {
         const capture = [gpuCaptureDiagnostics(gpuCapture), evenTrackDiagnostics(), captureCopyDiagnostics()].filter(Boolean).join("; ");
-        return [capture, programTrackDiagnostics(), gpuPriorityDiagnostics()].filter(Boolean).join("\n");
+        return [capture, programCaptureDiagnostics(), programTrackDiagnostics(), gpuPriorityDiagnostics()].filter(Boolean).join("\n");
     } catch (e) {
         return `captura pela placa de vídeo: diagnóstico indisponível (${e instanceof Error ? e.message : String(e)})`;
     }
