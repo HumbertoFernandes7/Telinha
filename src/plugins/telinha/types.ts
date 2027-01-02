@@ -154,6 +154,8 @@ export interface StreamOptions {
      * servidor foi o escolhido e esta cheio: vai direto
      */
     via?: "direct" | "server" | "full";
+    /** performance.now() do clique, se algo esperou entre ele e a chamada; ausente = agora */
+    clickedAt?: number;
 }
 
 export type ViewerStatus = "connecting" | "waiting-first-frame" | "playing" | "ended" | "error";

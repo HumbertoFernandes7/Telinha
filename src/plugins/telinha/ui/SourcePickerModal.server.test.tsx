@@ -433,6 +433,16 @@ describe("Enviar por", () => {
             assert.equal(settings.store.liveServerInfo.via, "server");
         });
 
+        test("a espera pela resposta conta no prazo do programa: a hora que vai e a do clique", async t => {
+            const modal = await openPicker();
+            let now = 50_000;
+            t.mock.method(performance, "now", () => now);
+            await transmit(modal);
+            now += 2500;
+            await answer(busy(FRIEND_ID));
+            assert.deepEqual(started.map(o => o.clickedAt), [50_000]);
+        });
+
         test("esvaziou com a tela aberta: volta a ser pelo servidor; \"Atualizar lista\" tambem pergunta", async () => {
             const modal = await openPicker();
             await answer(busy(FRIEND_ID));

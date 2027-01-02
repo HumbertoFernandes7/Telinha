@@ -225,6 +225,7 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
     };
 
     const start = async (source = selected) => {
+        const clickedAt = performance.now();
         if (!source || starting) return;
         const blocked = lockFor(source);
         if (blocked) {
@@ -252,7 +253,8 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
                 quality: qualityOf(resolution, fps),
                 withAudio: audio && ((source.kind !== "screen" && !isPipeWireSource(source.id)) || screenAudioReady),
                 ...(switching ? {} : { access, ...(access === "password" ? { password } : {}) }),
-                ...(shownVia === "server" ? { via: byServer ? "server" : "full" } : {})
+                ...(shownVia === "server" ? { via: byServer ? "server" : "full" } : {}),
+                clickedAt
             });
             serverStarting.current = false;
             // lembrada so quando da para escolher: com o servidor ocupado ou mudo, o "Direto" nao foi escolha

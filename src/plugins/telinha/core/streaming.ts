@@ -524,7 +524,7 @@ const HWACCEL_OFF_TEXT = "A aceleração de hardware do Discord está desligada:
 
 /** Devolve por onde ela foi: com o servidor cheio, nem sempre pelo que foi pedido. */
 export async function startStreaming(opts: StreamOptions): Promise<"server" | "direct"> {
-    const clickedAt = performance.now();
+    const clickedAt = opts?.clickedAt ?? performance.now();
     if (starting) {
         // vai para lastError como as outras recusas (a barra e o seletor de fonte mostram o motivo); a partida em curso o limpa ao terminar
         const msg = "A transmissão já está sendo iniciada.";

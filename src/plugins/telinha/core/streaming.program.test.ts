@@ -998,6 +998,20 @@ describe("a live direta pelo programa", () => {
         });
     }
 
+    for (const waited of [2, 3]) {
+        test(`o seletor esperou ${waited} s pela resposta do servidor antes de comecar: os 3 s contam do clique`, async () => {
+            program.opening = [];
+            const starting = startStreaming(screenOptions({ via: "full", clickedAt: performance.now() - waited * 1000 }));
+            await turns(20);
+            assert.deepEqual(order, waited < 3 ? ["abre 5"] : ["Chromium"]);
+            if (waited < 3) await seconds(rig);
+            await turns(20);
+            assert.equal(order.at(-1), "Chromium");
+            await starting;
+            assert.match(pathLines().at(-1)!, waited < 3 ? /\(não abriu em 3 s\)$/ : /\(já passaram 3 s do clique\)$/);
+        });
+    }
+
     test("conta nao liberada, servidor fora do ar, ou a opcao desligada: o erro de hoje, e nada captura", async () => {
         for (const [reason, on] of [["naoLiberado", true], ["fora", true], ["ocupado", false], ["cheio", false]] as const) {
             pluginSettings.set("programCapture", on);
