@@ -62,13 +62,14 @@ export class FakeProgram {
 
     natives() {
         return {
-            startLive: async (opts: unknown) => {
+            startLive: async (opts: { server?: boolean; }) => {
                 this.started.push(opts);
                 this.id++;
                 this.queue = [];
                 this.over = false;
                 const result = await this.startImpl();
-                if (this.opening) this.say(...this.opening);
+                // so com as imagens, ele nao fala com servidor nenhum
+                if (this.opening) this.say(...this.opening.filter(e => e.ev !== "routes" || opts.server !== false));
                 else this.die();
                 return result;
             },

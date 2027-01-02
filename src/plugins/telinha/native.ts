@@ -435,7 +435,7 @@ export function readLive(_: IpcMainInvokeEvent, id: number, maxWaitMs: number): 
     return readLiveMain(id, maxWaitMs);
 }
 
-/** A espera entre as tentativas de reconectar, com nenhum programa aberto para ler. */
+/** A espera entre as tentativas de reconectar: sem programa aberto, nao ha leitura que sirva de relogio. */
 export function waitLive(_: IpcMainInvokeEvent, ms: number): Promise<void> {
     return waitLiveMain(ms);
 }

@@ -14,6 +14,10 @@
 //
 // Caiu no ar (o servidor reiniciou ou sumiu, ou o programa morreu): reconecta (ProgramLive.reopen). Abre tudo de novo com o
 // mesmo `live`; a presenca, o som e a lista de quem assiste ficam como estao.
+//
+// Com a "Captura pelo programa do Telinha", quem nao cabe no servidor recebe direto deste PC, com a imagem do mesmo programa
+// (goDirect). O servidor caiu: um programa so com as imagens atende essas pessoas ate ele voltar (openImages); nao voltou, a live
+// segue assim para todos (loseServer).
 
 import { ScreenAudioHelperError, startScreenAudioCapture } from "@plugins/telinha/core/audio/screenAudio";
 import { type LocalCapture, peerLabel, publish, rt, setLastError } from "@plugins/telinha/core/context";
@@ -32,7 +36,7 @@ import type { CaptureSource, PeerId, Quality } from "@plugins/telinha/types";
 import { openServerLink, programProblem, SERVER_START_ERRORS, serverSendSupported, serverStartError } from "./availability";
 import { PROJECT_SERVER } from "./flags";
 import { SERVER_KBPS } from "./rates";
-import { LIVE_HELPER, type LiveEvent, ServerError, type ServerLink, type ServerLive, type ServerMotivo, type ServerNotice, type ServerOffer, type ServerReply } from "./types";
+import { LIVE_HELPER, type LiveEvent, ServerError, type ServerLink, type ServerLive, type ServerMotivo, type ServerNotice, type ServerOffer, type ServerReply, type StartLiveOptions } from "./types";
 import { setServerHandlers } from "./wire";
 
 /** de abrir o programa ate desistir */
@@ -53,6 +57,8 @@ const SLOW_ENCODE_MS = 16;
 /** reconectando: por quanto tempo insiste, e a espera depois de cada tentativa (a ultima se repete) */
 const REOPEN_MS = 120_000;
 const REOPEN_WAIT_MS = [1000, 2000, 5000];
+/** reconectando: quanto o servidor tem para responder antes de o programa so com as imagens abrir */
+const ASK_FIRST_MS = 500;
 /** o programa que falha mais que isto em CRASH_WINDOW_MS nao e reaberto */
 const MAX_CRASHES = 2;
 const CRASH_WINDOW_MS = 60_000;
@@ -132,15 +138,19 @@ class ProgramLive implements ServerLive {
     private readonly native = getNative();
     private readonly viewers = new Set<PeerId>();
     readonly sound = new MediaStream();
-    /** o programa de agora; sem id com `running`, ele ainda esta abrindo */
+    /** o programa de agora; sem id com `running`, ele ainda esta abrindo. `running`: um objeto novo a cada programa */
     private id: number | undefined;
-    private running = false;
+    private running: object | null = null;
+    /** o programa de agora abre, ou abriu, so com as imagens (openImages): um objeto novo a cada vez */
+    private spare: object | null = null;
     private stopped = false;
     private onAir = false;
     /** reconectando: performance.now() da ultima resposta do servidor antes da queda */
     private down: number | null = null;
-    /** na abertura, o servidor encerrou ou sumiu: outro PC pode ter assumido, e o "encerrar" derrubaria a live dele */
+    /** o servidor encerrou ou sumiu, na abertura ou de vez: outro PC pode ter assumido, e o "encerrar" derrubaria a live dele */
     private doubt = false;
+    /** o servidor se foi de vez (loseServer): todos recebem direto */
+    private alone = false;
     /** performance.now() das ultimas falhas do programa */
     private crashes: number[] = [];
 
@@ -171,9 +181,11 @@ class ProgramLive implements ServerLive {
     private images = false;
     /** quem nao coube no servidor e recebe (ou vai receber) direto, com a ultima oferta dele. Os outros de `viewers` recebem do servidor */
     private readonly direct = new Map<PeerId, { live: string; n: number; }>();
+    /** os de `direct` que so esperam a imagem */
+    private readonly unsent = new Set<PeerId>();
     /** as imagens ligadas, e a vez em que estao ligando: uma so para todos */
     private even: EvenTrack | null = null;
-    private turning: Promise<boolean> | null = null;
+    private turning: Promise<void> | null = null;
     /** performance.now() de quando elas pararam sozinhas por ultimo */
     private fellAt = -Infinity;
 
@@ -200,7 +212,7 @@ class ProgramLive implements ServerLive {
         const cancel = () => this.fail(new StartError(signal.reason));
         signal.addEventListener("abort", cancel);
         try {
-            await this.checkProgram();
+            await this.orFail(this.checkProgram());
             const problem = await this.orFail(programCaptureProblem());
             this.images = !problem;
             if (problem && settings.store.programCapture) log.info(`Captura pelo programa: não serve (${problem})`);
@@ -234,16 +246,30 @@ class ProgramLive implements ServerLive {
      * Sem conserto ele nao abre, nem para voltar de uma queda: pode nao ser o nosso.
      */
     private async checkProgram() {
-        const problem = await this.orFail(repairOptional(LIVE_HELPER));
+        const problem = await repairOptional(LIVE_HELPER);
         if (!problem) return;
         log.warn(`Programa da live: ${LIVE_HELPER} fora do lugar (${problem.reason}; atualização: ${problem.phase}${problem.gaveUp ? "; já baixado de novo antes" : ""})`);
         throw new StartError(programProblem(problem), "program");
     }
 
-    /** Abre o programa e liga ele e o servidor um no outro. */
-    private async launch(): Promise<EventOf<"ready">> {
+    private async openProgram(how: Pick<StartLiveOptions, "kbps" | "server" | "images">): Promise<number> {
         const { source, quality } = this.request;
         const { resolution, fps } = splitQuality(quality);
+        const mine = this.running = {};
+        const started = await this.native.startLive({ source: source.id, maxHeight: resolution, fps, ...how });
+        // fechado enquanto abria, e ja pode haver outro
+        if (this.running !== mine) throw new StartError("o programa foi fechado enquanto abria", "program");
+        if (!started.ok) {
+            log.warn(`Programa da live: ${started.reason}`);
+            throw started.problem === "source" ? new StartError(this.noSourceText(), "source") : new StartError(SERVER_START_ERRORS[started.problem], "program");
+        }
+        this.id = started.id;
+        void this.read(started.id);
+        return started.id;
+    }
+
+    /** Abre o programa e liga ele e o servidor um no outro. */
+    private async launch(): Promise<EventOf<"ready">> {
         this.assertAlive();
         const timers = [setTimeout(() => this.fail(this.routes === null ? new StartError(SERVER_START_ERRORS.failed, "program") : new StartError(SERVER_START_ERRORS.noReply)), START_MS)];
         // o canal abre junto com o programa. E o "iniciar" so sai com ele aberto: o que ficasse na fila chegaria depois de a live
@@ -251,20 +277,11 @@ class ProgramLive implements ServerLive {
         const reached = this.down === null ? this.link.ask("estado") : null;
         reached?.catch(e => this.fail(e));
         try {
-            this.running = true;
-            const started = await this.orFail(this.native.startLive({ source: source.id, maxHeight: resolution, fps, kbps: SERVER_KBPS[quality], ...(this.images ? { images: true } : {}) }));
-            if (!started.ok) {
-                log.warn(`Programa da live: ${started.reason}`);
-                throw started.problem === "source" ? new StartError(this.noSourceText(), "source") : new StartError(SERVER_START_ERRORS[started.problem], "program");
-            }
-            const { id } = started;
-            this.id = id;
-            void this.read(id);
+            const id = await this.orFail(this.openProgram({ kbps: SERVER_KBPS[this.request.quality], ...(this.images ? { images: true } : {}) }));
             const ready = await this.orFail(this.until(() => this.ready));
             const routes = await this.orFail(this.until(() => this.routes));
             lastProgram = `${ready.encoder} em ${ready.gpu}, prioridade ${ready.gpuClass}, ${ready.srcW}x${ready.srcH} → ${ready.w}x${ready.h} @ ${ready.fps} fps`;
             log.info(`Programa da live: ${lastProgram}`);
-            this.images &&= programGpuServes(ready.gpu);
 
             // outro PC pode ter entrado enquanto o programa abria, e o "iniciar" derrubaria a live dele
             await this.orFail<unknown>(reached ?? this.vacate());
@@ -287,7 +304,7 @@ class ProgramLive implements ServerLive {
             this.interrupt = reject;
         });
         this.failed.catch(() => { });
-        this.failure = this.ready = this.routes = this.check = this.heardAt = null;
+        this.failure = this.check = this.heardAt = null;
         this.connected = this.silent = this.unanswered = this.asking = false;
         this.forgetFps();
     }
@@ -374,14 +391,20 @@ class ProgramLive implements ServerLive {
         const since = this.down!;
         for (let tries = 0; ; tries++) {
             // um programa so aceita um "connect", entao cada tentativa abre outro
-            this.closeProgram();
-            this.begin();
+            this.endTry();
             this.warn();
             let vacated = false;
             try {
-                await this.orFail(this.vacate());
+                const free = this.vacate();
+                // se ele responde logo, um programa a mais no meio so atrasaria a volta; senao, quem recebe direto nao espera por ele
+                if (this.direct.size && !this.spare) {
+                    const slow = await this.orFail(Promise.race([free.then(() => false), this.native.waitLive(ASK_FIRST_MS).then(() => true)]));
+                    if (slow) void this.openImages();
+                }
+                await this.orFail(free);
                 vacated = true;
-                await this.checkProgram();
+                await this.orFail(this.checkProgram());
+                this.closeProgram();
                 await this.launch();
                 this.assertAlive();
                 break;
@@ -391,10 +414,12 @@ class ProgramLive implements ServerLive {
                 // so o comeco: o resto da frase da abertura manda clicar em Transmitir
                 const [text] = errorText(e).split(". ");
                 logThrottled("live-reopen", "warn", `Live pelo servidor: tentativa ${tries + 1} de voltar falhou: ${text}`, 30_000);
+                if (fault === "taken") return this.loseServer(text, ENDED_TEXT.taken);
                 if (this.isFinal(fault)) return this.hooks.ended(text, ENDED_TEXT[fault]);
-                if (performance.now() - since >= REOPEN_MS) return this.hooks.ended(`o servidor da live não voltou em ${REOPEN_MS / 1000} s`, ENDED_TEXT.late);
+                if (performance.now() - since >= REOPEN_MS) return this.loseServer(`o servidor da live não voltou em ${REOPEN_MS / 1000} s`, ENDED_TEXT.late);
             }
-            this.closeProgram();
+            this.endTry();
+            if (this.direct.size && !this.spare) void this.openImages();
             this.invite(this.waiting);
             this.waiting.clear();
             if (vacated) await this.release().catch(() => { });
@@ -404,10 +429,53 @@ class ProgramLive implements ServerLive {
         }
         this.down = null;
         this.waiting.clear();
-        this.invite([...this.viewers].filter(peerId => !this.direct.has(peerId)));
-        if (this.direct.size) void this.feedDirect();
+        this.invite(this.served());
         this.warn();
         log.info(`Live pelo servidor: voltou depois de ${Math.round((performance.now() - since) / 1000)} s`);
+    }
+
+    /** Nada da tentativa anterior fica, fora o programa so com as imagens, enquanto alguem recebe direto. */
+    private endTry() {
+        if (this.spare && this.direct.size) return;
+        this.closeProgram();
+        this.begin();
+    }
+
+    /** Sem o servidor: o programa so com as imagens, para quem recebe direto continuar vendo. Ele morreu: `end` abre outro. */
+    private async openImages() {
+        // parou entre a ultima espera e aqui
+        if (this.stopped) return;
+        this.closeProgram();
+        const mine = this.spare = {};
+        try {
+            await this.checkProgram();
+            if (this.spare !== mine) return;
+            await this.openProgram({ server: false, images: true });
+            log.info("Programa da live: aberto só com as imagens, para quem recebe direto deste PC");
+        } catch (e) {
+            if (this.spare === mine) this.end(errorText(e), e instanceof StartError ? e.fault : "program");
+        }
+    }
+
+    /** O servidor nao volta para esta live. Com a captura pelo programa ela segue, e todos recebem direto deste PC; sem, acaba aqui. */
+    private loseServer(why: string, text: string | null) {
+        if (!this.images) return this.hooks.ended(why, text);
+        log.warn(`Live pelo servidor: ${why}; a live segue direto deste PC para todos`);
+        const served = this.served();
+        this.alone = this.doubt = true;
+        this.down = null;
+        this.leaveServer();
+        if (!this.spare) {
+            this.begin();
+            void this.openImages();
+        }
+        for (const peerId of served) void this.goDirect(peerId);
+        this.warn();
+    }
+
+    /** Quem recebe a imagem do servidor. */
+    private served() {
+        return [...this.viewers].filter(peerId => !this.direct.has(peerId));
     }
 
     /**
@@ -424,7 +492,7 @@ class ProgramLive implements ServerLive {
 
     /** Conta a falha do programa, se foi dele. true = nao adianta (ou nao pode) reabrir. */
     private isFinal(fault: Fault): boolean {
-        if (fault !== "program") return fault !== "server";
+        if (fault !== "program") return fault === "source";
         const now = performance.now();
         this.crashes = [...this.crashes.filter(at => now - at < CRASH_WINDOW_MS), now];
         return this.crashes.length > MAX_CRASHES;
@@ -462,6 +530,9 @@ class ProgramLive implements ServerLive {
             case "ready":
                 this.ready = e;
                 this.gpuClass = e.gpuClass;
+                this.images &&= programGpuServes(e.gpu);
+                // sem esperar o servidor: a imagem de quem recebe direto esta parada desde o programa anterior
+                if (this.direct.size) void this.feedDirect();
                 break;
             case "routes":
                 this.routes = e.list;
@@ -478,8 +549,9 @@ class ProgramLive implements ServerLive {
                 break;
             case "error":
                 log.warn(`Programa da live: erro em ${e.stage} (${e.hr}): ${e.text}`);
-                // "command": uma linha nossa recusada, e ele segue. Ao abrir, essa linha e o "connect"
-                if (e.stage !== "command" || !this.connected) this.end(`erro do programa em ${e.stage}`, "program");
+                // "command": uma linha nossa recusada, e ele segue. Ao abrir, essa linha e o "connect", ou o pedido das imagens, que
+                // ja responde a quem o fez
+                if (e.stage !== "command" || !(this.connected || e.text.startsWith("images"))) this.end(`erro do programa em ${e.stage}`, "program");
                 break;
             case "end":
                 this.end(`o programa encerrou: ${e.reason}`, e.reason === "source-closed" ? "source" : e.reason.startsWith("server-") ? "server" : "program");
@@ -568,16 +640,22 @@ class ProgramLive implements ServerLive {
         publish();
     }
 
-    /** O programa ou o servidor acabou. Abrindo (ou reabrindo), e a abertura que falhou. */
+    /** O programa ou o servidor acabou. Abrindo (ou reabrindo), e a abertura que falhou. O so com as imagens reabre sozinho. */
     private end(reason: string, fault: Fault) {
         if (this.stopped) return;
-        if (!this.onAir || this.down !== null) {
+        if (!this.spare && (!this.onAir || this.down !== null)) {
             if (fault === "server") this.doubt = true;
             log.warn(`A live pelo servidor não abriu: ${reason}`);
             this.fail(new StartError({ server: SERVER_START_ERRORS.noReply, taken: SERVER_START_ERRORS.noReply, program: SERVER_START_ERRORS.failed, source: this.noSourceText() }[fault], fault));
             return;
         }
+        if (fault === "taken") return this.loseServer(reason, ENDED_TEXT.taken);
         if (this.isFinal(fault)) return this.hooks.ended(reason, ENDED_TEXT[fault]);
+        if (this.spare) {
+            log.warn(`Programa da live, só com as imagens: ${reason}; abrindo outro`);
+            void this.openImages();
+            return;
+        }
         log.warn(`Live pelo servidor: ${reason}; reconectando`);
         this.down = this.heardAt!;
         this.reopen().catch(e => {
@@ -598,9 +676,15 @@ class ProgramLive implements ServerLive {
         await this.link.ask("encerrar", { live: this.live });
     }
 
+    private leaveServer() {
+        void this.release().catch(() => { }).then(() => this.link.close());
+    }
+
     private closeProgram() {
+        this.spare = null;
         if (!this.running) return;
-        this.running = false;
+        this.running = null;
+        this.ready = this.routes = null;
         // as imagens eram dele
         this.even?.stop();
         this.even = null;
@@ -614,7 +698,7 @@ class ProgramLive implements ServerLive {
         this.stopped = true;
         // a reabertura em andamento para aqui
         this.fail(new StartError("a live foi parada"));
-        void this.release().catch(() => { }).then(() => this.link.close());
+        this.leaveServer();
         this.direct.clear();
         this.closeProgram();
         for (const t of this.sound.getTracks()) t.stop();
@@ -625,6 +709,12 @@ class ProgramLive implements ServerLive {
     // #region amigos
 
     addViewer(peerId: PeerId) {
+        if (this.alone) {
+            this.viewers.add(peerId);
+            void this.goDirect(peerId);
+            publish();
+            return;
+        }
         const caps = rt.peers.get(peerId)?.presence?.caps;
         if (caps?.hwDecode?.h265 !== true) {
             // so quem tem caps.server conhece o "noh265"
@@ -664,6 +754,7 @@ class ProgramLive implements ServerLive {
 
     dropViewer(peerId: PeerId) {
         this.waiting.delete(peerId);
+        this.unsent.delete(peerId);
         this.leaving.add(peerId);
         void this.take(peerId);
         if (!this.direct.delete(peerId) || this.direct.size) return;
@@ -727,44 +818,53 @@ class ProgramLive implements ServerLive {
         this.leftOut(peerId, LEFT_OUT[reason]);
     }
 
-    /** O servidor lotou: este amigo recebe direto deste PC ate sair, mesmo que abra vaga. Nenhum dos dois lados precisa saber. */
-    private async goDirect(peerId: PeerId, offer: { live: string; n: number; }) {
+    /**
+     * O servidor lotou, ou se foi: este amigo recebe direto deste PC ate sair, mesmo que abra vaga. Nenhum dos dois lados precisa
+     * saber. `offer`: a ultima oferta dele ao servidor.
+     */
+    private async goDirect(peerId: PeerId, offer = { live: this.live, n: 0 }) {
         this.direct.set(peerId, offer);
-        log.info(`O servidor da live está cheio: ${peerLabel(peerId)} vai receber direto deste PC`);
+        this.waiting.delete(peerId);
+        log.info(`${this.alone ? "Sem o servidor da live" : "O servidor da live está cheio"}: ${peerLabel(peerId)} vai receber direto deste PC`);
         // ele desiste 20 s depois da oferta (watch.ts), e ligar as imagens pode levar 8: o convite repetido recomeca a conta
         if (!this.even) this.invite([peerId]);
         // o som que ainda esta entrando escaparia de quem o tira (hooks.direct)
         await this.sending.get(peerId);
-        await this.feedDirect();
-        // saiu, ou nao deu
         if (this.direct.get(peerId) !== offer) return;
-        if (this.even) return this.hooks.direct(peerId);
-        // o programa caiu antes de ele receber qualquer coisa: volta para a fila do servidor (reopen)
-        this.direct.delete(peerId);
-        this.waiting.add(peerId);
+        this.unsent.add(peerId);
+        await this.feedDirect();
     }
 
-    /** As imagens para quem recebe direto. Se nao ligam, o "cheio" de sempre para todos; reconectando, elas voltam com o programa. */
+    /** As imagens para quem recebe direto. Nao ligam neste PC: o "cheio" de sempre para todos ou, sem o servidor, o fim da live. */
     private async feedDirect() {
-        this.turning ??= this.startImages().finally(() => {
-            this.turning = null;
-        });
-        if (await this.turning || this.down !== null) return;
+        // de novo se o programa fechou enquanto ligavam, e ja ha outro
+        while (this.id !== undefined && this.ready && this.images && !this.even && this.direct.size) {
+            this.turning ??= this.startImages(this.id).finally(() => {
+                this.turning = null;
+            });
+            await this.turning;
+        }
+        if (this.stopped) return;
+        if (this.even) {
+            for (const peerId of this.unsent) {
+                this.unsent.delete(peerId);
+                this.hooks.direct(peerId);
+            }
+            return;
+        }
+        // elas vem com o programa, que ainda abre
+        if (this.images) return;
+        if (this.alone) return this.hooks.ended("as imagens do programa pararam", ENDED_TEXT.program);
         for (const [peerId, { live, n }] of [...this.direct]) {
             this.answer(peerId, { op: "error", live, n, reason: "full" });
             this.turnAway(peerId, "full");
         }
     }
 
-    private async startImages(): Promise<boolean> {
-        const { id } = this;
-        if (this.even || !this.images || id === undefined || this.down !== null) return !!this.even;
+    private async startImages(id: number) {
         const even = await startProgramTrack(id);
-        if (this.id !== id) {
-            // o programa fechou enquanto ligava, o que nao diz nada deste PC, e ja pode haver outro
-            even?.stop();
-            return this.startImages();
-        }
+        // o programa fechou enquanto ligava, o que nao diz nada deste PC
+        if (this.id !== id) return even?.stop();
         if (!even) {
             this.images = false;
             refuseProgramCapture("as imagens do programa não ligaram");
@@ -774,7 +874,6 @@ class ProgramLive implements ServerLive {
             this.hooks.images(even);
             even.onFail(() => this.onImagesEnd());
         }
-        return !!this.even;
     }
 
     /** As imagens pararam com o programa no ar: liga de novo uma vez. Parar outra vez logo em seguida e nao ter voltado. */
