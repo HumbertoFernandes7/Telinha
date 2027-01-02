@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Testes do telinha-live que so usam o processador: contas de tamanho, ritmo, leitura do H.265, comandos do stdin e a conversao
-// de cor (os mesmos shaders, no desenhista por software do Windows, o WARP), e a busca do endereco publico com um STUN de mentira em
-// 127.0.0.1. Nao captura, nao codifica, nao toca na placa e nao sai deste PC.
+// Testes do telinha-live que so usam o processador: contas de tamanho, ritmo, leitura do H.265, comandos do stdin, a conversao
+// de cor e o rodizio das imagens (os mesmos shaders, no desenhista por software do Windows, o WARP), e a busca do endereco publico
+// com um STUN de mentira em 127.0.0.1. Nao captura, nao codifica, nao toca na placa e nao sai deste PC.
 //
 //     test-unit.exe           roda tudo; codigo 0 = passou
 //     test-unit.exe --stuck   a thread principal trava de proposito: fechado o stdin, o processo tem de morrer sozinho em 3 s
 
 #include <winsock2.h>
 
+#include <d3d11on12.h>
 #include <mfapi.h>
 
 #include <cmath>
@@ -22,6 +23,7 @@
 #include "converter.h"
 #include "gpu.h"
 #include "hevc.h"
+#include "images.h"
 #include "json.h"
 #include "layout.h"
 #include "link.h"
@@ -214,6 +216,10 @@ void TestOptions() {
              { L"--source", L"screen:0", L"--fps", L"60x" }, { L"--source", L"screen:0", L"--nada", L"1" } })
         Expect(!parse(bad), "argumento errado aceito", bad.empty() ? "" : Utf8(bad.back().c_str()));
 
+    Expect(!options.images && parse({ L"--source", L"screen:0", L"--images", L"4294967295" }) && options.images == 0xFFFFFFFF, "--images");
+    for (const wchar_t* bad : { L"", L"0", L"4294967296", L"-1", L"12x" })
+        Expect(!parse({ L"--source", L"screen:0", L"--images", bad }), "--images errado aceito", Utf8(bad));
+
     for (const wchar_t* stun : { L"stun.exemplo.com:19302", L"192.0.2.1:3478" })
         Expect(parse({ L"--source", L"screen:0", L"--server", L"--stun", stun }) && options.stun == stun, "--stun", Utf8(stun));
     for (const wchar_t* bad : { L"", L"stun.exemplo.com", L":3478", L"stun.exemplo.com:", L"stun.exemplo.com:0", L"stun.exemplo.com:65536", L"stun.exemplo.com:3478x" })
@@ -224,24 +230,28 @@ struct Picture {
     std::vector<BYTE> y, uv;   // sem folga entre as linhas
 };
 
-/** Converte uma imagem BGRA (`texture` pode ser maior que `content`) e traz o NV12 de volta. */
-Picture Convert(Converter& converter, const Gpu& gpu, const Event& released, const std::vector<UINT>& bgra, Size texture, Size content) {
-    const Size canvas = converter.Canvas();
+/** O desenhista por software. false = o deste Windows nao desenha em NV12. */
+bool OpenWarp(Gpu& gpu) {
+    Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+              gpu.device.put(), nullptr, gpu.context.put()), "teste-warp");
+    UINT support = 0;
+    return SUCCEEDED(gpu.device->CheckFormatSupport(DXGI_FORMAT_NV12, &support)) && (support & D3D11_FORMAT_SUPPORT_RENDER_TARGET);
+}
+
+CapturedFrame Frame(const Gpu& gpu, const std::vector<UINT>& bgra, Size texture, Size content) {
     CapturedFrame frame;
     const CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_B8G8R8A8_UNORM, texture.w, texture.h, 1, 1, D3D11_BIND_SHADER_RESOURCE);
     const D3D11_SUBRESOURCE_DATA data = { bgra.data(), texture.w * 4, 0 };
     Check(gpu.device->CreateTexture2D(&desc, &data, frame.texture.put()), "teste-textura");
     frame.content = content;
-    while (!converter.Draw(frame))   // as texturas voltam por um aviso do Media Foundation, que vem de outra thread
-        if (WaitForSingleObject(released.get(), 1000) != WAIT_OBJECT_0) throw StageError{ "teste-desenho", E_FAIL };
+    return frame;
+}
 
-    winrt::com_ptr<IMFMediaBuffer> buffer;
-    Check(converter.Sample(0, 0)->GetBufferByIndex(0, buffer.put()), "teste-amostra");
-    winrt::com_ptr<ID3D11Texture2D> output, copy;
-    Check(buffer.as<IMFDXGIBuffer>()->GetResource(IID_PPV_ARGS(output.put())), "teste-amostra");
+Picture Read(const Gpu& gpu, ID3D11Texture2D* texture, Size canvas) {
+    winrt::com_ptr<ID3D11Texture2D> copy;
     CD3D11_TEXTURE2D_DESC staging(DXGI_FORMAT_NV12, canvas.w, canvas.h, 1, 1, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ);
     Check(gpu.device->CreateTexture2D(&staging, nullptr, copy.put()), "teste-leitura");
-    gpu.context->CopyResource(copy.get(), output.get());
+    gpu.context->CopyResource(copy.get(), texture);
     D3D11_MAPPED_SUBRESOURCE map = {};
     Check(gpu.context->Map(copy.get(), 0, D3D11_MAP_READ, 0, &map), "teste-leitura");
     Picture out;
@@ -252,6 +262,19 @@ Picture Convert(Converter& converter, const Gpu& gpu, const Event& released, con
     return out;
 }
 
+/** Converte uma imagem BGRA (`texture` pode ser maior que `content`) e traz o NV12 de volta. */
+Picture Convert(Converter& converter, const Gpu& gpu, const Event& released, const std::vector<UINT>& bgra, Size texture, Size content) {
+    const CapturedFrame frame = Frame(gpu, bgra, texture, content);
+    while (!converter.Draw(frame))   // as texturas voltam por um aviso do Media Foundation, que vem de outra thread
+        if (WaitForSingleObject(released.get(), 1000) != WAIT_OBJECT_0) throw StageError{ "teste-desenho", E_FAIL };
+
+    winrt::com_ptr<IMFMediaBuffer> buffer;
+    Check(converter.Sample(0, 0)->GetBufferByIndex(0, buffer.put()), "teste-amostra");
+    winrt::com_ptr<ID3D11Texture2D> output;
+    Check(buffer.as<IMFDXGIBuffer>()->GetResource(IID_PPV_ARGS(output.put())), "teste-amostra");
+    return Read(gpu, output.get(), converter.Canvas());
+}
+
 double LumaOf(UINT bgra) {
     const double r = bgra >> 16 & 255, g = bgra >> 8 & 255, b = bgra & 255;
     return 16 + (0.2126 * r + 0.7152 * g + 0.0722 * b) * 219 / 255;
@@ -260,10 +283,7 @@ double LumaOf(UINT bgra) {
 void TestConverter() {
     Check(MFStartup(MF_VERSION, MFSTARTUP_LITE), "teste-media-foundation");
     Gpu gpu;
-    Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-              gpu.device.put(), nullptr, gpu.context.put()), "teste-warp");
-    UINT support = 0;
-    if (FAILED(gpu.device->CheckFormatSupport(DXGI_FORMAT_NV12, &support)) || !(support & D3D11_FORMAT_SUPPORT_RENDER_TARGET)) {
+    if (!OpenWarp(gpu)) {
         printf("  cor: PULADO, o WARP deste Windows nao desenha em NV12\n");
         return;
     }
@@ -367,11 +387,11 @@ std::string Written(const Send& send) {
     SetStdHandle(STD_OUTPUT_HANDLE, write);
     send();
     SetStdHandle(STD_OUTPUT_HANDLE, before);
+    CloseHandle(write);   // antes de ler: sem nada escrito, a leitura esperaria para sempre
     char buf[4096];
     DWORD n = 0;
     ReadFile(read, buf, sizeof(buf), &n, nullptr);
     CloseHandle(read);
-    CloseHandle(write);
     return std::string(buf, n);
 }
 
@@ -396,6 +416,23 @@ void TestEvents() {
     line = Written([&] { stats.SendSecond({ 1920, 1080 }, "high", &net); });
     Expect(line.find("\"h\":1080,\"loss\":2.5,\"rtt\":31,\"resent\":4,\"viewers\":3,\"cap\":13636,\"idleMs\":") != std::string::npos, "numeros da rede", line);
 
+    // sem --images, a linha e a de sempre, campo por campo
+    const auto keys = [](const std::string& text) {
+        std::string out;
+        for (size_t at = text.find('"'); at != std::string::npos; at = text.find('"', at + 1)) {
+            const size_t end = text.find('"', at + 1);
+            if (text[end + 1] == ':') out += text.substr(at + 1, end - at - 1) + " ";
+            at = end;
+        }
+        return out;
+    };
+    const std::string plain = "ev t captured encoded skipped msAvg msP95 arriveMsAvg encodeMsAvg gapMsMax kbps keys w h ";
+    Expect(keys(second()) == plain + "idleMs gpuClass ", "numeros sem --images", keys(second()));
+    Expect(keys(line) == plain + "loss rtt resent viewers cap idleMs gpuClass ", "numeros com --server e sem --images", keys(line));
+    const ImageStats images = { 58, 2, 1, 4 };
+    line = Written([&] { stats.SendSecond({ 1920, 1080 }, "high", nullptr, &images); });
+    Expect(line.find("\"h\":1080,\"img\":58,\"imgDrop\":2,\"imgOut\":4,\"imgBad\":1,\"idleMs\":") != std::string::npos, "numeros das imagens", line);
+
     // tela parada: uma imagem nova e 50 repetidas em mais de 0,1 s. Contando as repetidas, daria centenas por segundo
     Stats still;
     still.Captured(1);
@@ -406,6 +443,301 @@ void TestEvents() {
     unsigned long long encoded = 0, repeated = 0, fps = 0;
     Expect(JsonUInt(line, "encoded", encoded) && encoded == 51 && JsonUInt(line, "repeated", repeated) && repeated == 50, "total com repetidas", line);
     Expect(line.find("\"fps\":") != std::string::npos && sscanf_s(line.c_str() + line.find("\"fps\":"), "\"fps\":%llu", &fps) == 1 && fps < 10, "fps sem as repetidas", line);
+}
+
+/** A placa reiniciando no meio, numa placa por software que se deixa derrubar: o D3D11 por cima do D3D12. */
+void TestGpuLost() {
+    winrt::com_ptr<IDXGIFactory4> factory;
+    winrt::com_ptr<IDXGIAdapter> warp;
+    winrt::com_ptr<ID3D12Device5> below;
+    winrt::com_ptr<ID3D12CommandQueue> queue;
+    Check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())), "teste-placa");
+    Check(factory->EnumWarpAdapter(IID_PPV_ARGS(warp.put())), "teste-placa");
+    Check(D3D12CreateDevice(warp.get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(below.put())), "teste-placa");
+    const D3D12_COMMAND_QUEUE_DESC desc = {};
+    Check(below->CreateCommandQueue(&desc, IID_PPV_ARGS(queue.put())), "teste-placa");
+    IUnknown* const queues[] = { queue.get() };
+    Gpu gpu;
+    Check(D3D11On12CreateDevice(below.get(), 0, nullptr, 0, queues, 1, 0, gpu.device.put(), gpu.context.put(), nullptr), "teste-placa");
+
+    const auto stage = [&](bool fails) -> std::string {
+        try {
+            return gpu.Watch([&] { return fails ? throw StageError{ "convert-view", E_FAIL } : "nada"; });
+        } catch (const StageError& e) {
+            return e.stage;
+        }
+    };
+    Expect(stage(false) == "nada" && stage(true) == "convert-view", "erro com a placa boa", stage(true));
+    below->RemoveDevice();
+    Expect(stage(true) == "gpu-lost", "erro com a placa reiniciada", stage(true));
+}
+
+/** O outro lado das imagens: outra placa (o Discord), que so tem os handles que o aviso disse. */
+struct Receiver {
+    Gpu gpu;
+    Size canvas;
+    std::vector<HANDLE> handles;
+    std::vector<winrt::handle> copies;   // o numero de um handle fechado pode voltar em outro: a copia diz se ele ainda e o mesmo
+
+    void Textures(const std::string& line) {
+        std::string list;
+        JsonText(line, "handles", list);
+        handles.clear();
+        copies.clear();
+        for (size_t at = 0; at < list.size(); at = list.find(',', at) == std::string::npos ? list.size() : list.find(',', at) + 1) {
+            handles.push_back(reinterpret_cast<HANDLE>(static_cast<intptr_t>(std::stoll(list.substr(at)))));
+            DuplicateHandle(GetCurrentProcess(), handles.back(), GetCurrentProcess(), copies.emplace_back().put(), 0, FALSE, DUPLICATE_SAME_ACCESS);
+        }
+    }
+    /** O brilho da textura `i`, que tem de ser o mesmo nela toda; -1 = nao e. */
+    int Luma(size_t i) const {
+        winrt::com_ptr<ID3D11Texture2D> texture;
+        Check(gpu.device.as<ID3D11Device1>()->OpenSharedResource1(handles[i], IID_PPV_ARGS(texture.put())), "teste-handle");
+        const Picture p = Read(gpu, texture.get(), canvas);
+        return std::count(p.y.begin(), p.y.end(), p.y[0]) == static_cast<ptrdiff_t>(p.y.size()) ? p.y[0] : -1;
+    }
+    std::string Lumas() const {
+        std::string out;
+        for (size_t i = 0; i < handles.size(); i++) out += std::to_string(Luma(i)) + " ";
+        return out;
+    }
+    /** Quantos dos handles ainda estao abertos. */
+    size_t Open() const {
+        size_t n = 0;
+        for (size_t i = 0; i < handles.size(); i++) n += copies[i] && CompareObjectHandles(handles[i], copies[i].get());
+        return n;
+    }
+};
+
+void TestImages() {
+    Gpu gpu;
+    Receiver discord;
+    D3D11_FEATURE_DATA_D3D11_OPTIONS4 shares = {};
+    if (!OpenWarp(gpu) || !OpenWarp(discord.gpu) || FAILED(gpu.device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS4, &shares, sizeof(shares))) ||
+        !shares.ExtendedNV12SharedTextureSupported) {
+        printf("  imagens: PULADO, o WARP deste Windows nao compartilha NV12\n");
+        return;
+    }
+    gpu.vendorId = 4318;
+    gpu.deviceId = 9348;
+    gpu.twins = 1;
+    const Size canvas = discord.canvas = { 256, 144 };
+    Images images;
+    images.Open(gpu, canvas, 60, kHnsPerSecond / 240, GetCurrentProcessId());
+    const Event released;
+    Converter converter(gpu, canvas, released.get());
+
+    /** Uma imagem nova, no passo de 60 por segundo, toda do mesmo cinza: o brilho dela em NV12 e 16 + gray * 219 / 255. */
+    const auto shot = [&](UINT gray, Hns composed = 0) {
+        Sleep(17);
+        CapturedFrame frame = Frame(gpu, std::vector<UINT>(256 * 144, 0xFF000000 | gray * 0x010101), canvas, canvas);
+        frame.arrived = Now();
+        frame.composed = composed ? composed : frame.arrived;
+        images.Take(frame);
+        return frame;
+    };
+    /** O que sai no stdout ate a placa terminar (`ms`: quanto esperar por ela). */
+    const auto pump = [&](DWORD ms = 1000) {
+        return Written([&] {
+            images.Pump();
+            WaitForSingleObject(images.drawn.get(), ms);
+            images.Pump();
+        });
+    };
+    const auto number = [](const std::string& line, const char* key) {
+        unsigned long long n = 0;
+        return JsonUInt(line, key, n) ? static_cast<long long>(n) : -1;
+    };
+    const auto isImage = [&](const std::string& line, long long set, long long i) {
+        return line.starts_with("{\"ev\":\"image\"") && line.find('\n') == line.size() - 1 && number(line, "set") == set && (i < 0 || number(line, "i") == i);
+    };
+    /** Quantos seguram a imagem da captura, contando quem pergunta. */
+    const auto holders = [](const CapturedFrame& frame) {
+        frame.texture->AddRef();
+        return frame.texture->Release();
+    };
+    // a placa para no `hold` e so anda no `go`: ela espera por uma cerca que e a outra placa que abre
+    winrt::com_ptr<ID3D11Fence> opener, gate;
+    winrt::handle shared;
+    Check(discord.gpu.device.as<ID3D11Device5>()->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(opener.put())), "teste-cerca");
+    Check(opener->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, shared.put()), "teste-cerca");
+    Check(gpu.device.as<ID3D11Device5>()->OpenSharedFence(shared.get(), IID_PPV_ARGS(gate.put())), "teste-cerca");
+    UINT64 turn = 0;
+    const auto hold = [&] { Check(gpu.context.as<ID3D11DeviceContext4>()->Wait(gate.get(), ++turn), "teste-cerca"); };
+    const auto go = [&] {
+        Check(discord.gpu.context.as<ID3D11DeviceContext4>()->Signal(opener.get(), turn), "teste-cerca");
+        discord.gpu.context->Flush();
+    };
+    size_t stale = 0;   // do conjunto de antes, abertos depois da troca
+    const auto turnOn = [&] {
+        const std::string line = Written([&] { images.Switch(true); });
+        stale = discord.Open();
+        discord.Textures(line);
+        return line;
+    };
+
+    // desligadas: nada sai e nada conta
+    shot(10);
+    shot(20);
+    Expect(pump(20).empty() && !images.On(), "comecam desligadas");
+
+    // ligadas com a tela parada: a ultima imagem sai na hora
+    const Hns on = Now();
+    std::string line = turnOn();
+    Expect(line.starts_with("{\"ev\":\"textures\",\"set\":1,\"handles\":\"") && line.ends_with("\",\"w\":256,\"h\":144,\"vendor\":4318,\"device\":9348,\"twins\":1}\n") &&
+        discord.handles.size() == 6 && discord.Open() == 6, "aviso das texturas", line);
+    // e so quando a placa termina, por mais ocupada que ela esteja
+    hold();
+    line = pump(50);
+    Expect(line.empty(), "avisou antes de a placa terminar", line);
+    go();
+    line = pump();
+    Expect(isImage(line, 1, 0) && number(line, "n") == 0 && number(line, "at") >= on / 10 && discord.Luma(0) == 33, "a tela parada aparece ao ligar", line);
+
+    // todas fora: nenhuma e tocada, as novas sao descartadas e contadas, e o codificador recebe todas sem esperar
+    for (UINT i = 1; i < 6; i++) {
+        shot(20 + 10 * i);
+        line = pump();
+        Expect(isImage(line, 1, i), "uma textura por imagem", line);
+    }
+    const std::string before = discord.Lumas();
+    Expect(before == "33 42 50 59 68 76 ", "o que ha em cada textura", before);
+    images.TakeStats();
+    Hns worst = 0;
+    for (int i = 0; i < 10; i++) {
+        const CapturedFrame frame = shot(255);
+        Expect(converter.Draw(frame), "o codificador segue sem as imagens");
+        const std::string said = Written([&] {
+            const Hns start = Now();
+            images.Pump();
+            worst = std::max(worst, Now() - start);
+        });
+        Expect(said.empty(), "saiu imagem sem textura livre", said);
+        converter.Sample(0, 0);
+        WaitForSingleObject(released.get(), 1000);
+    }
+    Expect(WaitForSingleObject(images.drawn.get(), 50) == WAIT_TIMEOUT && discord.Lumas() == before, "textura fora foi reescrita", discord.Lumas());
+    ImageStats stats = images.TakeStats();
+    Expect(stats.sent == 0 && stats.dropped == 9 && stats.out == 6, "nove descartadas: a mais nova ainda espera", std::to_string(stats.dropped));
+    Expect(Ms(worst) < 50, "sem textura, o Pump nao espera", std::to_string(Ms(worst)) + " ms");
+
+    // "free" que nao vale: conta, e nada e solto
+    images.Free(1, 6);
+    images.Free(1, 999999999999);
+    images.Free(0, 0);
+    images.Free(2, 0);
+    Expect(pump(20).empty() && images.Out() == 6, "free invalido soltou uma textura");
+    images.Free(1, 2);
+    images.Free(1, 2);   // repetido
+    line = Written([&] { images.Pump(); });
+    images.Free(1, 2);   // de novo, com a placa ja desenhando nela
+    line += pump();
+    Expect(isImage(line, 1, 2) && discord.Lumas() == "33 42 235 59 68 76 ", "so a que voltou e reescrita", line + discord.Lumas());
+    shot(0);
+    Expect(pump(50).empty() && discord.Luma(2) == 235, "free de antes de mandar soltou a textura");
+    Expect(images.TakeStats().refused == 6, "free recusados");
+
+    // tela parada: a ultima de novo, 100 ms depois, so quando a textura dela volta
+    for (UINT i = 0; i < 6; i++) images.Free(1, i);
+    line = pump();
+    const long long still = number(line, "i"), n = number(line, "n");
+    long long at = number(line, "at");
+    const auto wakes = [&](DWORD ms) { return WaitForSingleObject(images.pace.get(), ms) == WAIT_OBJECT_0; };   // com a tela parada, so ele chama o Pump
+    Expect(isImage(line, 1, 0) && wakes(1000) && pump(0).empty(), "repetiu com a textura fora", line);
+    images.Free(1, still);
+    line = pump(0);
+    Expect(isImage(line, 1, still) && number(line, "n") == n + 1 && number(line, "at") > at + 90'000 && discord.Luma(still) == 16, "a ultima de novo", line);
+    images.Free(1, still);
+    Expect(pump(120).empty() && !wakes(300) && wakes(2000), "a seguinte e 1 s depois");
+    line = pump(0);
+    Expect(isImage(line, 1, still) && number(line, "n") == n + 2, "a ultima, mais uma vez", line);
+    images.Free(1, still);
+    // a tela volta com uma imagem montada um pouco antes dessa repeticao
+    at = number(line, "at");
+    shot(30, at * 10 - kHnsPerMs);
+    line = pump();
+    Expect(isImage(line, 1, -1) && number(line, "at") > at, "a hora voltou", line + std::to_string(at));
+    images.Free(1, number(line, "i"));
+
+    // placa atrasada: so duas esperam por ela, segurando a imagem da captura ate ela ler; das outras, vale a mais nova
+    images.TakeStats();
+    hold();
+    const CapturedFrame first = shot(40);
+    for (const UINT gray : { 50, 60, 70 }) {
+        images.Pump();
+        shot(gray);
+    }
+    images.Pump();
+    Expect(holders(first) == 2, "a imagem voltou para a captura antes de a placa ler");
+    go();
+    line.clear();
+    for (int i = 0; i < 4; i++) line += pump(100);
+    stats = images.TakeStats();
+    Expect(stats.sent == 3 && stats.dropped == 1 && discord.Lumas().starts_with("50 59 76 ") && holders(first) == 1, "placa atrasada", line + discord.Lumas());
+
+    // ligar de novo no meio: conjunto novo, o de antes some do outro lado e o "free" dele nao vale
+    hold();
+    shot(20);
+    images.Pump();   // uma ainda na placa
+    line = turnOn();
+    Expect(number(line, "set") == 2 && !stale && discord.Open() == 6, "conjunto velho ficou aberto", line + std::to_string(stale));
+    images.Pump();
+    Expect(wakes(1000) && pump(0).empty(), "repetiu do conjunto novo uma textura ainda sem imagem");
+    go();
+    WaitForSingleObject(images.drawn.get(), 1000);   // o aviso da que se perdeu na troca
+    line = pump();
+    Expect(isImage(line, 2, -1) && discord.Luma(number(line, "i")) == 33, "o conjunto novo comeca pela ultima imagem", line);
+    images.TakeStats();
+    images.Free(1, number(line, "i"));
+    stats = images.TakeStats();
+    Expect(stats.refused == 1 && stats.out == 1, "free do conjunto velho");
+
+    // desligar, com uma esperando textura, fecha tudo no outro processo, e dali em diante nada sai nem conta
+    for (int i = 0; i < 5; i++) {
+        shot(30);
+        pump();
+    }
+    shot(30);
+    images.Pump();
+    images.TakeStats();
+    line = Written([&] { images.Switch(false); });
+    Expect(line.empty() && discord.Open() == 0 && !images.On(), "desligar fecha tudo", line + std::to_string(discord.Open()));
+    images.Free(2, 0);
+    shot(30);
+    const CapturedFrame latest = shot(40);
+    Expect(pump(20).empty(), "imagem depois de desligar");
+    stats = images.TakeStats();
+    Expect(stats.sent == 0 && stats.dropped == 0 && stats.out == 0 && stats.refused == 1, "contas depois de desligar");
+
+    // o fim do programa fecha no outro processo (CloseRemote) e depois a placa (Close): la, o numero fechado ja pode ser de outra coisa
+    turnOn();
+    images.CloseRemote();
+    std::vector<winrt::handle> others(64);
+    for (winrt::handle& other : others) other.attach(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    images.Close();
+    DWORD flags = 0;
+    const auto alive = std::count_if(others.begin(), others.end(), [&](const winrt::handle& other) { return GetHandleInformation(other.get(), &flags); });
+    Expect(alive == 64, "fechou duas vezes o que pos no outro processo", std::to_string(64 - alive));
+    Expect(holders(latest) == 1, "fechada, ainda segura a imagem da captura");
+
+    // ritmo, a 2 por segundo para dar tempo de ver: depois da que recupera um passo, a proxima espera a vez, e quem sai e a mais nova
+    images.Open(gpu, canvas, 2, kHnsPerSecond / 240, GetCurrentProcessId());
+    turnOn();
+    for (const UINT gray : { 50, 60 }) {
+        shot(gray);
+        line = pump();
+        Expect(isImage(line, 4, -1), "recupera um passo", line);
+    }
+    for (const UINT gray : { 70, 80 }) {
+        shot(gray);
+        line = pump(50);
+        Expect(line.empty(), "saiu antes da vez", line);
+    }
+    Expect(wakes(1000), "ninguem chama a que esperava");
+    Sleep(2);   // o temporizador pode acordar um tico antes da hora
+    line = pump();
+    Expect(isImage(line, 4, 2) && discord.Luma(2) == 85 && !images.TakeStats().dropped, "chegada a vez, sai a mais nova", line);
+    images.Close();
 }
 
 /** Uma porta UDP em 127.0.0.1, para fazer de conta que e um servidor. */
@@ -617,6 +949,7 @@ void TestJson() {
 /** A classe deste processo no agendador da placa: pedir e ler nao usa a placa. */
 void TestGpuPriority() {
     Expect(RaisesToHigh(0) && RaisesToHigh(2) && RaisesToHigh(3), "sobe quem esta abaixo");
+    Expect(Draws(0x231b) && !Draws(0x342), "monitor virtual nao conta como placa");   // lidos num PC com os dois (02/01/2027)
     Expect(!RaisesToHigh(4) && !RaisesToHigh(5) && !RaisesToHigh(-1), "nunca baixa quem ja esta em HIGH ou REALTIME");
     const std::string before = GpuPriority();
     RaiseGpuPriority();
@@ -694,6 +1027,37 @@ void TestControl() {
     send(connect({ "", "1", key, key, salt, salt, good }));
     Expect(WaitForSingleObject(control.changed.get(), 300) == WAIT_OBJECT_0 && control.TakeRefused().size() == 1 && !control.TakeConnect(), "segundo connect recusado");
 
+    // imagens: "on" so 0 ou 1; o "free" nunca vira aviso de erro
+    for (const char* bad : { R"({"cmd":"images"})", R"({"cmd":"images","on":2})", R"({"cmd":"images","on":"1"})", R"({"cmd":"images","on":true})" }) {
+        send(std::string(bad) + "\n");
+        Expect(WaitForSingleObject(control.changed.get(), 300) == WAIT_OBJECT_0 && control.TakeRefused().size() == 1 && control.images == -1, "images torto", bad);
+    }
+    for (const int on : { 1, 0 }) {
+        send("{\"cmd\":\"images\",\"on\":" + std::to_string(on) + "}\n");
+        Expect(WaitForSingleObject(control.changed.get(), 300) == WAIT_OBJECT_0 && control.images.exchange(-1) == on, "images");
+    }
+    const auto drain = [&](size_t count) {
+        std::vector<Freed> all;
+        while (all.size() < count && WaitForSingleObject(control.changed.get(), 1000) == WAIT_OBJECT_0)
+            for (const Freed& f : control.TakeFreed()) all.push_back(f);
+        return all;
+    };
+    send("{\"cmd\":\"free\",\"set\":3,\"i\":5}\n{\"cmd\":\"free\",\"set\":3}\n{\"cmd\":\"free\",\"set\":3,\"i\":-1}\n{\"cmd\":\"free\",\"set\":4,\"i\":0}\n");
+    const auto freed = drain(4);
+    Expect(freed.size() == 4 && freed[0].set == 3 && freed[0].i == 5 && !freed[1].set && !freed[2].set && freed[3].set == 4 && control.TakeRefused().empty(), "free");
+    // sao 60 por segundo: um minuto deles, de 10 em 10 segundos
+    std::string burst;
+    for (int i = 0; i < 600; i++) burst += "{\"cmd\":\"free\",\"set\":1,\"i\":" + std::to_string(i % 6) + "}\n";
+    size_t got = 0;
+    const Hns start = Now();
+    for (int i = 0; i < 6; i++) {
+        send(burst);
+        got += drain(600).size();
+    }
+    printf("  imagens: 3600 \"free\" lidos em %.1f ms\n", Ms(Now() - start));
+    Expect(got == 3600 && Ms(Now() - start) < 1000, "um minuto de free", std::to_string(got));
+    WaitForSingleObject(control.changed.get(), 50);   // o aviso do ultimo pode ter sobrado
+
     send("{\"cmd\":\"bitrate\", \"kbps\" : 8000}\n{\"cmd\":\"key");
     Expect(WaitForSingleObject(control.changed.get(), 1000) == WAIT_OBJECT_0 && control.kbps == 8000 && !control.keyframe, "comando de taxa");
     send("frame\"}\n");
@@ -721,6 +1085,8 @@ int wmain(int argc, wchar_t** argv) {
         TestOptions();
         TestJson();
         TestConverter();
+        TestGpuLost();
+        TestImages();
         TestEvents();
         TestPublicRoute();
         TestLateAnswer();

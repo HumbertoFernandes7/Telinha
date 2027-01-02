@@ -1164,7 +1164,7 @@ func TestBuildAvisaFalha(t *testing.T) {
 				}
 				escreve(f, string(b))
 			}
-			for _, f := range []string{"control", "converter", "encoder", "gpu", "hevc", "json", "link", "options", "stats", "transport"} {
+			for _, f := range []string{"control", "converter", "encoder", "gpu", "hevc", "images", "json", "link", "options", "stats", "transport"} {
 				escreve("src/"+f+".cpp", "")
 			}
 			for _, f := range []string{"src/main", "test/test-window", "test/test-unit", "test/prova"} {
