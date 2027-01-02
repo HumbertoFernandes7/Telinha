@@ -260,6 +260,21 @@ describe("os codificadores da pagina morrem com a imagem do programa chegando", 
         assert.ok(captureBoostDiagnostics().includes(HIDDEN_ENCODER_TEXT));
     });
 
+    test("VP9 escolhido com a live no ar: sem o nome, e o processador, e a qualidade automatica nao o conta como da placa", async t => {
+        t.after(() => {
+            pluginSettings.set("autoQuality", false);
+            pluginSettings.set("codec", "h265");
+        });
+        pluginSettings.set("autoQuality", true);
+        await startStreaming(screenOptions());
+        pluginSettings.set("codec", "vp9");
+        const a = await watcher("ana", { mimeType: "video/VP9" });
+        assert.equal(sendPlanFor(a.peerId)?.codec, "vp9");
+        await playing(12);
+        const lines = since().filter(l => /^Envio p\/ .*: VP9 /.test(l));
+        assert.ok(lines.length > 0 && !lines.some(l => l.includes("[hw]")), since().join("\n"));
+    });
+
     test("com a captura do Chromium, um envio sem o nome continua sem palpite nenhum", async () => {
         pluginSettings.set("programCapture", false);
         pluginSettings.set("autoQuality", true);
@@ -333,6 +348,17 @@ describe("os codificadores da pagina morrem com a imagem do programa chegando", 
         await playing(MUTED_S + 1);
         assert.deepEqual([a.contained(), !!suspect(), since().some(l => l.includes("pararam todos juntos"))], [true, true, false]);
     });
+
+    // por ultimo: daqui em diante esta partida do Discord ja teve a placa travada
+    for (const [what, rates] of [["codificou quadros, e nenhum saiu", { kbps: 0 }], ["nao soltou quadro nenhum, com o nome do codificador a vista", { fps: 0, kbps: 0, hidden: false }]] as const) {
+        test(`um envio ${what}: a placa travou, como hoje, e a live nao fecha para os outros`, async t => {
+            t.after(() => setH264HwStuck(false));
+            await startStreaming(screenOptions());
+            const a = await watcher("ana", rates);
+            await playing(H264_STALL_MS / 1000 + 1);
+            assert.deepEqual([a.contained(), h265ProbeRecord()?.verdict, rt.local!.encodersClosed], [true, "broken", undefined]);
+        });
+    }
 });
 
 describe("a live direta pelo programa", () => {
