@@ -8,7 +8,7 @@
 // testes de core/server/liveMain.ts e dos natives da live pelo servidor.
 
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -25,13 +25,14 @@ export const READY: LiveEvent = {
 
 export const readyLine = () => JSON.stringify(READY) + "\n";
 
-/** `onSpawn`: como no mockSpawn. No fim do teste, os programas que sobraram saem. */
-export function liveHost(t: TestContext, onSpawn?: (proc: FakeChildProcess) => void) {
+/** `onSpawn`: como no mockSpawn. `build`: o do Windows. No fim do teste, os programas que sobraram saem. */
+export function liveHost(t: TestContext, onSpawn?: (proc: FakeChildProcess) => void, build = 22631) {
     const dir = mkdtempSync(join(tmpdir(), "tl-live-"));
     const exe = join(dir, "telinha-live.exe");
     const setExe = (present: boolean) => (present ? writeFileSync(exe, "not a real exe") : rmSync(exe, { force: true }));
     setExe(true);
     setPlatform(t, "win32");
+    t.mock.method(os, "release", () => `10.0.${build}`);
     const savedDir = process.env.TELINHA_HELPER_DIR;
     process.env.TELINHA_HELPER_DIR = dir;
     const { spawned } = mockSpawn(t, onSpawn);
