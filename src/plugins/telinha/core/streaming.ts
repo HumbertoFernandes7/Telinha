@@ -1793,7 +1793,8 @@ function sendDirect(peerId: PeerId, local: LocalCapture, room: Room, entry: Peer
             // a espera pela sonda passou do limite: e temporario, entao o aviso pede para ele tentar de novo (nao o VP9 na mao)
             noteLeftOut(probing
                 ? `${nameOf(peerId)} ficou de fora: a placa de vídeo estava sendo testada. Peça para ele tentar assistir de novo em alguns segundos.`
-                : `${nameOf(peerId)} ficou de fora da live: ${choice.refused}. Para ele assistir pelo processador, escolha VP9 em "Formato de vídeo".`);
+                // com os codificadores fechados, nem o VP9 comeca nesta live
+                : `${nameOf(peerId)} ficou de fora da live: ${choice.refused}.${local.encodersClosed ? "" : " Para ele assistir pelo processador, escolha VP9 em \"Formato de vídeo\"."}`);
             deny(peerId, "nogpu");
             return;
         }

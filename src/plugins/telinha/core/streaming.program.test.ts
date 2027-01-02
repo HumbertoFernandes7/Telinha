@@ -224,6 +224,15 @@ describe("os codificadores da pagina morrem com a imagem do programa chegando", 
         });
     }
 
+    test("o que travou ja saiu, e outro pede para assistir: a barra diz por que ele ficou de fora, sem a dica do VP9, que ali nao muda nada", async () => {
+        await startStreaming(screenOptions());
+        const a = await watcher("ana", { fps: 0, kbps: 0 });
+        await playing(H264_STALL_MS / 1000 + 1);
+        rig.room.receive("watch", { op: "stop" }, a.peerId);
+        await refused("beto");
+        assert.equal(rt.lastError, "beto ficou de fora da live: o vídeo desta live parou na placa de vídeo, e ela não começa outro (transmita de novo).");
+    });
+
     test("um envio nao comeca com outro saindo pela placa: ela esta cheia, como hoje, e a live segue pelo programa", async () => {
         await startStreaming(screenOptions());
         await watcher("ana");
