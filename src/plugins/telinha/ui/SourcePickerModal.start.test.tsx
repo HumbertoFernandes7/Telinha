@@ -23,6 +23,7 @@ import { captureStream } from "@test/fakes/webrtc";
 import { type LiveScene, openLiveScene } from "@test/helpers/wpf-live";
 import { openInHost, until } from "@test/helpers/wpf-modal";
 
+import { rememberChoices } from "./common";
 import { openSourcePicker } from "./SourcePickerModal";
 
 const tab = (name: RegExp) => screen.getByRole("tab", { name });
@@ -44,6 +45,8 @@ describe("SourcePickerModal: Transmitir de verdade (nucleo por tras)", () => {
     beforeEach(() => {
         scene.resetUi();
         stopStreaming();
+        // o seletor abre com a ultima escolha: a do teste anterior nao vale aqui
+        rememberChoices({ resolution: 1080, fps: 60, audio: true, access: "all" });
     });
 
     afterEach(() => {
