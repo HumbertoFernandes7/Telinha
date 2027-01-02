@@ -148,7 +148,7 @@ type banda struct {
 	// o corte que vale para mais de uma live (ver juntas)
 	perdendo atomic.Int64           // o teto, em bps, do ultimo segundo em que a perda pode ser das outras tambem; 0 = nao foi
 	junto    atomic.Pointer[aperto] // deixado por quem cortou, para o proximo segundo desta
-	sozinha  int                    // segundos perdendo sem nenhuma outra perder
+	sozinha  int                    // segundos perdendo sem nenhuma outra perder, ou ja perdaPropria
 
 	mandados, faltou int64                              // na entrada, ate o comeco da janela
 	comumEm          time.Time                          // a ultima vez em que a perda nao era de um amigo so
@@ -298,6 +298,9 @@ func (l *live) cuidaDaPerda(agora time.Time) {
 	}
 	teto, juntas := l.tetoMbps(), l.juntas(mediu && b.perda() >= perdaBaixa || turvos*2 > n)
 	if x := b.junto.Swap(nil); x != nil { // com a mesma memoria, elas sobem e cortam juntas, e a mais baixa alcanca a outra
+		if !entrada && ruins*2 <= n { // um degrau acaba com uma perda de ate 10% que seja de todas: se continuar, e so desta
+			b.sozinha = perdaPropria
+		}
 		b.comumEm, b.boas, b.calmas, b.espera = agora, 0, 0, entreDescidas
 		b.doeu, b.dobras, b.subiuEm = x.teto, x.dobras, time.Time{}
 		l.baixaDe(x.teto, "outra live perde junto")

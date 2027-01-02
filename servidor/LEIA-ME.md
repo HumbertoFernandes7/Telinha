@@ -83,7 +83,8 @@ Tudo em `banda.go`, conferido uma vez por segundo:
   em outro teto, ou quando alguém sai da live.
 - **Mais de uma live perdendo:** se uma corta (acima de 10%) no mesmo segundo em que outra perde 2% ou mais, o limite é do
   aparelho, como o Wi-Fi dele. A outra também desce, até 20% abaixo do teto da mais alta, e as duas guardam o mesmo limite e
-  sobem juntas. Quem perde há 3 s com as outras bem tem a internet ruim: esse corte é só dela.
+  sobem juntas. Quem perde há 3 s com as outras bem tem a internet ruim: esse corte é só dela. E quem perdia até 10% desce só
+  esse degrau: se a perda continua depois dele, não era do aparelho, e até ela passar os cortes das outras não contam.
 - **Tela parada, menu, saguão:** a perda só é medida a cada 200 pacotes; até lá o teto não mexe e ninguém sai pelo que já
   passou. E o teto só sobe no segundo em que a entrada usou pelo menos metade dele.
 - **Quem transmite ignora o teto:** acima de 1,5 vez ele, na média de 3 s, a live acaba (`semBanda`). Conta tudo o que o programa

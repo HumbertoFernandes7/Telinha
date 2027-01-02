@@ -1155,30 +1155,45 @@ func TestBandaParadaVolta(t *testing.T) {
 }
 
 // A internet de quem transmite a primeira so leva 6 Mbps. As outras nao descem por isso em 30 min, nem a que ja perdia 8% por
-// conta propria: o corte so e de todas quando a perda tambem e.
+// conta propria: o corte so e de todas quando a perda tambem e. Se as perdas comecam juntas nao da para saber: elas descem um
+// degrau, so um, e em 1 min estao de volta.
 func TestBandaSoUmaComInternetRuim(t *testing.T) {
 	t.Parallel()
 	for _, x := range []struct {
-		amigos []int
-		perdem []float64 // as outras, na entrada e em cada amigo
-		teto   float64
+		amigos       []int
+		perdem       []float64 // as outras, na entrada e em cada amigo, desde o comeco
+		piora        int       // o segundo em que a internet da primeira fica ruim
+		fundo        float64   // o que a primeira perde mesmo mandando pouco
+		antes        bool      // as outras fecham o segundo antes dela
+		teto, degrau float64
 	}{
-		{[]int{1, 1}, []float64{0}, 16.36}, {[]int{1, 1}, []float64{4}, 16.36}, {[]int{1, 1}, []float64{8}, 16.36},
-		{[]int{1, 1, 1}, []float64{0, 8}, 10.23},
+		{[]int{1, 1}, []float64{0}, 11, 0, false, 16.36, 16.36}, {[]int{1, 1}, []float64{4}, 11, 0, false, 16.36, 16.36},
+		{[]int{1, 1}, []float64{8}, 11, 0, false, 16.36, 16.36}, {[]int{1, 1, 1}, []float64{0, 8}, 11, 0, false, 10.23, 10.23},
+		{[]int{1, 1}, []float64{4}, 0, 0, false, 16.36, 13.09}, {[]int{1, 1}, []float64{8}, 0, 0, false, 16.36, 13.09},
+		{[]int{1, 1}, []float64{8}, 0, 0, true, 16.36, 13.09}, {[]int{2, 2}, []float64{4}, 0, 0, true, 9.09, 7.27},
+		{[]int{1, 1, 1}, []float64{8, 8}, 11, 0, false, 10.23, 8.18}, {[]int{1, 1}, []float64{3}, 0, 3, false, 16.36, 13.09},
 	} {
 		casas := varias(t, x.amigos)
 		ruim := casas[0]
 		for s := range 1800 {
-			manda := ruim.manda()
-			perde := 0.0
-			if s > 10 {
-				perde = max(0, 100*(manda-6)/manda)
-			}
-			ruim.segundo(manda, perde, 0)
-			for i, c := range casas[1:] {
-				if c.segundo(c.manda(), x.perdem[i], c.todos(x.perdem[i])...); c.teto() != x.teto {
-					t.Fatalf("%+v, aos %d s: o teto da live %d foi para %v", x, s, i+2, c.teto())
+			primeira := func() {
+				manda, perde := ruim.manda(), x.fundo
+				if s >= x.piora {
+					perde += max(0, 100*(manda-6)/manda)
 				}
+				ruim.segundo(manda, perde, ruim.todos(0)...)
+			}
+			if !x.antes {
+				primeira()
+			}
+			for i, c := range casas[1:] {
+				c.segundo(c.manda(), x.perdem[i], c.todos(x.perdem[i])...)
+				if teto := c.teto(); teto < x.degrau || s >= x.piora+60 && teto != x.teto {
+					t.Fatalf("%+v, aos %d s: o teto da live %d foi para %v", x, s, i+2, teto)
+				}
+			}
+			if x.antes {
+				primeira()
 			}
 			if teto := ruim.teto(); s > 30 && (teto < 4 || teto > 8) {
 				t.Fatalf("%+v, aos %d s: o da que so leva 6 Mbps esta em %v", x, s, teto)
@@ -1353,6 +1368,15 @@ func TestBandaCorteJunto(t *testing.T) {
 	b.quer("com perda, o corte seguinte so 2 s depois", []float64{6.4, 6.4, 5.12}, func() { b.segundo(b.manda(), 30, 30) })
 	if b.l.banda.doeu != 8 {
 		t.Errorf("o corte seguinte e do mesmo aperto, e o limite passou de 8 para %v", b.l.banda.doeu)
+	}
+	for _, perda := range [][2]float64{{30, 0}, {0, 30}} { // na entrada, e no amigo
+		b = junto(1, passa...)
+		for range 2 {
+			b.segundo(b.manda(), perda[0], perda[1])
+		}
+		if b.l.banda.perdendo.Load() == 0 {
+			t.Errorf("com %v%% um degrau nao basta: a perda que continua ainda pode ser de todas", perda)
+		}
 	}
 	b = junto(1, passa...)
 	b.quer("com 3%, a subida so 10 s depois", append(slices.Repeat([]float64{6.4}, 9), 6.72), func() { b.segundo(b.manda(), 0, 3) })
