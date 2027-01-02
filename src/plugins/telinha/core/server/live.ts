@@ -670,11 +670,18 @@ class ProgramLive implements ServerLive {
         if (this.stopped) return;
         // saiu ou foi expulso enquanto entrava
         if (!this.viewers.has(peerId)) return this.dropViewer(peerId);
-        rt.serverAction?.send(answer, { target: peerId }).catch(e => log.warn(`Falha ao responder ${peerLabel(peerId)}: ${errorText(e)}`));
+        this.answer(peerId, answer);
         if (!reason) return;
         log.warn(`O servidor da live não aceitou ${peerLabel(peerId)} (${reason})`);
-        if (reason !== "full" && reason !== "codec") return;
-        // ele nao tenta de novo sozinho
+        if (reason === "full" || reason === "codec") this.turnAway(peerId, reason);
+    }
+
+    private answer(peerId: PeerId, message: ServerViewerMessage) {
+        rt.serverAction?.send(message, { target: peerId }).catch(e => log.warn(`Falha ao responder ${peerLabel(peerId)}: ${errorText(e)}`));
+    }
+
+    /** Ele nao tenta de novo sozinho. */
+    private turnAway(peerId: PeerId, reason: "full" | "codec") {
         this.hooks.remove(peerId, "o servidor da live não aceitou");
         this.leftOut(peerId, LEFT_OUT[reason]);
     }

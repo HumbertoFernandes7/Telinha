@@ -805,8 +805,14 @@ function startExtras(local: LocalCapture, video: MediaStreamTrack) {
             publish();
         }
     });
+    local.autoQuality = quality.state;
+    local.captureWarning = null;
+    extras = { local, quality, monitor: monitorCapture(local, video), size: captureSizeOf(local), source: sourceSizeOf(local), resizedAt: -Infinity };
+}
+
+function monitorCapture(local: LocalCapture, track: MediaStreamTrack): CaptureMonitor | null {
     const monitor = new CaptureMonitor({
-        track: video,
+        track,
         kind: local.info.kind,
         onWarning: message => {
             if (rt.local !== local) return;
@@ -814,9 +820,7 @@ function startExtras(local: LocalCapture, video: MediaStreamTrack) {
             publish();
         }
     });
-    local.autoQuality = quality.state;
-    local.captureWarning = null;
-    extras = { local, quality, monitor: monitor.start() ? monitor : null, size: captureSizeOf(local), source: sourceSizeOf(local), resizedAt: -Infinity };
+    return monitor.start() ? monitor : null;
 }
 
 /** A janela capturada mudou de tamanho ha pouco (ou mudou e o tick ainda nao viu): a reducao ainda esta sendo reaplicada. */
@@ -898,19 +902,24 @@ function dropCopy(local: LocalCapture) {
     const { copy } = local;
     const source = local.captureTrack;
     if (!copy || !source) return;
+    swapVideo(local, copy.track, source, "cópia na hora", "captura direta");
+    local.copy = null;
+    copy.stop();
+    publish();
+}
+
+/** Troca a faixa de video em cada envio, sem renegociar. */
+function swapVideo(local: LocalCapture, from: MediaStreamTrack, to: MediaStreamTrack, was: string, now: string) {
     for (const peerId of local.viewers) {
         if (contained(peerId)) continue;
         // o encoder passa a receber outra faixa: a janela do checkStall recomeca (sem quadro ate aqui nao era culpa dele)
         const send = sends.get(peerId);
         if (send) send.stall = undefined;
-        send?.trace.changed("faixa: cópia na hora → captura direta");
-        videoSender(peerId, local)?.replaceTrack(source).catch(e => log.warn(`Falha ao voltar ${peerLabel(peerId)} para a captura direta: ${errorText(e)}`));
+        send?.trace.changed(`faixa: ${was} → ${now}`);
+        videoSender(peerId, local)?.replaceTrack(to).catch(e => log.warn(`Falha ao voltar ${peerLabel(peerId)} para a ${now}: ${errorText(e)}`));
     }
-    local.stream.removeTrack(copy.track);
-    local.stream.addTrack(source);
-    local.copy = null;
-    copy.stop();
-    publish();
+    local.stream.removeTrack(from);
+    local.stream.addTrack(to);
 }
 
 function stopExtras(local: LocalCapture) {
@@ -950,7 +959,7 @@ function stopCapture(local: LocalCapture, reason: string) {
     local.viewers.clear();
     for (const v of viewers) sends.delete(v);
     const healthy = viewers.filter(v => !contained(v));
-    if (rt.room && healthy.length && hasTracks(local)) {
+    if (rt.room && healthy.length && hasTracks(local.stream)) {
         try {
             rt.room.removeStream(local.stream, { target: healthy });
         } catch (e) {
@@ -1408,11 +1417,7 @@ function silenceStuck(peerId: PeerId, local: LocalCapture) {
 /** Tira o stream de um peer cujo addStream terminou depois de ele ter deixado de ser espectador. */
 function retract(room: Room, local: LocalCapture, peerId: PeerId) {
     if (contained(peerId)) return;
-    try {
-        room.removeStream(local.stream, { target: peerId });
-    } catch (e) {
-        log.warn("Falha ao remover o stream: " + errorText(e));
-    }
+    takeStream(room, local.stream, peerId);
     log.info(`Envio para ${peerLabel(peerId)} desfeito (ele deixou de ser espectador enquanto a mídia era preparada)`);
 }
 
@@ -1723,12 +1728,20 @@ function sendDirect(peerId: PeerId, local: LocalCapture, room: Room, entry: Peer
 }
 
 /** Falso so na live pelo servidor sem som: nada dela vai pela conexao direta. */
-function hasTracks(local: LocalCapture) {
-    return local.stream.getTracks().length > 0;
+function hasTracks(stream: MediaStream) {
+    return stream.getTracks().length > 0;
+}
+
+function takeStream(room: Room, stream: MediaStream, peerId: PeerId) {
+    try {
+        room.removeStream(stream, { target: peerId });
+    } catch (e) {
+        log.warn("Falha ao remover o stream: " + errorText(e));
+    }
 }
 
 function removeFrom(peerId: PeerId, reason: string) {
-    const { local } = rt;
+    const { local, room } = rt;
     sends.delete(peerId);
     if (!local?.viewers.delete(peerId)) return;
     qualityOf(local)?.removeViewer(peerId);
@@ -1736,13 +1749,7 @@ function removeFrom(peerId: PeerId, reason: string) {
     if (contained(peerId)) {
         // envio travado: o removeStream travaria o Discord; so o audio para
         silenceStuck(peerId, local);
-    } else if (hasTracks(local)) {
-        try {
-            rt.room?.removeStream(local.stream, { target: peerId });
-        } catch (e) {
-            log.warn("Falha ao remover o stream: " + errorText(e));
-        }
-    }
+    } else if (room && hasTracks(local.stream)) takeStream(room, local.stream, peerId);
     log.info(`${peerLabel(peerId)} deixou de receber a transmissão (${reason})`);
     publish();
 }
