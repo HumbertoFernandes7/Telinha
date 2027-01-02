@@ -2,7 +2,8 @@
 
 Recebe as lives de quem está na lista do dono, uma por pessoa e enquanto [couber](#quem-cabe), e repassa cada uma para alguns
 amigos, sem recodificar. Quem transmite manda uma cópia só, e chega pelos relays do Telinha, de qualquer lugar. No modo de teste
-não há lista, só cabe uma live, e a combinação é por HTTP (WHIP para transmitir, WHEP para assistir).
+não há lista, e a combinação é por HTTP (WHIP para transmitir, WHEP para assistir; `?conta=2` no endereço faz de conta que é
+outra pessoa, para haver mais de uma live).
 
 ## Compilar
 
@@ -67,6 +68,26 @@ teto também desce com a perda (ver Internet ruim).
 Uma live ou um amigo a mais só entra se couber nos lugares e se todas as lives continuarem com 8 Mbps ou mais. Vale a ordem de
 chegada, até para o dono, e ninguém que já está sai para outro entrar. Com os valores de fábrica: 1 live com até 5 amigos, 2 com 4
 ao todo, ou 3 com 4 ao todo. Quem recomeça a própria live fica com o lugar dela.
+
+Várias lives no G5S ainda não foram medidas: os números com mais de uma são conta. Para medir, ver [Testar](#testar).
+
+### Outro aparelho
+
+Os limites são de cada aparelho e vêm das opções: `-total-mbps`, `-max-espectadores`, `-live-mbps` e `-peso-entrada`. No serviço
+instalado, ponha as suas em `/etc/systemd/system/telinha-servidor.service.d/aparelho.conf`, que o `instalar.sh` não apaga. Um
+exemplo, para um aparelho no cabo (os números são só ilustração, meça o seu):
+
+```ini
+[Service]
+# a linha vazia apaga a do serviço; a de baixo é a dele, com os limites no fim
+ExecStart=
+ExecStart=/telinha-servidor -interface eth0 -token-arquivo ${CREDENTIALS_DIRECTORY}/token -stun stun.l.google.com:19302 -total-mbps 200 -max-espectadores 20 -peso-entrada 0
+Environment=GOMEMLIMIT=400MiB
+MemoryMax=512M
+```
+
+Depois, `sudo systemctl daemon-reload && sudo systemctl restart telinha-servidor` (derruba quem está no ar). Como o arquivo
+repete o `ExecStart`, confira-o quando uma atualização mudar o do serviço.
 
 ## Internet ruim
 
@@ -214,9 +235,16 @@ Ao reiniciar o codificador, continue a sequência ou refaça a conexão.
   PC: a conexão só fecha se o firewall do aparelho deixar entrar a porta 8788, e o do G5S não deixa.
   Para não digitar: `http://localhost:8787/#token=...&modo=assistir&n=3`.
 - **Automáticos:** `go test ./...` (~1 min; `-short` pula os mais lentos). Não pegam incompatibilidade com o navegador.
-- **Carga sem navegador (Linux):** compile `./carga` do mesmo jeito e, com o servidor no ar:
-  `TELINHA_TOKEN="$(cat token)" ./carga -ip 192.168.0.50 -pid "$(pidof telinha-servidor)" -espectadores 3 -mbps 15`.
-  No mesmo aparelho, isso mede o processador, não o Wi-Fi.
+- **Carga sem navegador:** o `./carga` faz os transmissores e os amigos, contra um servidor em `-modo-teste`. Compile com
+  `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o ../dist/carga ./carga` (aparelho) ou `go build -o ../dist/carga.exe ./carga`
+  (PC com Windows). `-lives` é quantos transmitem (padrão 1), `-espectadores` quantos assistem **cada** live, e `-mbps` a taxa de
+  **cada** uma. Ele manda essa taxa mesmo que o teto seja menor, e o servidor encerra quem passa de 1,5 vez o teto: com 2 lives
+  de 2 amigos o teto é 9, então use `-mbps 8`.
+  - No mesmo aparelho, mede o processador e a memória, não o Wi-Fi:
+    `TELINHA_TOKEN="$(cat token)" ./carga -ip 192.168.0.50 -pid "$(pidof telinha-servidor)" -lives 2 -mbps 8`
+  - De um PC, com o túnel aberto e o token do servidor em `TELINHA_TOKEN`, o Wi-Fi entra na conta (`-ip` é o do PC):
+    `./carga.exe -ip 192.168.0.20 -lives 2 -mbps 8`. O processador, a memória e a temperatura do aparelho ficam sem medir, e o
+    `-temp-max` não vale: acompanhe por lá.
 - **Estado:** `curl -H "Authorization: Bearer $(cat token)" http://127.0.0.1:8787/estado`
 
 ## Desinstalar

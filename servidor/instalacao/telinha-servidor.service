@@ -1,7 +1,7 @@
 # Servidor da live do Telinha: liga com o aparelho, com usuário só dele, sem ver os arquivos de ninguém.
 # Instalado por instalar.sh. A trava da rede fica em 63_telinha_servidor.nft.
 [Unit]
-Description=Telinha: repassa a live para os amigos
+Description=Telinha: repassa as lives para os amigos
 # sem a trava da rede ele não liga
 Requires=nftables.service telinha-servidor-trava.service
 After=nftables.service telinha-servidor-trava.service NetworkManager.service
@@ -9,6 +9,7 @@ StartLimitIntervalSec=0
 
 [Service]
 User=telinha-servidor
+# os limites de outro aparelho não vão aqui: ver "Outro aparelho" no LEIA-ME.md (aparelho.conf)
 ExecStart=/telinha-servidor -interface wlan0 -token-arquivo ${CREDENTIALS_DIRECTORY}/token -stun stun.l.google.com:19302
 # só abre o /estado, e só de dentro do aparelho
 LoadCredential=token:/etc/telinha-servidor/token
@@ -16,7 +17,7 @@ LoadCredential=token:/etc/telinha-servidor/token
 StateDirectory=telinha-servidor
 StateDirectoryMode=0700
 Restart=always
-# caiu: volta em 1 s, com a live ainda na tela de quem assiste. Sem Wi-Fi, vai espaçando até 20 s
+# caiu: volta em 1 s, com as lives ainda na tela de quem assiste. Sem Wi-Fi, vai espaçando até 20 s
 RestartSec=1
 RestartSteps=6
 RestartMaxDelaySec=20
@@ -58,7 +59,7 @@ SystemCallFilter=~@privileged @resources @aio
 SystemCallErrorNumber=EPERM
 UMask=0077
 
-# Um defeito nele não derruba o aparelho. Com 1 amigo usa 31 MB; cada um soma uns 6
+# Um defeito nele não derruba o aparelho. Com 1 live e 1 amigo usa 31 MB; cada amigo soma uns 6 (com várias lives, não foi medido)
 Environment=GOMEMLIMIT=120MiB
 MemoryMax=160M
 MemorySwapMax=0
