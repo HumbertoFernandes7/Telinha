@@ -36,7 +36,7 @@ import {
     isForeignEncoder, isH264HwProbing, isOffHardwareHwOnly, isSoftwareH264, isTransientSoftwareH264, NO_GPU_SEND_TEXT, noteH264Fallback, pickNegotiatedCodec, softwareFallback,
     whyNoGpuSendHere, whyNoHwOnlyHere
 } from "./codec";
-import { blockOf, captureTrackOf, getPc, type LocalCapture, peerLabel, publish, rt, setLastError } from "./context";
+import { blockOf, captureTrackOf, getPc, type LocalCapture, type PeerEntry, peerLabel, publish, rt, setLastError } from "./context";
 import { type EvenTrack, firstFrameSize, type FrameSize, startEvenTrack } from "./evenTrack";
 import { DUAL_GPU_BAR_SUFFIX } from "./gpuAdapters";
 import { discordHwAccelSetting } from "./hwAccel";
@@ -1655,7 +1655,11 @@ function sendTo(peerId: PeerId, carried?: CarriedCodec) {
         local.server.addViewer(peerId);
         return;
     }
+    sendDirect(peerId, local, room, entry, carried, waitedSince);
+}
 
+/** O envio de sendTo, direto deste PC: quem chama ja conferiu se ele pode assistir. `waitedSince`: desde quando espera a sonda. */
+function sendDirect(peerId: PeerId, local: LocalCapture, room: Room, entry: PeerEntry, carried?: CarriedCodec, waitedSince?: number) {
     let decision = carried?.decision;
     if (!decision) {
         const choice: GpuCodecChoice = local.onlyVp9 && !vp9ByHand()
