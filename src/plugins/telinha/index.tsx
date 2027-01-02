@@ -9,7 +9,7 @@ import "./ui/styles.css";
 import { Button } from "@components/Button";
 import { Paragraph } from "@components/Paragraph";
 import { copyToClipboard } from "@utils/clipboard";
-import definePlugin from "@utils/types";
+import definePlugin, { type Plugin } from "@utils/types";
 import { showToast } from "@webpack/common";
 
 import { startSession, stopSession } from "./actions";
@@ -35,8 +35,8 @@ import { callViewPatches, renderCallTileStream, stopCallView, TrayVolume } from 
 import { runAction } from "./ui/common";
 import { DiagShareSection } from "./ui/DiagShareUI";
 import { IdentitySection } from "./ui/IdentityUI";
-import { panelJsx, voiceUserIconsJsx } from "./ui/jsxShims";
-import { renderToolboxActions, userContextMenuPatch } from "./ui/menus";
+import { panelJsx, settingsCogJsx, voiceUserIconsJsx } from "./ui/jsxShims";
+import { renderToolboxActions, setSettingsMenuPlugin, userContextMenuPatch } from "./ui/menus";
 import { startNotices, stopNotices } from "./ui/notices";
 import { startSounds, stopSounds } from "./ui/sounds";
 import { StuckEncoderSection } from "./ui/StuckEncoderSection";
@@ -128,7 +128,19 @@ export default definePlugin({
             }
         },
         // Assistir dentro da tela da call (tiles dos participantes); detalhes em ui/callView/patches.ts
-        ...callViewPatches
+        ...callViewPatches,
+        // Engrenagem do painel da conta (mesmo modulo da barra, la em cima): o clique abre o menu com as configuracoes do
+        // Discord e as do Telinha (ui/menus.tsx). So muda a funcao jsx: o botao direito e as outras props seguem do Discord.
+        // Trecho real (build 700817; cduTBL = USER_SETTINGS, o nome do botao, so aparece nesta chamada):
+        //   (0,i.jsx)(rk.A,{ref:_,tooltipText:t,tooltipPositionKey:n,onClick:h,onContextMenu:l,
+        //   "aria-label":eq.intl.string(eq.t.cduTBL),icon:(0,i.jsx)(p,{...}),...m.events,plated:null!=c})
+        {
+            find: "#{intl::USER_PROFILE_ACCOUNT_POPOUT_BUTTON_A11Y_LABEL}",
+            replacement: {
+                match: /\i\.(jsxs?)(?=\)\(\i(?:\.\i)?,{[^{}]*?onClick:[^{}]*?#{intl::USER_SETTINGS}\))/,
+                replace: "$self.settingsCogJsx.$1"
+            }
+        }
     ],
 
     contextMenus: {
@@ -137,7 +149,9 @@ export default definePlugin({
 
     toolboxActions: renderToolboxActions,
 
-    start() {
+    start(this: Plugin) {
+        // a engrenagem do painel da conta passa a oferecer as configuracoes do Telinha
+        setSettingsMenuPlugin(this);
         // v0.1.0 → v0.2.0: "Aprovar quem vai assistir" vira "Quem pode assistir (padrão)"
         migrateAccessSettings();
         // ate a v0.3.x: "Qualidade padrão" vira "Resolução padrão" + "FPS padrão"
@@ -167,6 +181,7 @@ export default definePlugin({
     },
 
     stop() {
+        setSettingsMenuPlugin(null);
         stopUsageReports();
         stopUpdateChecks();
         stopUpdateNotices();
@@ -179,6 +194,7 @@ export default definePlugin({
 
     panelJsx,
     voiceUserIconsJsx,
+    settingsCogJsx,
     renderCallTileStream,
     TrayVolume
 });

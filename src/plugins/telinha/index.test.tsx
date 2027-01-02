@@ -22,8 +22,8 @@ import { flushPromises, useFakeClock } from "@test/fakes/clock";
 import { installNative, type NativeEnv, updateStatus as statusOf } from "@test/fakes/native";
 import { act, fireEvent, render, screen, waitFor } from "@test/fakes/render";
 import {
-    caughtErrors, clipboard, clipboardImpl, FluxDispatcher, FRIEND_ID, loggerLines, notifications, pluginSettings, PopoutActions, resetVencordFakes, SelectedChannelStore,
-    toasts, VOICE_CHANNEL_ID, webpackModules
+    caughtErrors, clipboard, clipboardImpl, contextMenu, FluxDispatcher, FRIEND_ID, loggerLines, modals, notifications, pluginSettings, PopoutActions, resetVencordFakes,
+    SelectedChannelStore, toasts, VOICE_CHANNEL_ID, webpackModules
 } from "@test/fakes/vencord";
 import { installWebRtc, type WebRtcEnv } from "@test/fakes/webrtc";
 import { applyPatch, evalExpression, type PatchLike, SELF } from "@test/helpers/wpc-patches";
@@ -32,7 +32,7 @@ import type { ReactElement } from "react";
 import plugin from "./index";
 import { settings } from "./settings";
 import { callViewPatches, renderCallTileStream } from "./ui/callView";
-import { panelJsx, voiceUserIconsJsx } from "./ui/jsxShims";
+import { panelJsx, settingsCogJsx, voiceUserIconsJsx } from "./ui/jsxShims";
 import { renderToolboxActions, userContextMenuPatch } from "./ui/menus";
 import { openViewer } from "./ui/viewerWindows";
 
@@ -60,6 +60,7 @@ describe("o que o Vencord le do plugin", () => {
     test("os ganchos apontam para os modulos certos (o Vencord chama estes objetos)", () => {
         assert.equal(plugin.panelJsx, panelJsx);
         assert.equal(plugin.voiceUserIconsJsx, voiceUserIconsJsx);
+        assert.equal(plugin.settingsCogJsx, settingsCogJsx);
         assert.equal(plugin.renderCallTileStream, renderCallTileStream);
         assert.equal(plugin.toolboxActions, renderToolboxActions);
         assert.deepEqual(Object.keys(plugin.contextMenus!), ["user-context"]);
@@ -68,8 +69,8 @@ describe("o que o Vencord le do plugin", () => {
         assert.equal(typeof plugin.stop, "function");
     });
 
-    test("quatro patches: painel da conta, etiqueta na lista de voz, a tela da call e o volume da barra", () => {
-        assert.equal(patches.length, 4);
+    test("cinco patches: painel da conta, etiqueta na lista de voz, a tela da call, o volume da barra e a engrenagem", () => {
+        assert.equal(patches.length, 5);
         for (const p of patches) {
             assert.ok(typeof p.find === "string" && p.find.length > 8, "cada patch diz em qual modulo do Discord age");
             assert.ok(p.replacement.match instanceof RegExp);
@@ -77,6 +78,7 @@ describe("o que o Vencord le do plugin", () => {
         assert.match(patches[0].find as string, /USER_PROFILE_ACCOUNT_POPOUT_BUTTON_A11Y_LABEL/);
         assert.match(patches[1].find as string, /GUEST_NAME_SUFFIX/);
         assert.equal(patches[2], callViewPatches[0], "o patch da tela da call vem de ui/callView/patches.ts");
+        assert.equal(patches[4].find, patches[0].find, "a engrenagem fica no mesmo modulo do painel da conta");
     });
 });
 
@@ -150,6 +152,55 @@ describe("patch da lista de voz (a etiqueta TELINHA antes dos icones da linha)",
         assert.equal(original.type, Icons);
         assert.equal((original.props as { user: { id: string; }; }).user.id, FRIEND_ID);
         assert.deepEqual((tag.props as { userId: string; collapsed: boolean; }), { userId: FRIEND_ID, collapsed: false });
+    });
+});
+
+describe("patch da engrenagem do painel da conta (o clique abre o menu das configuracoes)", () => {
+    const cog = patches[4];
+    // trecho real do Discord (stable, build 700817): o botao da engrenagem e o que vem antes e depois dele
+    const call = "(rk.A,{ref:_,tooltipText:t,tooltipPositionKey:n,onClick:h,onContextMenu:l,\"aria-label\":eq.intl.string(eq.t.cduTBL),icon:(0,i.jsx)(p,{size:\"refresh_sm\",color:\"currentColor\",className:d}),...m.events,plated:null!=c})";
+    const real = (jsx: string) => "else t=eq.intl.string(eq.t.cduTBL);let p=tm.SettingsIcon,m=(0,r2.w)();return p=null!=a?r3.SettingsInfoIcon:m.Component,"
+        + `(0,i.jsxs)(i.Fragment,{children:[(0,${jsx})${call},(0,i.jsx)(aC,{targetElementRef:_,shouldShow:E,onDismiss:()=>f(!1)})]})`;
+    const mic = "(0,i.jsx)(rk.A,{tooltipText:g,onClick:l,onContextMenu:r,onMouseEnter:h,role:\"switch\",icon:x})";
+
+    test("no trecho real troca so a funcao jsx da engrenagem; o resto, com o botao direito, fica como esta", () => {
+        assert.equal(applyPatch(cog, real("i.jsx")), real(`${SELF}.settingsCogJsx.jsx`));
+        assert.equal(applyPatch(cog, real("i.jsxs")), real(`${SELF}.settingsCogJsx.jsxs`));
+    });
+
+    test("o microfone e o fone, que usam o mesmo botao, nao sao tocados", () => {
+        assert.equal(applyPatch(cog, mic), mic);
+        assert.equal(applyPatch(cog, `${mic},${real("i.jsx")}`), `${mic},${real(`${SELF}.settingsCogJsx.jsx`)}`);
+    });
+
+    test("os dois patches do modulo casam juntos, em qualquer ordem", () => {
+        const panel = "(0,i.jsx)(aB,{currentUser:e,userTag:A,occluded:L})";
+        const both = `(0,${SELF}.panelJsx.jsx)(aB,{currentUser:e,userTag:A,occluded:L}),${real(`${SELF}.settingsCogJsx.jsx`)}`;
+        assert.equal(applyPatch(cog, applyPatch(patches[0], `${panel},${real("i.jsx")}`)), both);
+        assert.equal(applyPatch(patches[0], applyPatch(cog, `${panel},${real("i.jsx")}`)), both);
+    });
+
+    test("outro plugin que embrulhe o onClick antes nao atrapalha", () => {
+        const wrapped = real("i.jsx").replace("onClick:h", "onClick:$.wrap(h)");
+        assert.ok(applyPatch(cog, wrapped).includes(`(0,${SELF}.settingsCogJsx.jsx)(rk.A,{ref:_`));
+    });
+
+    test("o codigo que sai desenha o botao do Discord; com o plugin parado o clique e o de sempre", () => {
+        const Button = ({ onClick, onContextMenu, "aria-label": label }: Record<string, any>) => <button aria-label={label} onClick={onClick} onContextMenu={onContextMenu} />;
+        const onClick = mock.fn();
+        const onContextMenu = mock.fn();
+        render(evalExpression(applyPatch(cog, `(0,i.jsx)${call}`), {
+            Vencord: { Plugins: { plugins: { Telinha: plugin } } },
+            i: { jsx: () => null }, rk: { A: Button }, eq: { intl: { string: (key: string) => key }, t: { cduTBL: "Configurações de usuário" } },
+            _: null, t: "", n: "", h: onClick, l: onContextMenu, p: "svg", d: "", m: { events: {} }, c: null
+        }) as ReactElement);
+
+        const button = screen.getByRole("button", { name: "Configurações de usuário" });
+        fireEvent.click(button);
+        assert.equal(onClick.mock.callCount(), 1);
+        assert.equal(contextMenu.current, null);
+        fireEvent.contextMenu(button);
+        assert.equal(onContextMenu.mock.callCount(), 1);
     });
 });
 
@@ -272,6 +323,23 @@ describe("start e stop do plugin", () => {
         native.restore();
         rtc.restore();
         mock.restoreAll();
+    });
+
+    test("ligado, a engrenagem abre o menu e 'Configurações do Telinha' leva a pagina deste plugin; parado, volta ao clique normal", () => {
+        const openDiscord = mock.fn();
+        render(settingsCogJsx.jsx("button", { onClick: openDiscord, children: "engrenagem" }));
+        const cog = screen.getByRole("button", { name: "engrenagem" });
+        plugin.start();
+        fireEvent.click(cog);
+        assert.equal(openDiscord.mock.callCount(), 0);
+        render(<>{contextMenu.current!.render()}</>);
+        fireEvent.click(screen.getByRole("menuitem", { name: "Configurações do Telinha" }));
+        render(<>{modals.element()}</>);
+        assert.ok(screen.getByRole("heading", { name: "Telinha" }));
+
+        plugin.stop();
+        fireEvent.click(cog);
+        assert.equal(openDiscord.mock.callCount(), 1);
     });
 
     test("start migra a opcao antiga e liga a sessao, os avisos, os sons, os avisos de atualizacao e as verificacoes; stop desliga tudo", async t => {
