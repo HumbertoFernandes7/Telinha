@@ -26,7 +26,7 @@ import { getState } from "@plugins/telinha/store";
 import type { StreamOptions } from "@plugins/telinha/types";
 import { installWebAudio } from "@test/fakes/audio";
 import { pluginSettings } from "@test/fakes/vencord";
-import { type FakeMediaStream, FakeMediaStreamTrack, type FakeRTCPeerConnection } from "@test/fakes/webrtc";
+import { EncoderSim, type FakeMediaStream, FakeMediaStreamTrack, type FakeRTCPeerConnection } from "@test/fakes/webrtc";
 import { ended, FakeProgram, FakeServer, ready, routes, stats, TOKEN } from "@test/helpers/server-live";
 import {
     canvas2d, createRig, destroyRig, enterCall, leaveCall, logMark, media, removalsFrom, repliesTo, screenOptions, seconds, setMembers, type StreamingRig, streamsTo, turns, videoSenderOf
@@ -422,7 +422,11 @@ describe("o servidor da live lotou", () => {
         assert.equal(getState().local!.autoQuality, null);
 
         await watch("peerA");
-        assert.notEqual(getState().local!.autoQuality, null);
+        // internet estreita so para ele: a qualidade dele baixa, e a barra, que fala da live inteira, nao diz nada
+        new EncoderSim({ availableKbps: 500 }).attach(sender("peerA"));
+        await playing(40);
+        assert.equal(sender("peerA").encoding.scaleResolutionDownBy, 1.5);
+        assert.equal(getState().local!.autoQuality, null);
         assert.ok(getLocalPreviewStream() === preview);
         // imagem preta: numa live direta, o monitor escreveria o aviso dele por cima
         const monitored = media.played.at(-1)!;
@@ -436,7 +440,6 @@ describe("o servidor da live lotou", () => {
 
         kickViewer("peerA");
         await turns();
-        assert.equal(getState().local!.autoQuality, null);
         assert.ok(monitored.srcObject === null, "o vigia parou");
         assert.ok(getLocalPreviewStream() === preview);
     });
@@ -571,7 +574,7 @@ describe("o servidor da live lotou", () => {
         await playing();
         assert.equal(images.starts.length, 2, "nao insiste");
         assert.deepEqual([serverReplies("peerA").at(-1)?.op, serverReplies("peerB").at(-1)?.op, local().viewers.size], ["error", "error", 0]);
-        assert.deepEqual([sentTracks("peerA").length, getState().local!.autoQuality], [0, null]);
+        assert.equal(sentTracks("peerA").length, 0);
     });
 
     test("param de novo mais de 1 minuto depois: outra queda, outra vez", async () => {

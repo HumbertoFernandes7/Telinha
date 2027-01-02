@@ -804,13 +804,16 @@ function startExtras(local: LocalCapture, video: MediaStreamTrack) {
         gpuCapture: () => captureEndedText(local.info.kind) != null,
         liveWeight: currentLiveWeight,
         changed: () => {
-            if (rt.local !== local) return;
+            if (rt.local !== local || local.server) return;
             local.autoQuality = quality.state;
             publish();
         }
     });
-    local.autoQuality = quality.state;
-    if (!local.server) local.captureWarning = null;
+    // pelo servidor, a barra fala da live inteira, e isto e so de quem recebe direto
+    if (!local.server) {
+        local.autoQuality = quality.state;
+        local.captureWarning = null;
+    }
     extras = { local, quality, monitor: monitorCapture(local, video), size: captureSizeOf(local), source: sourceSizeOf(local), resizedAt: -Infinity };
 }
 
@@ -938,7 +941,6 @@ function useProgramImages(local: LocalCapture, even: EvenTrack | null) {
     if (!even) {
         stopExtras(local);
         local.stream = local.server!.sound;
-        local.autoQuality = null;
     } else if (before) {
         swapVideo(local, before.track, even.track, "imagem do programa", "imagem nova do programa");
         if (extras?.local !== local) return;
