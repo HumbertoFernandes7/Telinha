@@ -17,24 +17,27 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 
 import { stopStreaming } from "@plugins/telinha/actions";
+import { resetScreenAudioHelperBlockForTests, startScreenAudioCapture } from "@plugins/telinha/core/audio/screenAudio";
 import { qualityFromSettings } from "@plugins/telinha/core/quality/choice";
+import { refreshScreenAudioChromium, resetScreenAudioChromiumForTests } from "@plugins/telinha/core/screenAudioChromium";
 import { QUALITY } from "@plugins/telinha/core/streaming";
 import { isStreamAccess } from "@plugins/telinha/protocol";
 import { getEventLog, getState } from "@plugins/telinha/store";
 import { defaultQuality } from "@plugins/telinha/ui/common";
 import { eventually, useFakeClock } from "@test/fakes/clock";
+import { installNative } from "@test/fakes/native";
 import { trystero } from "@test/fakes/trystero";
 import { OTHER_ID, pluginSettings, resetVencordFakes } from "@test/fakes/vencord";
 import { type Call, friendArrives, goLive, joinCall } from "@test/helpers/wpc-session";
 import { OptionType } from "@utils/types";
 
-import { migrateAccessSettings, migrateCodecSettings, migrateGpuCaptureSettings, migrateGpuPrioritySettings, migrateQualitySettings, settings } from "./settings";
+import { migrateAccessSettings, migrateCodecSettings, migrateGpuCaptureSettings, migrateGpuPrioritySettings, migrateQualitySettings, resetShownSettingsForTests, settings } from "./settings";
 
 // defaultQuality ("Qualidade padrão", ate a v0.3.x) virou defaultResolution + defaultFps: migrateQualitySettings
 const STORED_KEYS = [
+    "playSounds", "captureByProgram", "codec", "codecStatus", "liveServer", "liveServerAddress", "liveServerList", "autoUpdate", "shareDiagnostics",
     "groupPassword", "rejectOutsiders", "defaultAccess", "requireVerifiedIdentity", "defaultResolution", "defaultFps", "autoQuality", "jitterCushion",
-    "shareAudioByDefault", "playSounds", "codec", "codecStatus", "autoUpdate", "shareDiagnostics", "gpuCapture", "gpuPriorityMode", "captureBoostStatus",
-    "screenAudioChromium", "liveServer", "liveServerAddress", "liveServerList", "captureByProgram", "liveServerInfo"
+    "shareAudioByDefault", "gpuCapture", "gpuPriorityMode", "captureBoostStatus", "screenAudioChromium", "liveServerInfo"
 ];
 
 describe("as opcoes", () => {
@@ -132,7 +135,9 @@ describe("as opcoes", () => {
         ]);
     });
 
-    test("'Exigir identidade verificada' aparece (o build tem Client ID do Discord)", () => {
+    test("'Exigir identidade verificada' no padrao fica fora da pagina; desligada, aparece", () => {
+        assert.equal(settings.def.requireVerifiedIdentity.hidden(), true);
+        pluginSettings.load({ requireVerifiedIdentity: false });
         assert.equal(settings.def.requireVerifiedIdentity.hidden(), false);
     });
 
@@ -140,8 +145,112 @@ describe("as opcoes", () => {
         const def = settings.def.shareDiagnostics;
         assert.equal(def.default, false);
         assert.equal(def.displayName, "Compartilhar diagnóstico para ajudar a depurar");
-        assert.equal(def.description, "Quem também ligou esta opção e está na mesma call pode pedir o registro do Telinha deste PC; vai só o registro do Telinha (com os nomes de quem está na call), sem IP; enquanto quem pediu mantiver o pedido, o envio recomeça sozinho quando você reabrir o Discord.");
+        assert.equal(def.description, "Quem também ligou e está na mesma call pode pedir o registro do Telinha deste PC, que leva os nomes de quem está na call, sem IP. Enquanto a pessoa mantiver o pedido, o envio recomeça quando você reabrir o Discord.");
         assert.equal(def.hidden(), false);
+    });
+});
+
+describe("o que aparece na pagina", () => {
+    const WINDOWS = "Mozilla/5.0 (Windows NT 10.0)";
+    // [chave, valor diferente do padrao, padrao]
+    const HIDDEN_AT_DEFAULT = [
+        ["groupPassword", "senha", ""],
+        ["rejectOutsiders", false, true],
+        ["requireVerifiedIdentity", false, true],
+        ["autoQuality", false, true],
+        ["jitterCushion", 0, 200],
+        ["gpuCapture", false, true],
+        ["gpuPriorityMode", "high", "realtime"]
+    ] as const;
+
+    const isHidden = (key: string) => !!(settings.def as Record<string, { hidden?(): boolean; }>)[key].hidden?.();
+    // o fake nao esconde o CUSTOM como o Vencord: nunca vai para a pagina
+    const shown = () => Object.keys(settings.def).filter(key => key !== "liveServerInfo" && !isHidden(key));
+
+    function onDisk(values: Record<string, unknown>) {
+        pluginSettings.load(values, { lazy: true });
+    }
+
+    beforeEach(() => {
+        resetVencordFakes();
+        resetShownSettingsForTests();
+        resetScreenAudioChromiumForTests();
+        onDisk({});
+    });
+
+    after(() => {
+        resetShownSettingsForTests();
+    });
+
+    test("instalacao nova no Windows: a lista e a ordem (os componentes se escondem sozinhos)", t => {
+        t.mock.getter(navigator, "userAgent", () => WINDOWS);
+        assert.equal(shown().join(), "playSounds,captureByProgram,codec,codecStatus,liveServer,autoUpdate,shareDiagnostics");
+    });
+
+    test("instalacao nova no Linux: sem as opcoes da live pelo servidor", t => {
+        t.mock.getter(navigator, "userAgent", () => "Mozilla/5.0 (X11; Linux x86_64)");
+        assert.equal(shown().join(), "playSounds,codec,codecStatus,autoUpdate,shareDiagnostics");
+    });
+
+    test("no padrao (salvo ou nao) some, e a checagem nao grava nada", () => {
+        for (const [key, , def] of HIDDEN_AT_DEFAULT) {
+            onDisk({});
+            assert.equal(isHidden(key), true, `${key}: nada salvo`);
+            assert.equal(Object.keys(settings.plain).length, 0, `${key}: gravou`);
+            onDisk({ [key]: def });
+            assert.equal(isHidden(key), true, `${key}: padrao salvo`);
+        }
+    });
+
+    test("valor diferente aparece, e continua na pagina se voltar ao padrao na mesma partida", () => {
+        for (const [key, other, def] of HIDDEN_AT_DEFAULT) {
+            onDisk({ [key]: other });
+            assert.equal(isHidden(key), false, `${key}: mudado`);
+            onDisk({ [key]: def });
+            assert.equal(isHidden(key), false, `${key}: voltou ao padrao`);
+        }
+    });
+
+    test("as escolhas da tela de transmitir ficam sempre fora da pagina", () => {
+        onDisk({ defaultAccess: "friends", defaultResolution: 720, defaultFps: 30, shareAudioByDefault: false });
+        for (const key of ["defaultAccess", "defaultResolution", "defaultFps", "shareAudioByDefault"]) assert.equal(isHidden(key), true, key);
+    });
+
+    test("a linha de estado da captura aparece junto com a captura ou a prioridade", () => {
+        assert.equal(isHidden("captureBoostStatus"), true);
+        onDisk({ gpuCapture: false });
+        assert.equal(isHidden("captureBoostStatus"), false);
+        resetShownSettingsForTests();
+        onDisk({ gpuPriorityMode: "off" });
+        assert.equal(isHidden("captureBoostStatus"), false);
+    });
+
+    test("o som pelo proprio Discord so aparece ligado, pedido, desligado a mao ou com o ajudante bloqueado", async t => {
+        const base = { loader: true, saved: false, userOff: false, build: 26300, requested: false, applied: null, disableFeatures: null, loaderReason: null, saveError: null };
+        for (const [patch, hidden] of [[{}, true], [{ saved: true }, false], [{ requested: true, applied: true }, false], [{ userOff: true }, false]] as const) {
+            const env = installNative({ screenAudioFlagStatus: async () => ({ ...base, ...patch }) });
+            t.after(() => env.restore());
+            await refreshScreenAudioChromium();
+            assert.equal(isHidden("screenAudioChromium"), hidden, JSON.stringify(patch));
+            env.restore();
+        }
+    });
+
+    test("ajudante de audio bloqueado: o interruptor do som aparece", async t => {
+        resetScreenAudioHelperBlockForTests();
+        const unused = async () => { };
+        const env = installNative({
+            startScreenAudio: async () => ({ ok: false, reason: "bloqueado", helperProblem: "blocked" }),
+            readScreenAudio: unused,
+            stopScreenAudio: unused
+        });
+        t.after(() => {
+            env.restore();
+            resetScreenAudioHelperBlockForTests();
+        });
+        assert.equal(isHidden("screenAudioChromium"), true);
+        await assert.rejects(startScreenAudioCapture());
+        assert.equal(isHidden("screenAudioChromium"), false);
     });
 });
 
