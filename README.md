@@ -68,7 +68,7 @@ Na live direta, o PC de quem transmite manda uma cópia da imagem para cada amig
 
 - Várias pessoas liberadas podem transmitir ao mesmo tempo, enquanto o aparelho der conta. Com o padrão, cabem 1 live com até 5 amigos, ou 2 ou 3 lives com 4 amigos ao todo. Quanto mais lives e gente, menor a qualidade de cada uma. Quem chega e não cabe recebe o aviso, e ninguém que já está sai.
 - Só o **Windows** transmite pelo servidor, com uma placa de vídeo que gere H.265. O programa que faz isso, o `telinha-live.exe`, vem no pacote e só é aberto enquanto você transmite. Ele ainda não é assinado digitalmente, então o antivírus pode bloquear; aí transmita direto, que a captura passa a ser a do próprio Discord.
-- **"Captura pelo programa do Telinha"**, nas configurações, vem **ligada**: esse programa captura a tela uma vez só, também na live direta, e quem não cabe no servidor recebe direto do seu PC, sozinho. Se ela não servir no seu PC (placa AMD, por exemplo), a captura é a do próprio Discord.
+- **"Captura pelo programa do Telinha"**, nas configurações, vem **ligada**: esse programa captura a tela uma vez só, também na live direta, e quem não cabe no servidor recebe direto do seu PC, sozinho. Se ela não servir no seu PC (Windows 10 ou placa AMD, por exemplo), a captura é a do próprio Discord.
 - Quem assiste precisa de uma placa de vídeo que abra H.265 e da versão nova do Telinha. Quem não tiver fica de fora dessa live, com aviso.
 - Resolução e FPS não mudam no meio: pare e transmita de novo.
 

@@ -187,6 +187,24 @@ export function downloadUpdateNow() {
     return withProgress(api => api.updateDownload());
 }
 
+function findMissing(s: AddonUpdateStatus, name: string): StillMissing | null {
+    const file = s.optionalMissing?.find(f => f.name === name);
+    return file ? { ...file, phase: s.phase } : null;
+}
+
+/**
+ * O arquivo opcional falta agora? So pergunta: quem pode seguir sem ele nao espera o conserto, que fica com as verificacoes
+ * automaticas (elas tem limite; um antivirus que o apaga sempre faria cada pedido baixar tudo de novo). Nunca rejeita.
+ */
+export async function optionalMissing(name: string): Promise<StillMissing | null> {
+    try {
+        const status = await addonNative()?.updateStatus();
+        return status ? findMissing(status, name) : null;
+    } catch {
+        return null;
+    }
+}
+
 /**
  * Um arquivo opcional vai ser usado agora, a pedido da pessoa: se ele falta, pede a verificação que o baixa de novo e espera
  * por ela, até REPAIR_MAX_MS. Devolve o que ainda falta; null = está no lugar, ou não há como saber (sem loader, loader antigo,
@@ -200,20 +218,16 @@ export async function repairOptional(name: string): Promise<StillMissing | null>
     const late = new Promise<void>(resolve => {
         timer = setTimeout(resolve, REPAIR_MAX_MS);
     });
-    const find = (s: AddonUpdateStatus): StillMissing | null => {
-        const file = s.optionalMissing?.find(f => f.name === name);
-        return file ? { ...file, phase: s.phase } : null;
-    };
     let missing: StillMissing | null = null;
     try {
         const before = await api.updateStatus();
-        missing = find(before);
+        missing = findMissing(before, name);
         // o loader junta os pedidos: a verificação que já estava andando pode ser a automática que não baixa nada, e aí o
         // conserto só vem na seguinte
         for (let checks = before.phase === "checking" ? 2 : 1; checks && missing; checks--) {
             repairing = api.updateCheck({ autoDownload: false, manual: true });
             await Promise.race([repairing, late]);
-            missing = find(await api.updateStatus());
+            missing = findMissing(await api.updateStatus(), name);
         }
     } catch (e) {
         console.warn("[Telinha] optional file check failed", e);

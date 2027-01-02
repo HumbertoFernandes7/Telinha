@@ -17,12 +17,12 @@ import { rt } from "./context";
 import type { EvenTrack } from "./evenTrack";
 import { errorMessage, log } from "./log";
 import { getNative } from "./nativeApi";
-import { programCaptureProblem, programGpuServes, refuseProgramCapture } from "./programCapture";
+import { noteOpening, programCaptureProblem, programGpuServes, refuseProgramCapture } from "./programCapture";
 import { startProgramTrack } from "./programTrack";
 import { RESOLUTION_WIDTH, splitQuality } from "./quality/choice";
 import { CrashCount, readProgram } from "./server/program";
 import { LIVE_HELPER, type LiveEvent } from "./server/types";
-import { repairOptional } from "./update";
+import { optionalMissing } from "./update";
 
 /** do clique ate desistir, com o som: o getDisplayMedia da reserva so vale ate 5 s depois dele */
 const OPEN_MS = 3000;
@@ -107,7 +107,10 @@ export class DirectProgram {
         if (left <= 0) throw new Fallen(`já passaram ${OPEN_MS / 1000} s do clique`);
         let timer: ReturnType<typeof setTimeout> | undefined;
         const late = new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Fallen(`não abriu em ${OPEN_MS / 1000} s`)), left);
+            timer = setTimeout(() => {
+                if (this.run) noteOpening(false);
+                reject(new Fallen(`não abriu em ${OPEN_MS / 1000} s`));
+            }, left);
         });
         let sound: Promise<MediaStreamTrack | null> | undefined;
         try {
@@ -117,6 +120,7 @@ export class DirectProgram {
             sound = opening.openSound?.(image);
             [, this.sound = null] = await Promise.race([late, Promise.all([image, sound])]);
             if (!this.run) throw new Fallen("o programa fechou logo depois de abrir");
+            noteOpening(true);
         } catch (e) {
             // o que ainda vier nao fica aberto
             sound?.then(track => track?.stop(), () => { });
@@ -151,7 +155,7 @@ export class DirectProgram {
         const assertOpen = () => {
             if (this.run !== run) throw new Fallen("fechado enquanto abria");
         };
-        const missing = await repairOptional(LIVE_HELPER);
+        const missing = await optionalMissing(LIVE_HELPER);
         if (missing) throw new Fallen(`${LIVE_HELPER} fora do lugar: ${missing.reason}`);
         assertOpen();
 
@@ -176,9 +180,22 @@ export class DirectProgram {
         }
         if (this.run !== run) even.stop();
         assertOpen();
+        this.even = even;
+        if (opening) {
+            // as texturas abriram, mas so uma imagem aceita prova que elas passam neste PC; sem ela, a captura do Chromium ainda entra
+            await new Promise<void>(resolve => {
+                even.onSize(() => resolve());
+                even.onFail(reason => {
+                    if (this.run !== run || !this.interrupt) return;
+                    refuseProgramCapture("as imagens do programa não chegaram");
+                    this.fell(reason, "pc");
+                });
+                if (even.outputSize()) resolve();
+            });
+            assertOpen();
+        }
         // daqui em diante uma queda e do programa aberto
         this.interrupt = null;
-        this.even = even;
         if (!opening) this.hooks.images(even);
         // por ultimo: se ele ja parou, a chamada vem na hora
         even.onFail(reason => this.fell(reason));

@@ -26,6 +26,8 @@ export const HIDDEN_ENCODER_TEXT = "nome do codificador escondido pelo Chromium 
 
 /** o que esta partida do Discord ja mostrou que nao serve */
 let refused: string | null = null;
+/** aberturas seguidas que passaram do prazo */
+let lateOpens = 0;
 /** por onde foi a ultima live, e por que */
 let lastPath = "nenhuma live nesta partida";
 
@@ -55,6 +57,12 @@ export function refuseProgramCapture(why: string) {
     log.warn(`Captura pelo programa: não serve até o Discord reiniciar (${why})`);
 }
 
+/** O programa abriu a tempo? Duas vezes seguidas sem abrir, as proximas lives nem esperam por ele. */
+export function noteOpening(inTime: boolean) {
+    lateOpens = inTime ? 0 : lateOpens + 1;
+    if (lateOpens === 2) refuseProgramCapture("não abriu a tempo duas vezes seguidas");
+}
+
 /** A placa que o programa abriu serve? E ela que vale: num PC com duas, a de environment() pode ser a outra. */
 export function programGpuServes(gpu: string): boolean {
     if (!/\b(AMD|Radeon)\b/i.test(gpu)) return true;
@@ -82,5 +90,6 @@ export function programCaptureDiagnostics(): string | null {
 /** So para testes. */
 export function resetProgramCaptureForTests() {
     refused = null;
+    lateOpens = 0;
     lastPath = "nenhuma live nesta partida";
 }

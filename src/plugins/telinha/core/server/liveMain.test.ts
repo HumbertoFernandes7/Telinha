@@ -97,6 +97,15 @@ describe("abrir", () => {
         assert.equal(problemOf(await startLiveMain(WINDOW, { maxHeight: 1080, fps: 60, images: true })), "failed", "com o servidor, a taxa e obrigatoria");
     });
 
+    test("Windows 10, que desenha uma borda amarela na tela capturada: a live direta nem abre o programa, e a pelo servidor abre", async t => {
+        const { spawned } = liveHost(t, undefined, 19045);
+        const direct = { maxHeight: 1080, fps: 60, server: false } as const;
+        assert.deepEqual(await startLiveMain(WINDOW, direct), { ok: false, problem: "failed", reason: "neste Windows a tela capturada ficaria com uma borda amarela" });
+        assert.equal(spawned.length, 0);
+        await startReady(spawned);
+        assert.equal(spawned.length, 1);
+    });
+
     test("fora do Windows, sem a fonte, qualidade torta ou sem o exe: recusa sem abrir nada e sem derrubar a live no ar", async t => {
         const host = liveHost(t);
         const { proc } = await startReady(host.spawned);
