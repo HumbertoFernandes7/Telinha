@@ -700,6 +700,37 @@ func TestAtaqueCopiaLogoAtras(t *testing.T) {
 	}
 }
 
+// As cópias da prova dela e da Bia vêm logo atrás do pedido e enchem a espera, e a de uma terceira conta toma um lugar emprestado:
+// sai o mais novo deles, e nunca o pedido de quem acabou de ligar, que é o mais parado.
+func TestAtaqueCopiasTiramQuemLigou(t *testing.T) {
+	t.Parallel()
+	for nome, id := range map[string]string{"Ana": idAna, "dono": idDono} {
+		t.Run(nome, func(t *testing.T) {
+			t.Parallel()
+			b := comAcesso(t)
+			c := novoCliente(t, id)
+			_, copia := b.copiaDe(c)
+			bia, terceira := b.copiasDe(idBia), b.copiasDe("444444444444444444")
+			prova, l := b.nova(c), c.ponta(t, nomeCanal)
+			dela := func() { b.ligar(prova, copia) }
+			r := b.ligar(prova, ofertaCompleta(t, l.pc))
+			for _, manda := range []func(){dela, bia, dela, bia, dela, bia, bia} {
+				b.anda(100 * time.Millisecond)
+				manda()
+			}
+			if n := b.canais(); n != maxEsperando {
+				t.Fatalf("ocupam %d lugares, e o teste quer a espera cheia", n)
+			}
+			b.anda(100 * time.Millisecond)
+			terceira()
+			l.aplica(r)
+			if r = l.espera(); r.Op != "oi" {
+				t.Errorf("esperava o oi, veio %+v", r)
+			}
+		})
+	}
+}
+
 // O ID de quem está na lista é público. Provas falsas com ele, sem parar, não calam a pessoa, nem quando o servidor reinicia.
 func TestAtaqueIdAlheio(t *testing.T) {
 	t.Parallel()
@@ -1382,19 +1413,23 @@ func TestCanalLugares(t *testing.T) {
 	reserva(true, id(3)) // os 2 dela são recentes: sai o de outra conta
 	confere("o mais parado de outra conta", 8, velho)
 
-	// todos recentes: quem tem menos de 2 fica com o mais parado de quem passou de 2, e não com o mais parado de todos
+	// todos recentes: quem tem menos de 2 fica com o mais novo de quem passou de 2, e não com o mais novo de todos
 	b.p.fechaOs(func(*canal) bool { return true })
 	velho = reserva(true, id(0))
 	b.anda(time.Millisecond)
-	primeiro := reserva(true, id(1))
+	for range 2 {
+		reserva(true, id(1))
+	}
 	b.anda(time.Millisecond)
-	for _, n := range []int{1, 1, 2, 2, 3, 3} {
+	emprestado := reserva(true, id(1))
+	b.anda(time.Millisecond)
+	for _, n := range []int{2, 2, 3, 3} {
 		reserva(true, id(n))
 	}
 	reserva(true, id(4))
-	confere("o que passa de 2 é emprestado", 8, primeiro)
+	confere("o que passa de 2 é emprestado", 8, emprestado)
 	reserva(false, id(4)) // ninguém mais passa de 2
-	b.anda(tempoDeAbrir - 2*time.Millisecond)
+	b.anda(tempoDeAbrir - 3*time.Millisecond)
 	reserva(true, id(4))
 	confere("3 s depois, o mais parado de todos", 8, velho)
 }

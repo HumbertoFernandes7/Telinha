@@ -33,7 +33,7 @@ const (
 	maxCanaisPorConta    = 4  // abertos
 	maxEsperando         = 8  // ligaram e ainda não abriram o canal
 	maxEsperandoPorConta = 2
-	maxRecentesPorConta  = 4                // enquanto todos chegaram há menos de tempoDeAbrir; os além de 2 são emprestados
+	maxRecentesPorConta  = 4                // enquanto todos chegaram há menos de tempoDeAbrir; os 2 mais novos são emprestados
 	tempoDeAbrir         = 3 * time.Second  // é o que leva fechar a conexão
 	maxFilaCanal         = 256 << 10        // respostas que a pessoa ainda não leu
 	canalParado          = 10 * time.Minute // sem mensagem e sem live
@@ -377,14 +377,15 @@ func (p *portaria) reserva(t titular) (*canal, error) {
 	}
 	if sai == nil && !passa && (len(todos) >= maxEsperando || len(p.canais) >= max(maxCanais, 2*p.s.cfg.maxEspectadores)) {
 		if sai = parado(todos); sai == nil && len(dela) < maxEsperandoPorConta {
-			// quem ainda não tem os 2 dela toma um dos emprestados, mesmo recente: senão as cópias de só 2 contas enchem a espera
+			// quem ainda não tem os 2 dela toma um dos emprestados, mesmo recente: senão as cópias de só 2 contas enchem a espera.
+			// O mais novo deles: o mais parado pode ser o pedido de quem acabou de ligar, com as cópias vindo logo atrás
 			quantos := map[string]int{}
 			for _, c := range todos {
 				quantos[c.conta]++
 			}
 			todos = slices.DeleteFunc(todos, func(c *canal) bool { return quantos[c.conta] <= maxEsperandoPorConta })
 			if len(todos) > 0 {
-				sai = slices.MinFunc(todos, maisParado)
+				sai = slices.MaxFunc(todos, maisParado)
 			}
 		}
 		if sai == nil {
