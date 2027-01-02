@@ -45,7 +45,7 @@ const char* GpuPriority() {
     return current >= 0 && current < static_cast<int>(std::size(kNames)) ? kNames[current] : "unknown";
 }
 
-void Gpu::Open(HMONITOR monitor) {
+void Gpu::Open(HMONITOR monitor, bool hevc) {
     winrt::com_ptr<IDXGIFactory1> factory;
     Check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())), "gpu");
 
@@ -62,7 +62,7 @@ void Gpu::Open(HMONITOR monitor) {
     for (const auto& a : adapters) {
         DXGI_ADAPTER_DESC1 desc = {};
         a->GetDesc1(&desc);
-        if (!FindHevcEncoder(desc.AdapterLuid)) continue;
+        if (hevc && !FindHevcEncoder(desc.AdapterLuid)) continue;
         const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
         Check(D3D11CreateDevice(a.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                   D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, &level, 1, D3D11_SDK_VERSION,
@@ -71,9 +71,12 @@ void Gpu::Open(HMONITOR monitor) {
         // o codificador e a captura usam o mesmo dispositivo nas threads deles
         device.as<ID3D11Multithread>()->SetMultithreadProtected(TRUE);
         luid = desc.AdapterLuid;
+        vendorId = desc.VendorId;
+        deviceId = desc.DeviceId;
         name = Utf8(desc.Description);
         RaiseGpuPriority();
         return;
     }
+    if (!hevc) throw StageError{ "gpu", DXGI_ERROR_NOT_FOUND };
     throw StageError{ "no-hevc", MF_E_TOPO_CODEC_NOT_FOUND };
 }

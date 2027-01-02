@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A placa de video: um dispositivo D3D11 so nosso, na placa onde a fonte aparece e que sabe codificar H.265.
+// A placa de video: um dispositivo D3D11 so nosso, na placa onde a fonte aparece e, para codificar, que saiba H.265.
 #pragma once
 
 #include <d3d11_4.h>
@@ -12,10 +12,11 @@ struct Gpu {
     winrt::com_ptr<ID3D11Device> device;
     winrt::com_ptr<ID3D11DeviceContext> context;
     LUID luid = {};
+    UINT vendorId = 0, deviceId = 0;
     std::string name;
 
-    /** `monitor` = onde a fonte esta. Lanca StageError se nenhuma placa servir. */
-    void Open(HMONITOR monitor);
+    /** `monitor` = onde a fonte esta; `hevc` = so serve uma que codifique H.265. Lanca StageError se nenhuma servir. */
+    void Open(HMONITOR monitor, bool hevc);
 };
 
 constexpr int kGpuClassHigh = 4;   // D3DKMT_SCHEDULINGPRIORITYCLASS: 0 idle a 5 realtime

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A live: liga captura -> conversao -> codificador -> saida. Uma thread so, que dorme ate alguem avisar.
+// A live: liga captura -> conversao -> codificador -> saida e, com --images, a mesma captura as imagens. Uma thread so, que dorme ate
+// alguem avisar.
 #pragma once
 
 #include <deque>
@@ -12,6 +13,7 @@
 #include "encoder.h"
 #include "gpu.h"
 #include "hevc.h"
+#include "images.h"
 #include "link.h"
 #include "options.h"
 #include "pacer.h"
@@ -19,7 +21,7 @@
 
 class Live {
 public:
-    explicit Live(const Options& options) : options_(options) { }
+    explicit Live(const Options& options) : options_(options), canvas_(OutputSize(options.maxHeight)) { }
     /** Roda ate alguem mandar parar. Lanca StageError. */
     void Run();
 
@@ -42,19 +44,24 @@ private:
     void ApplyCommands();
     const char* ApplyNetwork();   // devolve o motivo do fim, ou nullptr
     void SetRate(UINT kbps);
+    void FreeImages();
+    void SwitchImages(bool on);
+    void CloseImages();
+    void StayAwake() const;
     void ReportSize();
     bool SourceAlive() const;
-    /** Pelo servidor, so se codifica com ele ouvindo. */
-    bool Held() const { return link_ && !link_->Sending(); }
+    /** So as imagens: nada e codificado. Pelo servidor, so se codifica com ele ouvindo. */
+    bool Held() const { return !converter_ || (link_ && !link_->Sending()); }
     void Write(const BYTE* data, size_t size);
 
     Options options_;
+    Size canvas_;
     Control control_;
     Event encoderSignal_, networkSignal_;
     WaitTimer pace_, tick_;
     Gpu gpu_;
     Capture capture_;
-    std::optional<Converter> converter_;
+    std::optional<Converter> converter_;   // vazio = so as imagens
     Encoder encoder_{ encoderSignal_.get() };
     std::optional<Pacer> pacer_;
     Repeater repeater_;
@@ -62,6 +69,7 @@ private:
     Stats stats_;
     winrt::file_handle file_;
     std::optional<Link> link_;   // so com --server
+    Images images_;              // aberto so com --images
 
     CapturedFrame pending_;
     std::deque<InFlight> inFlight_;

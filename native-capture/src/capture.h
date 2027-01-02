@@ -15,6 +15,7 @@
 #include "gpu.h"
 #include "layout.h"
 
+/** Pode ter mais de um dono (o codificador e as imagens): a textura volta para a fila da captura quando o ultimo solta. */
 struct CapturedFrame {
     winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame frame{ nullptr };
     winrt::com_ptr<ID3D11Texture2D> texture;
@@ -30,8 +31,11 @@ class Capture {
 public:
     Event arrived;                               // tem quadro novo
     ~Capture();
-    /** `minInterval`: menor intervalo que interessa, para o Windows nem preparar o resto (24H2 ou mais novo). */
-    void Open(const Gpu& gpu, HMONITOR monitor, HWND window, Hns minInterval);
+    /**
+     * `minInterval`: menor intervalo que interessa, para o Windows nem preparar o resto (24H2 ou mais novo). `extra`: quadros que
+     * podem ficar presos alem dos do codificador.
+     */
+    void Open(const Gpu& gpu, HMONITOR monitor, HWND window, Hns minInterval, int extra);
     void Close();
     Size SourceSize() const { return source_; }
     /** Fica so com o quadro mais novo; devolve quantos chegaram. */
@@ -56,6 +60,7 @@ private:
     winrt::event_token frameToken_{}, closedToken_{};
     Size source_;
     Size poolSize_;
+    int buffers_ = 0;
     bool borderOff_ = false;
     bool throttled_ = false;
 };
