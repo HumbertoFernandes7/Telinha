@@ -69,7 +69,8 @@ Uma live ou um amigo a mais só entra se couber nos lugares e se todas as lives 
 chegada, até para o dono, e ninguém que já está sai para outro entrar. Com os valores de fábrica: 1 live com até 5 amigos, 2 com 4
 ao todo, ou 3 com 4 ao todo. Quem recomeça a própria live fica com o lugar dela.
 
-Várias lives no G5S ainda não foram medidas: os números com mais de uma são conta. Para medir, ver [Testar](#testar).
+No G5S, 2 lives de 2 amigos ou 3 de 1, a 8 Mbps cada, usaram até 70% de um núcleo e 94 MB, sem perder nada. Duas pessoas
+transmitindo de verdade, a 12 Mbps cada: metade de um núcleo. Para medir, ver [Testar](#testar).
 
 ### Outro aparelho
 

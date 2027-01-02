@@ -69,6 +69,8 @@ export interface CaptureReport {
 const SOURCE_ID_RE = /^(screen|window):-?\d{1,20}:-?\d{1,10}(?::s)?$/;
 /** Nome da fonte do PipeWire, que chega sem nome (o PipeWire nao lista nada: a escolha foi no seletor do sistema). */
 const PORTAL_SOURCE_NAME = "Escolhida na janela do sistema";
+/** Janela invisivel do tamanho da tela (o overlay do app da NVIDIA): escolhida por engano, a live vai vazia. */
+const EMPTY_WINDOW_RE = /^NVIDIA GeForce Overlay(?: DT)?$/;
 const PENDING_TTL_MS = 15_000;
 const AUDIO_WAIT_MS = 6_000;
 
@@ -204,7 +206,7 @@ export async function listSources(_: IpcMainInvokeEvent, thumbWidth: number, thu
         // sem nome so passa a fonte unica do PipeWire (Linux); no Windows sao janelas invisiveis
         const portal = process.platform === "linux" && raw.length === 1;
         const sources: NativeSource[] = raw
-            .filter(src => SOURCE_ID_RE.test(src.id) && (src.name || portal))
+            .filter(src => SOURCE_ID_RE.test(src.id) && (src.name || portal) && !EMPTY_WINDOW_RE.test(src.name))
             .map(src => ({
                 id: src.id,
                 name: src.name || PORTAL_SOURCE_NAME,

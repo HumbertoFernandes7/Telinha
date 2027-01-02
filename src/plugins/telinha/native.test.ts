@@ -120,6 +120,18 @@ describe("listSources", () => {
         assert.deepEqual(sources.map(s => s.id), ["screen:-1:-2", "window:99:0"]);
     });
 
+    test("a janela invisivel do overlay da NVIDIA fica fora da lista (escolhida por engano, a live ia vazia)", async () => {
+        desktopCapturer.reset();
+        desktopCapturer.sources = [
+            fakeSource("window:10:0", "NVIDIA GeForce Overlay"),
+            fakeSource("window:11:0", "NVIDIA GeForce Overlay DT"),
+            fakeSource("window:12:0", "NVIDIA GeForce Overlay - YouTube"),
+            fakeSource("window:13:0", "God of War Ragnarök")
+        ];
+        const { sources } = await listSources(ipcEvent(), 320, 180);
+        assert.deepEqual(sources.map(s => s.id), ["window:12:0", "window:13:0"]);
+    });
+
     test("Linux/Wayland: a fonte unica do PipeWire (id com :s, sem nome) passa com o nome do seletor do sistema", async t => {
         setPlatform(t, "linux");
         desktopCapturer.reset();
