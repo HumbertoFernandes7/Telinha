@@ -11,7 +11,7 @@
 
 namespace {
 
-constexpr size_t kMaxViews = 4;   // as texturas da fila da captura; mais que isso sao de uma fila que ja foi trocada
+constexpr size_t kMaxViews = 6;   // as texturas da fila da captura (com as imagens); mais que isso sao de uma fila que ja foi trocada
 
 struct Map {   // igual ao cbuffer do nv12.hlsl
     float uvScale[2], uvMax[2], outPixel[2], spread[2];
@@ -47,7 +47,7 @@ private:
 
 }  // namespace
 
-Converter::Converter(const Gpu& gpu, Size canvas, HANDLE released)
+Painter::Painter(const Gpu& gpu, Size canvas)
     : device_(gpu.device), context_(gpu.context), lock_(gpu.device.as<ID3D11Multithread>()), canvas_(canvas) {
     Check(device_->CreateVertexShader(g_VsFull, sizeof(g_VsFull), nullptr, vertex_.put()), "convert");
     Check(device_->CreatePixelShader(g_PsLumaCopy, sizeof(g_PsLumaCopy), nullptr, lumaCopy_.put()), "convert");
@@ -61,20 +61,21 @@ Converter::Converter(const Gpu& gpu, Size canvas, HANDLE released)
 
     const CD3D11_BUFFER_DESC buffer(sizeof(Map), D3D11_BIND_CONSTANT_BUFFER);
     Check(device_->CreateBuffer(&buffer, nullptr, map_.put()), "convert");
-
-    const CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_NV12, canvas.w, canvas.h, 1, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-    for (int i = 0; i < kSlots; i++) {
-        Slot& s = slots_[static_cast<size_t>(i)];
-        Check(device_->CreateTexture2D(&desc, nullptr, s.texture.put()), "convert-texture");
-        const CD3D11_RENDER_TARGET_VIEW_DESC luma(s.texture.get(), D3D11_RTV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8_UNORM);
-        const CD3D11_RENDER_TARGET_VIEW_DESC chroma(s.texture.get(), D3D11_RTV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8_UNORM);
-        Check(device_->CreateRenderTargetView(s.texture.get(), &luma, s.luma.put()), "convert-texture");
-        Check(device_->CreateRenderTargetView(s.texture.get(), &chroma, s.chroma.put()), "convert-texture");
-        s.onRelease = winrt::make<SlotRelease<Busy>>(busy_, i, released);
-    }
 }
 
-ID3D11ShaderResourceView* Converter::ViewOf(ID3D11Texture2D* texture) {
+Nv12Texture Painter::Create(UINT misc) const {
+    const CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_NV12, canvas_.w, canvas_.h, 1, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+        D3D11_USAGE_DEFAULT, 0, 1, 0, misc);
+    Nv12Texture t;
+    Check(device_->CreateTexture2D(&desc, nullptr, t.texture.put()), "convert-texture");
+    const CD3D11_RENDER_TARGET_VIEW_DESC luma(t.texture.get(), D3D11_RTV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8_UNORM);
+    const CD3D11_RENDER_TARGET_VIEW_DESC chroma(t.texture.get(), D3D11_RTV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8_UNORM);
+    Check(device_->CreateRenderTargetView(t.texture.get(), &luma, t.luma.put()), "convert-texture");
+    Check(device_->CreateRenderTargetView(t.texture.get(), &chroma, t.chroma.put()), "convert-texture");
+    return t;
+}
+
+ID3D11ShaderResourceView* Painter::ViewOf(ID3D11Texture2D* texture) {
     for (const auto& [known, view] : views_)
         if (known == texture) return view.get();
     if (views_.size() >= kMaxViews) views_.clear();
@@ -84,13 +85,7 @@ ID3D11ShaderResourceView* Converter::ViewOf(ID3D11Texture2D* texture) {
     return views_.back().second.get();
 }
 
-bool Converter::Draw(const CapturedFrame& frame) {
-    int free = -1;
-    for (int i = 0; i < kSlots && free < 0; i++)
-        if (i != last_ && busy_->users[static_cast<size_t>(i)] == 0) free = i;
-    if (free < 0) return false;
-    const Slot& slot = slots_[static_cast<size_t>(free)];
-
+void Painter::Draw(const CapturedFrame& frame, const Nv12Texture& target) {
     D3D11_TEXTURE2D_DESC source = {};
     frame.texture->GetDesc(&source);
     const Placement p = Place(frame.content, canvas_);
@@ -110,8 +105,8 @@ bool Converter::Draw(const CapturedFrame& frame) {
     if (p.w != canvas_.w || p.h != canvas_.h) {   // tem barra: limpa sempre, porque o encaixe anterior pode ter sido outro
         constexpr float kBlackY[4] = { 16.0f / 255.0f, 0, 0, 0 };
         constexpr float kBlackUv[4] = { 128.0f / 255.0f, 128.0f / 255.0f, 0, 0 };
-        c->ClearRenderTargetView(slot.luma.get(), kBlackY);
-        c->ClearRenderTargetView(slot.chroma.get(), kBlackUv);
+        c->ClearRenderTargetView(target.luma.get(), kBlackY);
+        c->ClearRenderTargetView(target.chroma.get(), kBlackUv);
     }
 
     ID3D11SamplerState* sampler = sampler_.get();
@@ -123,22 +118,38 @@ bool Converter::Draw(const CapturedFrame& frame) {
     c->PSSetSamplers(0, 1, &sampler);
     c->PSSetShaderResources(0, 1, &view);
 
-    const auto draw = [&](ID3D11RenderTargetView* target, ID3D11PixelShader* shader, UINT divide) {
+    const auto draw = [&](ID3D11RenderTargetView* plane, ID3D11PixelShader* shader, UINT divide) {
         const CD3D11_VIEWPORT viewport(static_cast<float>(p.x / divide), static_cast<float>(p.y / divide),
             static_cast<float>(drawW / divide), static_cast<float>(drawH / divide));
-        c->OMSetRenderTargets(1, &target, nullptr);
+        c->OMSetRenderTargets(1, &plane, nullptr);
         c->RSSetViewports(1, &viewport);
         c->PSSetShader(shader, nullptr, 0);
         c->Draw(3, 0);
     };
-    draw(slot.luma.get(), p.scaled ? lumaScale_.get() : lumaCopy_.get(), 1);
-    draw(slot.chroma.get(), chroma_.get(), 2);
+    draw(target.luma.get(), p.scaled ? lumaScale_.get() : lumaCopy_.get(), 1);
+    draw(target.chroma.get(), chroma_.get(), 2);
 
-    // solta os dois lados: o Windows vai redesenhar na textura da captura e o codificador vai ler a de saida
+    // solta os dois lados: o Windows vai redesenhar na textura da captura e alguem vai ler a de saida
     ID3D11ShaderResourceView* const noView = nullptr;
     c->PSSetShaderResources(0, 1, &noView);
     c->OMSetRenderTargets(0, nullptr, nullptr);
     c->Flush();
+}
+
+Converter::Converter(const Gpu& gpu, Size canvas, HANDLE released) : painter_(gpu, canvas) {
+    for (int i = 0; i < kSlots; i++) {
+        Slot& s = slots_[static_cast<size_t>(i)];
+        s.image = painter_.Create();
+        s.onRelease = winrt::make<SlotRelease<Busy>>(busy_, i, released);
+    }
+}
+
+bool Converter::Draw(const CapturedFrame& frame) {
+    int free = -1;
+    for (int i = 0; i < kSlots && free < 0; i++)
+        if (i != last_ && busy_->users[static_cast<size_t>(i)] == 0) free = i;
+    if (free < 0) return false;
+    painter_.Draw(frame, slots_[static_cast<size_t>(free)].image);
     last_ = free;
     return true;
 }
@@ -146,7 +157,7 @@ bool Converter::Draw(const CapturedFrame& frame) {
 winrt::com_ptr<IMFSample> Converter::Sample(Hns time, Hns duration) {
     const Slot& slot = slots_[static_cast<size_t>(last_)];
     winrt::com_ptr<IMFMediaBuffer> buffer;
-    Check(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), slot.texture.get(), 0, FALSE, buffer.put()), "convert-sample");
+    Check(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), slot.image.texture.get(), 0, FALSE, buffer.put()), "convert-sample");
     DWORD length = 0;
     Check(buffer.as<IMF2DBuffer>()->GetContiguousLength(&length), "convert-sample");
     Check(buffer->SetCurrentLength(length), "convert-sample");
