@@ -87,7 +87,8 @@ describe("Enviar por", () => {
         resetScreenAudioChromiumForTests();
         resetState();
         SelectedChannelStore.setVoiceChannel(VOICE_CHANNEL_ID);
-        pluginSettings.load({ liveServer: true, liveServerAddress: ADDRESS });
+        // ligada (o padrao), o servidor cheio nao trava a live: "cheio, com a captura pelo programa ligada", abaixo
+        pluginSettings.load({ liveServer: true, liveServerAddress: ADDRESS, captureByProgram: false });
         started.length = 0;
         startImpl = async () => { };
         opened = closed = asked = 0;
@@ -392,7 +393,7 @@ describe("Enviar por", () => {
         const FULL = "Servidor cheio: esta live vai direto do seu PC.";
 
         beforeEach(() => {
-            settings.store.programCapture = true;
+            settings.store.captureByProgram = true;
             settings.store.liveServerInfo = { via: "server" };
         });
 

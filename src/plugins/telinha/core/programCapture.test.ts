@@ -16,7 +16,7 @@ import { settings } from "@plugins/telinha/settings";
 import { installNative, type NativeEnv } from "@test/fakes/native";
 import { pluginSettings } from "@test/fakes/vencord";
 
-import { fullGoesDirect, noteLivePath, programCaptureDiagnostics, programCaptureProblem, programGpuServes, refuseProgramCapture, resetProgramCaptureForTests } from "./programCapture";
+import { fullGoesDirect, noteLivePath, programCaptureDiagnostics, programCaptureOn, programCaptureProblem, programGpuServes, refuseProgramCapture, resetProgramCaptureForTests } from "./programCapture";
 import { type PageImages, ServerError } from "./server/types";
 
 const AMD = "placa de vídeo AMD, ainda não testada";
@@ -29,7 +29,7 @@ beforeEach(t => {
     (t as import("node:test").TestContext).mock.getter(navigator, "userAgent", () => userAgent);
     native = installNative({ gpuEnvironment: async () => ({ vendorId: 0x1002, deviceId: 0x7550 }) });
     page.TelinhaImages = { problem: null, receive() { } };
-    pluginSettings.load({ programCapture: true });
+    pluginSettings.load({ captureByProgram: true });
 });
 
 afterEach(() => {
@@ -39,18 +39,22 @@ afterEach(() => {
     pluginSettings.reset();
 });
 
-test("desligada de fabrica, e desligada nem olha o PC", async () => {
+test("ligada de fabrica; desligada, nem olha o PC", async () => {
     pluginSettings.load({});
+    assert.equal(await programCaptureProblem(), AMD);
+    native.calls.length = 0;
+    pluginSettings.load({ captureByProgram: false });
     assert.equal(await programCaptureProblem(), "a opção está desligada");
     assert.deepEqual(native.calls, []);
 });
 
 test("so aparece e so serve no Windows", async () => {
-    const { hidden } = settings.def.programCapture;
+    const { hidden } = settings.def.captureByProgram;
     assert.equal(hidden(), false);
     userAgent = "Mozilla/5.0 (X11; Linux x86_64)";
     assert.equal(hidden(), true);
     assert.equal(await programCaptureProblem(), "só existe no Windows");
+    assert.deepEqual([programCaptureOn(), programCaptureDiagnostics(), fullGoesDirect(new ServerError("cheio"))], [false, null, false], "ligada de fabrica, nao muda nada no Linux");
 });
 
 test("sem a ponte das imagens, ou com a ponte avisando que nao da", async () => {
@@ -75,16 +79,16 @@ test("placa AMD: pelo ambiente, e pelo nome da que o programa abriu, que vale at
 test("so o servidor cheio, com a opcao ligada, manda a live direto", () => {
     const answers = [new ServerError("ocupado", "1"), new ServerError("cheio"), new ServerError("naoLiberado"), new ServerError("semResposta"), "free", undefined];
     assert.deepEqual(answers.map(fullGoesDirect), [true, true, false, false, false, false]);
-    pluginSettings.load({});
+    pluginSettings.load({ captureByProgram: false });
     assert.deepEqual(answers.map(fullGoesDirect), answers.map(() => false));
 });
 
 test("o diagnostico diz por onde foi a ultima live; desligada, nem existe", () => {
     assert.equal(programCaptureDiagnostics(), "captura pelo programa: ligada; última live: nenhuma live nesta partida");
     noteLivePath("pelo servidor");
-    pluginSettings.load({});
+    pluginSettings.load({ captureByProgram: false });
     noteLivePath("direta");
     assert.equal(programCaptureDiagnostics(), null);
-    pluginSettings.load({ programCapture: true });
+    pluginSettings.load({ captureByProgram: true });
     assert.equal(programCaptureDiagnostics(), "captura pelo programa: ligada; última live: pelo servidor");
 });
