@@ -84,6 +84,20 @@ func comAcesso(t testing.TB, muda ...func(*config)) *bancada {
 
 func (b *bancada) anda(d time.Duration) { b.passa.Add(int64(d)) }
 
+// abre põe um canal já aberto na mesa, um segundo depois do último, sem conexão nenhuma do outro lado.
+func (b *bancada) abre(quem titular) *canal {
+	b.t.Helper()
+	b.anda(time.Second)
+	c, err := b.p.reserva(quem)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if !b.p.abriu(c, &webrtc.DataChannel{}) {
+		b.t.Fatal("não abriu")
+	}
+	return c
+}
+
 func (b *bancada) canais() int {
 	b.p.mu.Lock()
 	defer b.p.mu.Unlock()
@@ -1057,7 +1071,7 @@ func TestSaiuDaListaAoIniciar(t *testing.T) {
 	t.Parallel()
 	b := comAcesso(t)
 	ana := b.liga(novoCliente(t, idAna))
-	b.s.balcao.porta.Lock() // o iniciar passa pela lista e para aqui
+	b.s.balcao.portaDe(idAna).Lock() // o iniciar passa pela lista e para aqui
 	veio := make(chan respostaMsg, 1)
 	go func() { veio <- ana.pede("iniciar", pedidoIniciar(nil)) }()
 	espera(t, "o iniciar chegar", 3*time.Second, func() bool {
@@ -1072,7 +1086,7 @@ func TestSaiuDaListaAoIniciar(t *testing.T) {
 	if _, err := b.p.lista.remove(idAna); err != nil {
 		t.Fatal(err)
 	}
-	b.s.balcao.porta.Unlock()
+	b.s.balcao.portaDe(idAna).Unlock()
 	<-veio
 	espera(t, "a live de quem saiu acabar", 500*time.Millisecond, func() bool { return b.s.noAr() == nil })
 }
@@ -1370,18 +1384,6 @@ func TestQuemDaLugar(t *testing.T) {
 	daLive, outroPC := titular{idAna, "o da live"}, titular{idAna, "o de outro PC"}
 	b.poeLive(&live{titular: daLive})
 	defer b.poeLive(nil)
-	abre := func(quem titular) *canal {
-		t.Helper()
-		b.anda(time.Second)
-		c, err := b.p.reserva(quem)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !b.p.abriu(c, &webrtc.DataChannel{}) {
-			t.Fatal("não abriu")
-		}
-		return c
-	}
 	confere := func(oque string, quer int, ficam ...*canal) {
 		t.Helper()
 		b.p.mu.Lock()
@@ -1395,18 +1397,18 @@ func TestQuemDaLugar(t *testing.T) {
 			t.Errorf("%s: %d canais, esperava %d", oque, len(b.p.canais), quer)
 		}
 	}
-	dono := abre(titular{idDono, "x"})
-	live := abre(daLive)
+	dono := b.abre(titular{idDono, "x"})
+	live := b.abre(daLive)
 	esperando, err := b.p.reserva(outroPC) // ainda não abriu: não conta, e não sai
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := range 2 * maxCanaisPorConta {
-		ultimo := abre(outroPC)
+		ultimo := b.abre(outroPC)
 		confere("outro PC abrindo sem parar", 2+min(2+i, maxCanaisPorConta), dono, live, esperando, ultimo)
 	}
 	for range maxCanaisPorConta {
-		ultimo := abre(daLive)
+		ultimo := b.abre(daLive)
 		confere("o da live abrindo", 2+maxCanaisPorConta, dono, live, esperando, ultimo)
 		b.p.mu.Lock()
 		live.usado = b.p.agora() // é por este que a pessoa fala

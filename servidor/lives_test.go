@@ -4,7 +4,9 @@ package main
 
 import (
 	"errors"
+	"net"
 	"slices"
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -150,4 +152,197 @@ func TestVariasRecusadaNaoSobra(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
+
+// duasNoAr é a Ana e a Bia, as duas na lista de acesso e com a live no ar. A Bia é a segunda: quem só olhasse a primeira não a
+// acharia.
+func duasNoAr(t *testing.T) (b *bancada, ana, bia *live) {
+	t.Helper()
+	b = comAcesso(t)
+	if _, err := b.p.lista.libera(idBia, "Bia", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ana, bia = liveDeMentira(b.s, idAna, nomeLive), liveDeMentira(b.s, idBia, outraLive)
+	agora := b.p.agora()
+	ana.ouvido.Store(&agora)
+	bia.ouvido.Store(&agora)
+	b.s.lives.Store(&[]*live{ana, bia})
+	return b, ana, bia
+}
+
+func (b *bancada) tem(c *canal) bool {
+	b.p.mu.Lock()
+	defer b.p.mu.Unlock()
+	return b.p.canais[c]
+}
+
+// Um pedido demorado segura os outros da mesma conta, de qualquer PC dela, e não os de outra.
+func TestVariasPortas(t *testing.T) {
+	t.Parallel()
+	b, ana, bia := duasNoAr(t)
+	pede := func(de titular, op string, l *live) chan error {
+		veio := make(chan error, 1)
+		go func() {
+			_, err := b.s.despacha(de, pedido{Op: op, Live: l.id, Amigo: "caio"}, time.Now())
+			veio <- err
+		}()
+		return veio
+	}
+	porta := b.s.balcao.portaDe(idAna)
+	porta.Lock() // um "entrar" da Ana, ainda juntando as rotas
+	outroPC := pede(titular{idAna, "outro PC"}, "encerrar", ana)
+	for _, op := range []string{"tirar", "encerrar"} {
+		select {
+		case err := <-pede(bia.titular, op, bia):
+			if err != nil {
+				t.Errorf("%s da Bia: %v", op, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("o %s da Bia espera a Ana", op)
+		}
+	}
+	select {
+	case <-outroPC:
+		t.Fatal("o outro PC da Ana passou na frente")
+	case <-time.After(100 * time.Millisecond):
+	}
+	porta.Unlock()
+	if err := <-outroPC; !errors.Is(err, errSemLive) || acabou(ana) || !acabou(bia) {
+		t.Errorf("o outro PC da Ana: %v", err)
+	}
+}
+
+func pedeIniciar(s *servidor, conta, nome string) chan campos {
+	veio := make(chan campos, 1)
+	go func() {
+		r, _ := s.despacha(titular{conta: conta}, pedido{Op: "iniciar", Live: nome, Largura: 1920, Altura: 1080, Fps: 60}, time.Now())
+		veio <- r
+	}()
+	return veio
+}
+
+// Quem recomeça a live não perde a vaga para outra conta no meio da troca, e a outra ouve com quem ela está.
+func TestVariasTroca(t *testing.T) {
+	t.Parallel()
+	s, _ := sobe(t, nil)
+	ana := liveDeMentira(s, "ana", nomeLive)
+	var bia chan campos
+	ana.ent = aoFechar{ana.ent, func() { // a antiga já saiu, e a nova ainda não entrou
+		bia = pedeIniciar(s, "bia", outraLive)
+		for prazo := time.Now().Add(200 * time.Millisecond); time.Now().Before(prazo) && len(bia) == 0; time.Sleep(time.Millisecond) {
+		}
+	}}
+	s.lives.Store(&[]*live{ana})
+	if r := <-pedeIniciar(s, "ana", "aaaaaaaaaaaaaaaa"); r["op"] != "pronto" {
+		t.Errorf("a Ana, que já estava no ar: %v", r)
+	}
+	if r := <-bia; r["motivo"] != "ocupado" || r["quem"] != "ana" {
+		t.Errorf("a Bia: %v %v, quem %v", r["op"], r["motivo"], r["quem"])
+	}
+}
+
+// A vaga já é de quem começou quando o servidor pergunta o endereço ao STUN: o "iniciar" de outra conta não espera por ele.
+func TestVariasSTUNMudo(t *testing.T) {
+	t.Parallel()
+	mudo, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mudo.Close()
+	s, _ := sobe(t, func(c *config) { c.stun = mudo.LocalAddr().String() })
+	ana := pedeIniciar(s, "ana", nomeLive)
+	_ = mudo.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, _, err = mudo.ReadFrom(make([]byte, 1500)); err != nil {
+		t.Fatal(err)
+	}
+	if !s.balcao.vaga.TryLock() {
+		t.Error("o STUN de quem começou segura as outras contas")
+	} else {
+		s.balcao.vaga.Unlock()
+	}
+	if r := <-ana; r["op"] != "pronto" {
+		t.Errorf("a Ana: %v", r)
+	}
+}
+
+// Cada live vive do que a dona dela diz, e guarda só os canais parados dela.
+func TestVariasSilencio(t *testing.T) {
+	t.Parallel()
+	b, ana, bia := duasNoAr(t)
+	fala := func(c *canal) {
+		t.Helper()
+		if _, err := b.p.atende(c, pedido{V: versaoMensagens, Op: "estado"}, b.p.agora()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	daAna, daBia := b.abre(ana.titular), b.abre(bia.titular)
+	paradoAna, paradoBia, doDono := b.abre(ana.titular), b.abre(bia.titular), b.abre(titular{idDono, "x"})
+	for range canalParado / (10 * time.Second) {
+		b.anda(10 * time.Second)
+		fala(daAna)
+		fala(daBia)
+		b.p.vistoria()
+	}
+	if acabou(ana) || acabou(bia) || !b.tem(paradoAna) || !b.tem(paradoBia) || b.tem(doDono) {
+		t.Fatalf("10 min depois: a da Ana acabou %v, a da Bia %v; canais parados: Ana %v, Bia %v, dono %v",
+			acabou(ana), acabou(bia), b.tem(paradoAna), b.tem(paradoBia), b.tem(doDono))
+	}
+	b.anda(semTransmissor - time.Second)
+	fala(daAna)
+	if b.p.vistoria(); acabou(bia) {
+		t.Error("a live da Bia acabou antes da hora")
+	}
+	b.anda(time.Second)
+	if b.p.vistoria(); !acabou(bia) || acabou(ana) {
+		t.Errorf("a Bia calou: a dela acabou %v, a da Ana %v", acabou(bia), acabou(ana))
+	}
+	if !b.tem(paradoBia) {
+		t.Error("o canal fechou junto com a live, e pode não ter levado o aviso")
+	}
+	if b.p.vistoria(); b.tem(paradoBia) || !b.tem(daBia) || !b.tem(paradoAna) {
+		t.Errorf("na seguinte: os da Bia %v e %v, o parado da Ana %v", b.tem(paradoBia), b.tem(daBia), b.tem(paradoAna))
+	}
+	b.anda(semTransmissor)
+	if b.p.vistoria(); !acabou(ana) {
+		t.Error("calada, a da Ana continua")
+	}
+}
+
+func TestVariasSaiuDaLista(t *testing.T) {
+	t.Parallel()
+	b, ana, bia := duasNoAr(t)
+	if _, err := b.p.lista.remove(idBia); err != nil {
+		t.Fatal(err)
+	}
+	if !acabou(bia) || acabou(ana) {
+		t.Errorf("a Bia saiu da lista: a dela acabou %v, a da Ana %v", acabou(bia), acabou(ana))
+	}
+}
+
+// Cada uma, com a live no ar, entra com a casa cheia e não perde o canal por onde fala para outro PC da conta dela.
+func TestVariasLugar(t *testing.T) {
+	t.Parallel()
+	b, ana, bia := duasNoAr(t)
+	for _, l := range []*live{ana, bia} {
+		daLive := b.abre(l.titular)
+		for range maxCanaisPorConta {
+			b.abre(titular{l.conta, "outro PC"})
+		}
+		if !b.tem(daLive) {
+			t.Errorf("a live %s ficou sem o canal dela", l.id)
+		}
+	}
+	for i := b.canais(); i < maxCanais; i++ {
+		if _, err := b.p.reserva(titular{strconv.Itoa(i), "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, l := range []*live{ana, bia} {
+		if _, err := b.p.reserva(titular{l.conta, "outro PC"}); !errors.Is(err, errMuitos) {
+			t.Errorf("com a casa cheia, o outro PC da live %s: %v", l.id, err)
+		}
+		if _, err := b.p.reserva(l.titular); err != nil {
+			t.Errorf("com a casa cheia, a live %s: %v", l.id, err)
+		}
+	}
 }

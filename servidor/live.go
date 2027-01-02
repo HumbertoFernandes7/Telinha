@@ -65,7 +65,7 @@ type servidor struct {
 	portaria *portaria // quem chega pelos relays; nil no modo de teste
 }
 
-// todas é a lista como está, e não espera quem a troca. Serve a quem já tem s.mu; os outros usam noAr e liveDe.
+// todas é a lista como está, e não espera quem a troca. O que se responde a quem transmite vem de noAr e liveDe.
 func (s *servidor) todas() []*live {
 	if v := s.lives.Load(); v != nil {
 		return *v
@@ -94,6 +94,11 @@ func (s *servidor) liveDe(t titular) *live {
 		}
 	}
 	return nil
+}
+
+// temLive diz se a pessoa está com uma live no ar. Não espera s.mu, e por isso serve a quem tem portaria.mu.
+func (s *servidor) temLive(t titular) bool {
+	return slices.ContainsFunc(s.todas(), func(l *live) bool { return l.titular == t })
 }
 
 // poeNoAr é a única porta de entrada da lista. A live já vem pronta, porque dali em diante os outros a leem. É chamada com

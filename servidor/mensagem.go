@@ -57,12 +57,21 @@ type pedido struct {
 type campos = map[string]any
 
 type balcao struct {
-	porta sync.Mutex // um pedido que muda a live de cada vez: um "tirar" nao passa na frente do "entrar" que ja chegou
+	portas sync.Map   // conta -> *sync.Mutex (portaDe)
+	vaga   sync.Mutex // um "iniciar" de cada vez, de qualquer conta, ate a live estar no ar. Vem depois da porta
 
 	mu       sync.Mutex
 	vigia    *time.Timer // no modo de teste, encerra a live de quem parou de falar; com canal, quem confere e a vistoria (canal.go)
 	avisos   []campos
 	recentes ritmo
+}
+
+// portaDe deixa passar um pedido que muda a live de cada vez: um "tirar" nao passa na frente do "entrar" que ja chegou. E uma
+// por conta: o "entrar" de uma pessoa, que pode levar segundos, nao segura a live de outra, e dois PCs da mesma conta nao
+// comecam juntos.
+func (b *balcao) portaDe(conta string) *sync.Mutex {
+	m, _ := b.portas.LoadOrStore(conta, &sync.Mutex{})
+	return m.(*sync.Mutex)
 }
 
 // avisa conta a todos os canais. pares: chave, valor, chave, valor.
@@ -176,14 +185,11 @@ func (s *servidor) despacha(de titular, p pedido, agora time.Time) (campos, erro
 	if p.Op == "estado" {
 		return s.situacao(de), nil
 	}
-	s.balcao.porta.Lock()
-	defer s.balcao.porta.Unlock()
+	porta := s.balcao.portaDe(de.conta)
+	porta.Lock()
+	defer porta.Unlock()
 	l, peloCanal := s.liveDe(de), de != titular{}
 	switch p.Op {
-	case "iniciar":
-		if outra := s.noAr(); outra != nil && outra.titular != de {
-			return campos{"op": "erro", "motivo": "ocupado", "quem": outra.conta}, nil
-		}
 	case "entrar", "tirar", "encerrar":
 		if peloCanal && (l == nil || l.id != p.Live) {
 			return nil, errSemLive
@@ -220,6 +226,13 @@ func (s *servidor) situacao(de titular) campos {
 }
 
 func (s *servidor) iniciar(de titular, p pedido, agora time.Time) (campos, error) {
+	// a live anterior da pessoa acaba antes de a nova entrar: sem isto, o "iniciar" de outra conta levaria a vaga no meio
+	s.balcao.vaga.Lock()
+	solta := sync.OnceFunc(s.balcao.vaga.Unlock)
+	defer solta()
+	if outra := s.noAr(); outra != nil && outra.titular != de {
+		return campos{"op": "erro", "motivo": "ocupado", "quem": outra.conta}, nil
+	}
 	// tudo e conferido antes de mexer na live que esta no ar
 	if b, err := hex.DecodeString(p.Live); err != nil || len(b) != 8 {
 		return nil, errOferta
@@ -263,6 +276,7 @@ func (s *servidor) iniciar(de titular, p pedido, agora time.Time) (campos, error
 		b.mu.Unlock()
 	}
 	s.avisa("mudou", "live", p.Live)
+	solta() // daqui em diante e a espera do STUN, que so interessa a ela
 	return campos{
 		"op": "pronto", "rotas": s.minhasRotas(), "sid": k.sid,
 		"sobe": hex.EncodeToString(k.sobe[:]), "desce": hex.EncodeToString(k.desce[:]),
