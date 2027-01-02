@@ -15,7 +15,7 @@ void Images::Open(const Gpu& gpu, Size canvas, UINT fps, Hns refresh, DWORD targ
     vendorId_ = gpu.vendorId;
     deviceId_ = gpu.deviceId;
     twins_ = gpu.twins;
-    painter_.emplace(gpu, canvas);
+    painter_.emplace(gpu, canvas, DXGI_FORMAT_B8G8R8A8_UNORM);
     pacer_.emplace(fps, refresh);
     context_ = gpu.context.as<ID3D11DeviceContext4>();
     Check(gpu.device.as<ID3D11Device5>()->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(fence_.put())), "images");

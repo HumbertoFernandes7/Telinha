@@ -27,8 +27,8 @@ const SLOW_MS = 100;
 /** quanto o que ainda viajava na hora em que a pagina recarregou espera a pagina nova devolver */
 const RELOAD_GRACE_MS = 10_000;
 const HANDLES_RE = /^[1-9]\d{0,18}(,[1-9]\d{0,18}){0,15}$/;
-/** o que o conversor do programa escreve nas texturas (native-capture/src/converter.cpp) */
-const COLOR = { primaries: "bt709", transfer: "bt709", matrix: "bt709", range: "limited" } as const;
+/** sRGB: as texturas levam os valores da tela, sem conversao (native-capture/src/bgra.hlsl) */
+const COLOR = { primaries: "bt709", transfer: "srgb", matrix: "rgb", range: "full" } as const;
 
 type Textures = Extract<LiveImageEvent, { ev: "textures"; }>;
 type Image = Extract<LiveImageEvent, { ev: "image"; }>;
@@ -270,7 +270,7 @@ function onImage({ set: of, i, n, at }: Image) {
     let tex: Electron.SharedTextureImported;
     try {
         tex = sharedTexture.importSharedTexture({
-            textureInfo: { pixelFormat: "nv12", colorSpace: COLOR, codedSize: size, visibleRect: { x: 0, y: 0, ...size }, timestamp: at, handle: { ntHandle } },
+            textureInfo: { pixelFormat: "bgra", colorSpace: COLOR, codedSize: size, visibleRect: { x: 0, y: 0, ...size }, timestamp: at, handle: { ntHandle } },
             allReferencesReleased: () => onReleased(key)
         });
     } catch (e) {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Testes do telinha-live que so usam o processador: contas de tamanho, ritmo, leitura do H.265, comandos do stdin, a conversao
-// de cor e o rodizio das imagens (os mesmos shaders, no desenhista por software do Windows, o WARP), e a busca do endereco publico
+// de cor, as imagens e o rodizio delas (os mesmos shaders, no desenhista por software do Windows, o WARP), e a busca do endereco publico
 // com um STUN de mentira em 127.0.0.1. Nao captura, nao codifica, nao toca na placa e nao sai deste PC.
 //
 //     test-unit.exe           roda tudo; codigo 0 = passou
@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -247,18 +248,34 @@ CapturedFrame Frame(const Gpu& gpu, const std::vector<UINT>& bgra, Size texture,
     return frame;
 }
 
-Picture Read(const Gpu& gpu, ID3D11Texture2D* texture, Size canvas) {
+/** A textura trazida da placa: `lines` linhas de `width` bytes, sem a folga entre elas. */
+std::vector<BYTE> Read(const Gpu& gpu, ID3D11Texture2D* texture, UINT width, UINT lines) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    texture->GetDesc(&desc);
     winrt::com_ptr<ID3D11Texture2D> copy;
-    CD3D11_TEXTURE2D_DESC staging(DXGI_FORMAT_NV12, canvas.w, canvas.h, 1, 1, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ);
+    const CD3D11_TEXTURE2D_DESC staging(desc.Format, desc.Width, desc.Height, 1, 1, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ);
     Check(gpu.device->CreateTexture2D(&staging, nullptr, copy.put()), "teste-leitura");
     gpu.context->CopyResource(copy.get(), texture);
     D3D11_MAPPED_SUBRESOURCE map = {};
     Check(gpu.context->Map(copy.get(), 0, D3D11_MAP_READ, 0, &map), "teste-leitura");
-    Picture out;
+    std::vector<BYTE> out;
     const auto* bytes = static_cast<const BYTE*>(map.pData);
-    for (UINT i = 0; i < canvas.h; i++) out.y.insert(out.y.end(), bytes + i * map.RowPitch, bytes + i * map.RowPitch + canvas.w);
-    for (UINT i = canvas.h; i < canvas.h * 3 / 2; i++) out.uv.insert(out.uv.end(), bytes + i * map.RowPitch, bytes + i * map.RowPitch + canvas.w);
+    for (UINT i = 0; i < lines; i++) out.insert(out.end(), bytes + i * map.RowPitch, bytes + i * map.RowPitch + width);
     gpu.context->Unmap(copy.get(), 0);
+    return out;
+}
+
+Picture ReadNv12(const Gpu& gpu, ID3D11Texture2D* texture, Size canvas) {
+    const std::vector<BYTE> all = Read(gpu, texture, canvas.w, canvas.h * 3 / 2);
+    const auto color = all.begin() + static_cast<ptrdiff_t>(canvas.w) * canvas.h;
+    return { { all.begin(), color }, { color, all.end() } };
+}
+
+/** Um ponto por numero, como nas imagens que entram. */
+std::vector<UINT> ReadBgra(const Gpu& gpu, ID3D11Texture2D* texture, Size canvas) {
+    const std::vector<BYTE> all = Read(gpu, texture, canvas.w * 4, canvas.h);
+    std::vector<UINT> out(all.size() / 4);
+    memcpy(out.data(), all.data(), all.size());
     return out;
 }
 
@@ -272,7 +289,7 @@ Picture Convert(Converter& converter, const Gpu& gpu, const Event& released, con
     Check(converter.Sample(0, 0)->GetBufferByIndex(0, buffer.put()), "teste-amostra");
     winrt::com_ptr<ID3D11Texture2D> output;
     Check(buffer.as<IMFDXGIBuffer>()->GetResource(IID_PPV_ARGS(output.put())), "teste-amostra");
-    return Read(gpu, output.get(), converter.Canvas());
+    return ReadNv12(gpu, output.get(), converter.Canvas());
 }
 
 double LumaOf(UINT bgra) {
@@ -376,6 +393,98 @@ void TestConverter() {
     Expect(!converter.Released(), "quadro na mao do codificador");
     held = nullptr;
     Expect(returned(), "quadro solto pelo codificador");
+}
+
+/** A imagem que vai para outro processo: os valores da fonte, sem passar por NV12. */
+void TestBgra() {
+    Gpu gpu;
+    OpenWarp(gpu);
+    Size canvas;
+    std::optional<Painter> painter;
+    Painting target;
+    const auto open = [&](UINT height) {
+        canvas = OutputSize(height);
+        target = painter.emplace(gpu, canvas, DXGI_FORMAT_B8G8R8A8_UNORM).Create();
+    };
+    const auto paint = [&](const std::vector<UINT>& bgra, Size texture, Size content) {
+        painter->Draw(Frame(gpu, bgra, texture, content), target);
+        return ReadBgra(gpu, target.texture.get(), canvas);
+    };
+    /** Uma imagem com o ponto `at(x, y)`. */
+    const auto image = [](Size size, const auto& at) {
+        std::vector<UINT> out;
+        out.reserve(static_cast<size_t>(size.w) * size.h);
+        for (UINT y = 0; y < size.h; y++)
+            for (UINT x = 0; x < size.w; x++) out.push_back(at(x, y));
+        return out;
+    };
+    /** Preto e branco entram, so cinza pode sair: outra coisa e borda colorida. */
+    const auto gray = [](const std::vector<UINT>& out) {
+        return std::all_of(out.begin(), out.end(), [](UINT p) { return p == (0xFF000000 | (p & 255) * 0x010101); });
+    };
+    std::mt19937 random(7);
+    const auto noise = [&](UINT, UINT) { return static_cast<UINT>(random()); };   // todas as cores, e a transparencia e lixo
+
+    // no tamanho certo, cada canal de cada ponto sai como entrou, nas tres qualidades
+    for (const UINT height : { 720, 1080, 1440 }) {
+        open(height);
+        std::vector<UINT> source = image(canvas, noise);
+        const std::vector<UINT> out = paint(source, canvas, canvas);
+        for (UINT& p : source) p |= 0xFF000000;
+        Expect(out == source, "BGRA ponto por ponto", Text(canvas));
+    }
+
+    // a mesma janela impar do NV12: ponto por ponto, na barra so preto, e nem o lixo da textura nem o quadro anterior, todo branco
+    const Size content = { 1751, 767 }, texture = { 1792, 896 };
+    open(1080);
+    paint(std::vector<UINT>(64 * 36, 0xFFFFFFFF), { 64, 36 }, { 64, 36 });
+    const std::vector<UINT> window = image(texture, [&](UINT x, UINT y) { return x < content.w && y < content.h ? noise(x, y) : 0xFF00FF00; });
+    const Placement at = Place(content, canvas);
+    Expect(paint(window, texture, content) == image(canvas, [&](UINT x, UINT y) {
+        if (x < at.x || y < at.y || x >= at.x + RoundUp(at.w, 2) || y >= at.y + RoundUp(at.h, 2)) return 0xFF000000;
+        return 0xFF000000 | window[static_cast<size_t>(std::min(y - at.y, at.h - 1)) * texture.w + std::min(x - at.x, at.w - 1)];   // impar: a borda repete
+    }), "BGRA, janela impar");
+
+    // reduzindo 1440p para 1080p: o mesmo degrade em cada canal, no mesmo lugar
+    const Size from = OutputSize(1440);
+    const std::vector<UINT> ramp = paint(image(from, [&](UINT x, UINT y) {
+        const UINT r = x * 255 / (from.w - 1), g = y * 255 / (from.h - 1);
+        return r << 16 | g << 8 | (255 - r);
+    }), from, from);
+    double worst = 0;
+    for (UINT y = 0; y < canvas.h; y++)
+        for (UINT x = 0; x < canvas.w; x++) {
+            const UINT p = ramp[static_cast<size_t>(y) * canvas.w + x];
+            const double r = ((x + 0.5) * from.w / canvas.w - 0.5) * 255 / (from.w - 1), g = ((y + 0.5) * from.h / canvas.h - 0.5) * 255 / (from.h - 1);
+            worst = std::max({ worst, std::abs((p >> 16 & 255) - r), std::abs((p >> 8 & 255) - g), std::abs((p & 255) - (255 - r)) });
+        }
+    printf("  imagens: pior diferenca, 1440p em 1080p: %.1f\n", worst);
+    Expect(worst <= 2, "BGRA, reducao", std::to_string(worst));
+
+    // ampliando 3 vezes uma borda seca: uma rampa, sem degrau (o degrau inteiro e 255) e sem cor
+    const Size tiny = { 640, 360 };
+    const std::vector<UINT> grown = paint(image(tiny, [&](UINT x, UINT y) { return x >= tiny.w / 2 && y >= tiny.h / 2 ? 0xFFFFFFFF : 0xFF000000; }), tiny, tiny);
+    int step = 0;
+    bool back = false;
+    const auto value = [&](UINT x, UINT y) { return static_cast<int>(grown[static_cast<size_t>(y) * canvas.w + x] & 255); };
+    for (UINT y = 1; y < canvas.h; y++)
+        for (UINT x = 1; x < canvas.w; x++)
+            for (const int d : { value(x, y) - value(x - 1, y), value(x, y) - value(x, y - 1) }) {
+                step = std::max(step, d);
+                back |= d < 0;
+            }
+    Expect(step <= 255 / 3 + 1 && !back && gray(grown) && value(0, 0) == 0 && value(canvas.w - 1, canvas.h - 1) == 255, "BGRA, ampliacao suave", std::to_string(step));
+
+    // encolhendo 3 vezes, riscos de um ponto (letra fina): cada um deixa a parte dele, caia onde cair, e sem cor. A cada 16 pontos,
+    // eles passam pelas 3 posicoes possiveis dentro de um ponto da saida
+    open(720);
+    const Size big = { 3840, 2160 };
+    const std::vector<UINT> lines = paint(image(big, [](UINT x, UINT y) { return x % 16 && y % 16 ? 0xFF000000 : 0xFFFFFFFF; }), big, big);
+    UINT faintest = 255;
+    for (UINT i = 0; i < big.w; i += 16) faintest = std::min(faintest, lines[1ull * canvas.w + i / 3] & 255);
+    for (UINT i = 0; i < big.h; i += 16) faintest = std::min(faintest, lines[static_cast<size_t>(i / 3) * canvas.w + 1] & 255);
+    printf("  imagens: risco de um ponto encolhido 3 vezes: %u de 255 no mais fraco\n", faintest);
+    Expect(faintest >= 255 / 4 && gray(lines) && lines[2ull * canvas.w + 2] == 0xFF000000, "BGRA, letra fina", std::to_string(faintest));
 }
 
 /** O que `send` escreveu no stdout do programa. */
@@ -489,16 +598,22 @@ struct Receiver {
             DuplicateHandle(GetCurrentProcess(), handles.back(), GetCurrentProcess(), copies.emplace_back().put(), 0, FALSE, DUPLICATE_SAME_ACCESS);
         }
     }
-    /** O brilho da textura `i`, que tem de ser o mesmo nela toda; -1 = nao e. */
-    int Luma(size_t i) const {
+    /** Os pontos da textura `i`; vazio = ela nao e BGRA. */
+    std::vector<UINT> Pixels(size_t i) const {
         winrt::com_ptr<ID3D11Texture2D> texture;
         Check(gpu.device.as<ID3D11Device1>()->OpenSharedResource1(handles[i], IID_PPV_ARGS(texture.put())), "teste-handle");
-        const Picture p = Read(gpu, texture.get(), canvas);
-        return std::count(p.y.begin(), p.y.end(), p.y[0]) == static_cast<ptrdiff_t>(p.y.size()) ? p.y[0] : -1;
+        D3D11_TEXTURE2D_DESC desc = {};
+        texture->GetDesc(&desc);
+        return desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? ReadBgra(gpu, texture.get(), canvas) : std::vector<UINT>{};
     }
-    std::string Lumas() const {
+    /** O cinza da textura `i`, que tem de ser o mesmo nela toda; -1 = nao e. */
+    int Gray(size_t i) const {
+        const std::vector<UINT> p = Pixels(i);
+        return !p.empty() && std::count(p.begin(), p.end(), 0xFF000000 | (p[0] & 255) * 0x010101) == static_cast<ptrdiff_t>(p.size()) ? p[0] & 255 : -1;
+    }
+    std::string Grays() const {
         std::string out;
-        for (size_t i = 0; i < handles.size(); i++) out += std::to_string(Luma(i)) + " ";
+        for (size_t i = 0; i < handles.size(); i++) out += std::to_string(Gray(i)) + " ";
         return out;
     }
     /** Quantos dos handles ainda estao abertos. */
@@ -512,10 +627,9 @@ struct Receiver {
 void TestImages() {
     Gpu gpu;
     Receiver discord;
-    D3D11_FEATURE_DATA_D3D11_OPTIONS4 shares = {};
-    if (!OpenWarp(gpu) || !OpenWarp(discord.gpu) || FAILED(gpu.device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS4, &shares, sizeof(shares))) ||
-        !shares.ExtendedNV12SharedTextureSupported) {
-        printf("  imagens: PULADO, o WARP deste Windows nao compartilha NV12\n");
+    OpenWarp(discord.gpu);
+    if (!OpenWarp(gpu)) {
+        printf("  imagens: PULADO, o WARP deste Windows nao desenha em NV12, e o codificador roda junto\n");
         return;
     }
     gpu.vendorId = 4318;
@@ -527,15 +641,16 @@ void TestImages() {
     const Event released;
     Converter converter(gpu, canvas, released.get());
 
-    /** Uma imagem nova, no passo de 60 por segundo, toda do mesmo cinza: o brilho dela em NV12 e 16 + gray * 219 / 255. */
-    const auto shot = [&](UINT gray, Hns composed = 0) {
+    /** Uma imagem nova, no passo de 60 por segundo. */
+    const auto take = [&](CapturedFrame frame, Hns composed = 0) {
         Sleep(17);
-        CapturedFrame frame = Frame(gpu, std::vector<UINT>(256 * 144, 0xFF000000 | gray * 0x010101), canvas, canvas);
         frame.arrived = Now();
         frame.composed = composed ? composed : frame.arrived;
         images.Take(frame);
         return frame;
     };
+    /** Idem, toda do mesmo cinza. */
+    const auto shot = [&](UINT gray, Hns composed = 0) { return take(Frame(gpu, std::vector<UINT>(256 * 144, 0xFF000000 | gray * 0x010101), canvas, canvas), composed); };
     /** O que sai no stdout ate a placa terminar (`ms`: quanto esperar por ela). */
     const auto pump = [&](DWORD ms = 1000) {
         return Written([&] {
@@ -592,7 +707,7 @@ void TestImages() {
     Expect(line.empty(), "avisou antes de a placa terminar", line);
     go();
     line = pump();
-    Expect(isImage(line, 1, 0) && number(line, "n") == 0 && number(line, "at") >= on / 10 && discord.Luma(0) == 33, "a tela parada aparece ao ligar", line);
+    Expect(isImage(line, 1, 0) && number(line, "n") == 0 && number(line, "at") >= on / 10 && discord.Gray(0) == 20, "a tela parada aparece ao ligar", line);
 
     // todas fora: nenhuma e tocada, as novas sao descartadas e contadas, e o codificador recebe todas sem esperar
     for (UINT i = 1; i < 6; i++) {
@@ -600,8 +715,8 @@ void TestImages() {
         line = pump();
         Expect(isImage(line, 1, i), "uma textura por imagem", line);
     }
-    const std::string before = discord.Lumas();
-    Expect(before == "33 42 50 59 68 76 ", "o que ha em cada textura", before);
+    const std::string before = discord.Grays();
+    Expect(before == "20 30 40 50 60 70 ", "o que ha em cada textura", before);
     images.TakeStats();
     Hns worst = 0;
     for (int i = 0; i < 10; i++) {
@@ -616,7 +731,7 @@ void TestImages() {
         converter.Sample(0, 0);
         WaitForSingleObject(released.get(), 1000);
     }
-    Expect(WaitForSingleObject(images.drawn.get(), 50) == WAIT_TIMEOUT && discord.Lumas() == before, "textura fora foi reescrita", discord.Lumas());
+    Expect(WaitForSingleObject(images.drawn.get(), 50) == WAIT_TIMEOUT && discord.Grays() == before, "textura fora foi reescrita", discord.Grays());
     ImageStats stats = images.TakeStats();
     Expect(stats.sent == 0 && stats.dropped == 9 && stats.out == 6, "nove descartadas: a mais nova ainda espera", std::to_string(stats.dropped));
     Expect(Ms(worst) < 50, "sem textura, o Pump nao espera", std::to_string(Ms(worst)) + " ms");
@@ -632,9 +747,9 @@ void TestImages() {
     line = Written([&] { images.Pump(); });
     images.Free(1, 2);   // de novo, com a placa ja desenhando nela
     line += pump();
-    Expect(isImage(line, 1, 2) && discord.Lumas() == "33 42 235 59 68 76 ", "so a que voltou e reescrita", line + discord.Lumas());
+    Expect(isImage(line, 1, 2) && discord.Grays() == "20 30 255 50 60 70 ", "so a que voltou e reescrita", line + discord.Grays());
     shot(0);
-    Expect(pump(50).empty() && discord.Luma(2) == 235, "free de antes de mandar soltou a textura");
+    Expect(pump(50).empty() && discord.Gray(2) == 255, "free de antes de mandar soltou a textura");
     Expect(images.TakeStats().refused == 6, "free recusados");
 
     // tela parada: a ultima de novo, 100 ms depois, so quando a textura dela volta
@@ -646,7 +761,7 @@ void TestImages() {
     Expect(isImage(line, 1, 0) && wakes(1000) && pump(0).empty(), "repetiu com a textura fora", line);
     images.Free(1, still);
     line = pump(0);
-    Expect(isImage(line, 1, still) && number(line, "n") == n + 1 && number(line, "at") > at + 90'000 && discord.Luma(still) == 16, "a ultima de novo", line);
+    Expect(isImage(line, 1, still) && number(line, "n") == n + 1 && number(line, "at") > at + 90'000 && discord.Gray(still) == 0, "a ultima de novo", line);
     images.Free(1, still);
     Expect(pump(120).empty() && !wakes(300) && wakes(2000), "a seguinte e 1 s depois");
     line = pump(0);
@@ -673,7 +788,7 @@ void TestImages() {
     line.clear();
     for (int i = 0; i < 4; i++) line += pump(100);
     stats = images.TakeStats();
-    Expect(stats.sent == 3 && stats.dropped == 1 && discord.Lumas().starts_with("50 59 76 ") && holders(first) == 1, "placa atrasada", line + discord.Lumas());
+    Expect(stats.sent == 3 && stats.dropped == 1 && discord.Grays().starts_with("40 50 70 ") && holders(first) == 1, "placa atrasada", line + discord.Grays());
 
     // ligar de novo no meio: conjunto novo, o de antes some do outro lado e o "free" dele nao vale
     hold();
@@ -686,7 +801,7 @@ void TestImages() {
     go();
     WaitForSingleObject(images.drawn.get(), 1000);   // o aviso da que se perdeu na troca
     line = pump();
-    Expect(isImage(line, 2, -1) && discord.Luma(number(line, "i")) == 33, "o conjunto novo comeca pela ultima imagem", line);
+    Expect(isImage(line, 2, -1) && discord.Gray(number(line, "i")) == 20, "o conjunto novo comeca pela ultima imagem", line);
     images.TakeStats();
     images.Free(1, number(line, "i"));
     stats = images.TakeStats();
@@ -736,7 +851,31 @@ void TestImages() {
     Expect(wakes(1000), "ninguem chama a que esperava");
     Sleep(2);   // o temporizador pode acordar um tico antes da hora
     line = pump();
-    Expect(isImage(line, 4, 2) && discord.Luma(2) == 85 && !images.TakeStats().dropped, "chegada a vez, sai a mais nova", line);
+    Expect(isImage(line, 4, 2) && discord.Gray(2) == 80 && !images.TakeStats().dropped, "chegada a vez, sai a mais nova", line);
+    images.Close();
+
+    // a mesma captura para os dois, um desenho logo atras do outro: o NV12 do servidor e, byte por byte, o que ele seria sem as imagens, e a
+    // imagem e a que sairia sem o servidor. Encolhida e com barra, para cada um passar por tudo o que o outro tambem usa
+    const Size window = { 400, 150 };
+    std::mt19937 random(7);
+    std::vector<UINT> noise(static_cast<size_t>(window.w) * window.h);
+    for (UINT& p : noise) p = 0xFF000000 | random();
+    Converter apart(discord.gpu, canvas, released.get());   // na outra placa, que ainda nao desenhou nada
+    const Picture server = Convert(apart, discord.gpu, released, noise, window, window);
+    Painter painter(discord.gpu, canvas, DXGI_FORMAT_B8G8R8A8_UNORM);
+    const Painting alone = painter.Create();
+    painter.Draw(Frame(discord.gpu, noise, window, window), alone);
+    const std::vector<UINT> friends = ReadBgra(discord.gpu, alone.texture.get(), canvas);
+    images.Open(gpu, canvas, 60, kHnsPerSecond / 240, GetCurrentProcessId());
+    turnOn();
+    for (UINT i = 1; i < 4; i++) {
+        take(Frame(gpu, noise, window, window));
+        line = Written([&] { images.Pump(); });
+        const Picture both = Convert(converter, gpu, released, noise, window, window);
+        line += pump();
+        Expect(both.y == server.y && both.uv == server.uv, "o NV12 do servidor mudou com as imagens", line);
+        Expect(isImage(line, 5, -1) && discord.Pixels(number(line, "i")) == friends, "a imagem mudou com o servidor", line);
+    }
     images.Close();
 }
 
@@ -1085,6 +1224,7 @@ int wmain(int argc, wchar_t** argv) {
         TestOptions();
         TestJson();
         TestConverter();
+        TestBgra();
         TestGpuLost();
         TestImages();
         TestEvents();
