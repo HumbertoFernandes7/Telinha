@@ -46,7 +46,7 @@ void Stats::Roll() {
     now_ = Counters();
 }
 
-bool Stats::SendSecond(Size out, const char* gpuClass, const NetStats* net) {
+bool Stats::SendSecond(Size out, const char* gpuClass, const NetStats* net, const ImageStats* images) {
     const Hns t = Now();
     const double seconds = static_cast<double>(t - second_) / kHnsPerSecond;
     second_ = t;
@@ -60,6 +60,7 @@ bool Stats::SendSecond(Size out, const char* gpuClass, const NetStats* net) {
         .Num("kbps", static_cast<double>(now_.bytes) * 8 / 1000 / seconds, 0)
         .Int("keys", now_.keys).Int("w", out.w).Int("h", out.h);
     if (net) line.Num("loss", net->loss, 1).Int("rtt", net->rttMs).Int("resent", net->resent).Int("viewers", net->viewers).Int("cap", net->capKbps);
+    if (images) line.Int("img", images->sent).Int("imgDrop", images->dropped).Int("imgOut", images->out).Int("imgBad", images->refused);
     line.Int("idleMs", (t - newest_) / kHnsPerMs).Str("gpuClass", gpuClass);
     Roll();
     return line.Send();

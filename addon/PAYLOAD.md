@@ -36,6 +36,7 @@ dist/addon/
 | `main.js` | main-process loader; the stub requires it and calls `boot()` | stub |
 | `payload.js` | pure helpers for `main.js` (PluginMeta patch, renderer wrapper, CSP merge) | `main.js` |
 | `preload.js` | dormant fallback preload (only if Vencord renames its IPC channels) | `main.js` |
+| `preload-images.js` | the page's side of the pictures `telinha-live.exe` captures for the direct stream, registered with `session.registerPreloadScript` (section 6) | `main.js` |
 | `register.js` | renderer-side late plugin registration, prepended to the renderer bundle at serve time | `main.js` |
 | `updater.js` | automatic updates: GitHub check, download, verification, staging; swap/rollback at startup (section 8) | `main.js` |
 | `addon.json` | runtime manifest (below) | `main.js` |
@@ -284,11 +285,12 @@ installer's Repair/Install replaced our stub with its own (kind `vencord-stub` a
 
 | Situation | Result |
 |---|---|
-| normal | Vencord + Telinha. `main.log`: `boot`, `loaded {"version":…,"commit":…,"rendererHooked":true,"ipcMapHooked":true,"natives":24,…,"errors":0}` (`natives` = the exports of the plugin's `native.ts`; see `PLUGIN_NATIVES` in `addon/test/common.mjs`), then `CSP: added 8 sources (chained)` and `renderer served {"metaPatched":true,…}` |
+| normal | Vencord + Telinha. `main.log`: `boot`, `loaded {"version":…,"commit":…,"rendererHooked":true,"ipcMapHooked":true,"natives":37,…,"errors":0}` (`natives` = the exports of the plugin's `native.ts`; see `PLUGIN_NATIVES` in `addon/test/common.mjs`), then `CSP: added 8 sources (chained)` and `renderer served {"metaPatched":true,…}` |
 | `%APPDATA%\Telinha\addon\` missing | stub requires Vencord directly: plain Vencord |
 | `main.js` throws while loading | stub logs `[Telinha] loader failed` to stderr and requires Vencord: plain Vencord |
 | `addon.json` broken / unreadable | logged; no hooks installed; plain Vencord |
 | `telinha.main.js` throws | logged; renderer part still loads; `pluginHelpers.Telinha` is left out, so the plugin reports "a parte nativa do Telinha não está carregada" |
+| `preload-images.js` missing, or Electron refuses `registerPreloadScript` | logged `images: preload not registered: …` and kept in `globalThis.__TelinhaAddon.images.reason`; **not** a boot problem. The page has no `window.TelinhaImages`, `startImages` answers why, and the direct stream keeps Chromium's own capture |
 | `telinha-audio.exe` missing / quarantined | everything works except whole-screen audio and "Prioridade da captura na placa de vídeo" (the plugin says the helper is missing) |
 | Vencord's `patcher.js` missing or throws before loading Discord | logged; Discord starts **vanilla** |
 | Discord itself throws | rethrown (not ours to hide), same as with Vencord's stub |
@@ -301,6 +303,11 @@ installer's Repair/Install replaced our stub with its own (kind `vencord-stub` a
 | `addon.new` holds a newer, verified version | swapped in before anything of ours runs, then the new loader boots (section 8.3) |
 | the version swapped in at the previous start never confirmed a good start | rolled back to `addon.prev` and marked bad (section 8.4) |
 | the swapped-in loader throws while loading | rolled back in that same start; the previous version boots (section 8.4) |
+
+On Windows the loader registers `preload-images.js` on the default session before Discord opens its window, next to Vencord's
+and Discord's preloads. It only acts on the main frame of `discord.com`: it exposes `window.TelinhaImages` (`{ problem,
+receive(callback) }`) and answers the main process through the plugin's native `imageGot`, which goes through the same sender
+check as every other native (`core/server/imagesMain.ts` is the other side).
 
 The loader sets `process.env.TELINHA_HELPER_DIR` to its own folder before loading `telinha.main.js`; the plugin's
 native code looks for `telinha-audio.exe` there (and next to its own bundle when the variable is absent, which is

@@ -32,9 +32,10 @@ if not exist "%ROOT%bin" mkdir "%ROOT%bin"
 if not exist "%ROOT%obj" mkdir "%ROOT%obj"
 
 rem shaders viram .h dentro de obj: nenhum compilador de shader (d3dcompiler_47.dll) vai junto com o programa
-for %%s in ("vs_5_0 VsFull vs_full" "ps_5_0 PsLumaCopy ps_luma_copy" "ps_5_0 PsLumaScale ps_luma_scale" "ps_5_0 PsChroma ps_chroma") do (
-    for /f "tokens=1-3" %%a in (%%s) do (
-        fxc /nologo /T %%a /E %%b /O3 /WX /Qstrip_reflect /Qstrip_debug /Vn g_%%b /Fh "%ROOT%obj\%%c.h" "%ROOT%src\nv12.hlsl" >nul
+for %%s in ("vs_5_0 VsFull vs_full nv12" "ps_5_0 PsLumaCopy ps_luma_copy nv12" "ps_5_0 PsLumaScale ps_luma_scale nv12" "ps_5_0 PsChroma ps_chroma nv12"
+    "ps_5_0 PsBgraCopy ps_bgra_copy bgra" "ps_5_0 PsBgraScale ps_bgra_scale bgra") do (
+    for /f "tokens=1-4" %%a in (%%s) do (
+        fxc /nologo /T %%a /E %%b /O3 /WX /Qstrip_reflect /Qstrip_debug /Vn g_%%b /Fh "%ROOT%obj\%%c.h" "%ROOT%src\%%d.hlsl" >nul
         if errorlevel 1 exit /b 1
     )
 )
@@ -65,9 +66,9 @@ echo [native-capture] OK: %ROOT%bin\test-window.exe
 
 cl /nologo /std:c++20 /O2 /MT /W4 /WX /EHsc /permissive- /guard:cf /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DWINRT_LEAN_AND_MEAN ^
    /external:anglebrackets /external:W0 /I"%ROOT%src" /I"%WindowsSdkDir%Include\%WindowsSDKVersion%cppwinrt" /Fo"%ROOT%obj\\" "%ROOT%test\test-unit.cpp" ^
-   "%ROOT%obj\control.obj" "%ROOT%obj\converter.obj" "%ROOT%obj\encoder.obj" "%ROOT%obj\gpu.obj" "%ROOT%obj\hevc.obj" "%ROOT%obj\json.obj" ^
-   "%ROOT%obj\link.obj" "%ROOT%obj\options.obj" "%ROOT%obj\stats.obj" "%ROOT%obj\transport.obj" ^
-   /Fe"%ROOT%bin\test-unit.exe" /link /INCREMENTAL:NO windowsapp.lib d3d11.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib user32.lib gdi32.lib ^
+   "%ROOT%obj\control.obj" "%ROOT%obj\converter.obj" "%ROOT%obj\encoder.obj" "%ROOT%obj\gpu.obj" "%ROOT%obj\hevc.obj" "%ROOT%obj\images.obj" ^
+   "%ROOT%obj\json.obj" "%ROOT%obj\link.obj" "%ROOT%obj\options.obj" "%ROOT%obj\stats.obj" "%ROOT%obj\transport.obj" ^
+   /Fe"%ROOT%bin\test-unit.exe" /link /INCREMENTAL:NO windowsapp.lib d3d11.lib d3d12.lib dxgi.lib dxguid.lib mfplat.lib mfuuid.lib user32.lib gdi32.lib ^
    ws2_32.lib bcrypt.lib iphlpapi.lib
 if errorlevel 1 exit /b 1
 

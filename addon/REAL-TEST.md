@@ -118,7 +118,7 @@ and the commit from step 0. Status now shows `"kind": "telinha-stub"` on the new
 Get-ChildItem "$env:APPDATA\Telinha\addon" | Select-Object Name, Length
 ```
 
-→ `addon.json main.js payload.js preload.js register.js stub-template.js telinha-audio.exe telinha.main.js
+→ `addon.json main.js payload.js preload-images.js preload.js register.js stub-template.js telinha-audio.exe telinha.main.js
 telinha.renderer.js updater.js version.json`.
 
 ## 6. Start Discord and read the logs

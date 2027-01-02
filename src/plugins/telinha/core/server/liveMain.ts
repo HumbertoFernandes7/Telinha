@@ -20,7 +20,7 @@ import { request } from "http";
 import { join } from "path";
 
 import { TEST_SERVER } from "./flags";
-import { LIVE_HELPER, type LiveCommand, type LiveEvent, type LiveStart, type StartLiveOptions } from "./types";
+import { type ImageCommand, LIVE_HELPER, type LiveCommand, type LiveEvent, type LiveImageEvent, type LiveStart, type StartLiveOptions } from "./types";
 
 const WHO = "o programa da live";
 /** diz ao programa o endereco publico dele: e por ele que o servidor chega em quem transmite de outra casa */
@@ -34,15 +34,27 @@ const MAX_EVENTS = 100; // nao lidos; passa disso so se o plugin parou de ler, e
 const SERVER_CALL_TIMEOUT_MS = 8000; // o maior prazo do plugin (entrar)
 const MAX_MESSAGE_CHARS = 64 * 1024; // as mensagens vao ate 32 KB, e a resposta leva os avisos junto
 
-const EVENTS: ReadonlySet<unknown> = new Set<LiveEvent["ev"]>(["ready", "routes", "net", "stats", "size", "bitrate", "end", "error"]);
+const EVENTS: ReadonlySet<unknown> = new Set<(LiveEvent | LiveImageEvent)["ev"]>(["ready", "routes", "net", "stats", "size", "bitrate", "end", "error", "textures", "image"]);
 const KEY_RE = /^[0-9a-f]{32}$/i;
 const SALT_RE = /^[0-9a-f]{8}$/i;
 const ROUTES_RE = /^\d{1,3}(\.\d{1,3}){3}:\d{1,5}(,\d{1,3}(\.\d{1,3}){3}:\d{1,5}){0,5}$/;
 const TOKEN_RE = /^[\w.~+/=-]{1,256}$/;
 
+/** Quem recebe as imagens do programa (core/server/imagesMain.ts): na hora, fora da fila do plugin. */
+export interface ImageSink {
+    /** um "error" daqui e o pedido de ligar as imagens que falhou */
+    onEvent(event: LiveImageEvent | Extract<LiveEvent, { ev: "error"; }>): void;
+    /** ele vai fechar, ou ja fechou, e com ele os handles: depois disto nenhum pode ser aberto */
+    onClosing(): void;
+}
+
 interface Program {
     id: number;
     child: ChildProcessWithoutNullStreams;
+    server: boolean;
+    /** pode mandar as imagens */
+    images: boolean;
+    sink: ImageSink | null;
     /** eventos que o plugin ainda nao leu */
     queue: LiveEvent[];
     ended: boolean;
@@ -90,9 +102,18 @@ function installExitHook() {
     });
 }
 
+/** As imagens param aqui, antes de o programa saber que acabou (ou assim que sabemos que ele acabou), e nao voltam. */
+function closeImages(p: Program) {
+    const { sink } = p;
+    p.images = false;
+    p.sink = null;
+    sink?.onClosing();
+}
+
 function finish(p: Program, result: LiveStart) {
     if (p.ended) return;
     p.ended = true;
+    closeImages(p);
     clearTimeout(p.timer);
     p.settle(result);
     p.wake?.();
@@ -121,7 +142,10 @@ function writeLine(p: Program, line: string): boolean {
     return true;
 }
 
-function parseEvent(line: string): LiveEvent | null {
+/** "command" e so uma linha do stdin recusada: ele segue. */
+const isFatal = (event: LiveEvent | LiveImageEvent) => event.ev === "error" && event.stage !== "command";
+
+function parseEvent(line: string): LiveEvent | LiveImageEvent | null {
     try {
         const event = JSON.parse(line);
         return EVENTS.has(event?.ev) ? event : null;
@@ -130,7 +154,7 @@ function parseEvent(line: string): LiveEvent | null {
     }
 }
 
-function open(exe: string, args: string[]): Promise<LiveStart> {
+function open(exe: string, args: string[], { server, images }: Pick<Program, "server" | "images">): Promise<LiveStart> {
     let child: ChildProcessWithoutNullStreams;
     try {
         child = spawn(exe, args, { windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] });
@@ -142,6 +166,9 @@ function open(exe: string, args: string[]): Promise<LiveStart> {
         const p: Program = {
             id: nextId++,
             child,
+            server,
+            images,
+            sink: null,
             queue: [],
             ended: false,
             timer: setTimeout(() => close(p, `${WHO} não ficou pronto a tempo`), READY_TIMEOUT_MS),
@@ -157,11 +184,17 @@ function open(exe: string, args: string[]): Promise<LiveStart> {
         child.stderr.resume();
 
         let failure: LiveStart | null = null;
-        const onEvent = (event: LiveEvent) => {
+        const onEvent = (event: LiveEvent | LiveImageEvent) => {
+            if (event.ev === "textures" || event.ev === "image") {
+                p.sink?.onEvent(event);
+                return;
+            }
             p.queue.push(event);
             if (p.queue.length > MAX_EVENTS) p.queue.shift();
-            // "command" e so uma linha do stdin recusada: ele segue
-            if (event.ev === "error" && event.stage !== "command") failure = programFailure(event);
+            if (event.ev === "error") {
+                if (isFatal(event)) failure = programFailure(event);
+                else if (String(event.text).startsWith("images")) p.sink?.onEvent(event);
+            }
             if (event.ev !== "ready") return;
             clearTimeout(p.timer);
             // conta segundos, nao a hora: o PC suspenso ou o Discord travado nao passam por "parou de ler"
@@ -179,11 +212,15 @@ function open(exe: string, args: string[]): Promise<LiveStart> {
             if (p.ended) return;
             const lines = (rest + text).split("\n");
             rest = lines.pop()!;
+            const events: (LiveEvent | LiveImageEvent)[] = [];
             for (const line of lines) {
                 const event = skipping || line.length > MAX_LINE_CHARS ? null : parseEvent(line);
                 skipping = false;
-                if (event) onEvent(event);
+                if (event) events.push(event);
             }
+            // ele fecha os handles antes de dizer que acabou: as imagens que estao na frente do aviso ja nao servem
+            if (events.some(e => e.ev === "end" || isFatal(e))) closeImages(p);
+            events.forEach(onEvent);
             if (rest.length > MAX_LINE_CHARS) {
                 rest = "";
                 skipping = true;
@@ -191,6 +228,7 @@ function open(exe: string, args: string[]): Promise<LiveStart> {
             if (p.queue.length) p.wake?.();
         });
 
+        child.on("exit", () => closeImages(p));
         // "close", e nao "exit": so nele o stdout ja foi lido ate o fim (o ultimo evento diz por que acabou)
         child.on("close", code => finish(p, failure ?? failed(`${WHO} fechou antes de ficar pronto (código ${code ?? "?"})`)));
     });
@@ -200,10 +238,13 @@ function open(exe: string, args: string[]): Promise<LiveStart> {
  * Abre o programa para `source` (como ele entende: "window:<HWND>" ou "screen@<x>,<y>"; null = fonte nao encontrada) e
  * responde quando ele fica pronto. Um por vez: o anterior e encerrado, e este so abre depois que ele sai.
  */
-export async function startLiveMain(source: string | null, { maxHeight, fps, kbps }: Omit<StartLiveOptions, "source">): Promise<LiveStart> {
+export async function startLiveMain(source: string | null, opts: Omit<StartLiveOptions, "source">): Promise<LiveStart> {
+    const { maxHeight, fps, kbps } = opts;
+    const server = opts.server !== false;
+    const images = opts.images === true || !server;
     if (process.platform !== "win32") return failed("a live pelo servidor só funciona no Windows");
     if (!source) return failed("a tela ou janela escolhida não foi encontrada", "source");
-    if (![720, 1080, 1440].includes(maxHeight) || ![30, 60].includes(fps) || !isKbps(kbps)) return failed("qualidade inválida para a live pelo servidor");
+    if (![720, 1080, 1440].includes(maxHeight) || ![30, 60].includes(fps) || (server && !isKbps(kbps))) return failed("qualidade inválida para a live pelo servidor");
     const exe = join(helperDir(), LIVE_HELPER);
     if (!existsSync(exe)) return failed(`${WHO} (${LIVE_HELPER}) não foi instalado junto com o Telinha`, "missing");
 
@@ -214,9 +255,21 @@ export async function startLiveMain(source: string | null, { maxHeight, fps, kbp
 
     installExitHook();
     return open(exe, [
-        "--source", source, "--max-height", String(maxHeight), "--fps", String(fps), "--kbps", String(kbps),
-        "--stats", "--parent", String(process.pid), "--server", "--stun", STUN
-    ]);
+        "--source", source, "--max-height", String(maxHeight), "--fps", String(fps), ...(server ? ["--kbps", String(kbps)] : []),
+        "--stats", "--parent", String(process.pid), ...(server ? ["--server", "--stun", STUN] : []),
+        ...(images ? ["--images", String(process.pid)] : [])
+    ], { server, images });
+}
+
+/**
+ * Liga `sink` as imagens do programa `id`. A resposta manda os comandos delas, que o sendLiveMain recusa: eles so podem sair
+ * de quem conta as texturas. null = o programa acabou, ou abriu sem `images`.
+ */
+export function tapImagesMain(id: number, sink: ImageSink): ((cmd: ImageCommand) => void) | null {
+    const p = current;
+    if (!p || p.id !== id || !p.images) return null;
+    p.sink = sink;
+    return cmd => void writeLine(p, JSON.stringify(cmd));
 }
 
 /**
@@ -279,13 +332,17 @@ function commandLine(c: LiveCommand): string | null {
 /** false = comando invalido, ou o programa ja acabou. */
 export function sendLiveMain(id: number, cmd: LiveCommand): boolean {
     const line = commandLine(cmd);
-    return !!line && current?.id === id && !current.ended && writeLine(current, line);
+    // sem o servidor nao ha codificador nem conexao: so "stop" vale
+    if (!line || current?.id !== id || current.ended || !(current.server || cmd.cmd === "stop")) return false;
+    if (cmd.cmd === "stop") closeImages(current); // assim que le o "stop", ele fecha os handles
+    return writeLine(current, line);
 }
 
-/** Encerra o programa (`id` omitido = qualquer um, mesmo ainda abrindo). Seguro de chamar a qualquer momento. */
-export function stopLiveMain(id?: number) {
+/** Encerra o programa (`id` omitido = qualquer um, mesmo ainda abrindo). Seguro de chamar a qualquer momento. Cumpre quando ele saiu. */
+export function stopLiveMain(id?: number): Promise<void> {
     if (id === undefined) turn++;
     if (current && (id === undefined || current.id === id)) close(current, "a live foi parada");
+    return leaving;
 }
 
 /**

@@ -11,6 +11,7 @@
 namespace {
 constexpr size_t kMaxLine = 64 * 1024;   // linha maior que isso e lixo: joga fora inteira
 constexpr size_t kMaxRefused = 16;       // quem manda lixo sem parar nao enche a memoria
+constexpr size_t kMaxFreed = 1024;       // idem: os de verdade nunca passam do numero de texturas
 constexpr DWORD kGraceMs = 3000;         // o fim normal leva menos de 1 s
 constexpr size_t kMaxRoutes = 6;
 
@@ -109,6 +110,12 @@ bool Control::Handle(const std::string& line) {
     if (cmd == "keyframe") {
         keyframe = true;
         changed.Set();
+    } else if (cmd == "free") {
+        Freed freed;
+        if (!JsonUInt(line, "set", freed.set) || !JsonUInt(line, "i", freed.i)) freed = {};
+        const std::lock_guard lock(mutex_);
+        if (freed_.size() < kMaxFreed) freed_.push_back(freed);
+        changed.Set();
     } else if (cmd == "connect") {
         Session session;
         const char* why = connected_ ? "connect repetido: um por programa" : ReadSession(line, session);
@@ -119,6 +126,13 @@ bool Control::Handle(const std::string& line) {
         connected_ = true;
         const std::lock_guard lock(mutex_);
         session_ = std::move(session);
+        changed.Set();
+    } else if (cmd == "images") {
+        if (!JsonUInt(line, "on", n) || n > 1) {
+            Refuse("images invalido: on 0 ou 1");
+            return true;
+        }
+        images = static_cast<int>(n);
         changed.Set();
     } else if (cmd != "bitrate") {
         Refuse("comando desconhecido");
@@ -142,6 +156,11 @@ void Control::Refuse(const char* why) {
 std::optional<Session> Control::TakeConnect() {
     const std::lock_guard lock(mutex_);
     return std::exchange(session_, std::nullopt);
+}
+
+std::vector<Freed> Control::TakeFreed() {
+    const std::lock_guard lock(mutex_);
+    return std::exchange(freed_, {});
 }
 
 std::vector<const char*> Control::TakeRefused() {

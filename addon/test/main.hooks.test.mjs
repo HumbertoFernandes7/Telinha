@@ -463,8 +463,9 @@ describe("the CSP chain (Vencord's listener first, then ours)", () => {
         electron.app.whenReady = () => (asked++, whenReady());
         const { state } = boot(t, { payload: { manifest: { csp: undefined } }, world: { electron }, patcher: vencordLike({ installCsp: false }) });
         await ready(electron);
-        // on Windows the capture flags ask once, for the new encoder for each picture size (main.capture.test.mjs)
-        assert.equal(asked, process.platform === "win32" ? 1 : 0);
+        // on Windows the capture flags ask once, for the new encoder for each picture size (main.capture.test.mjs), and so does
+        // preload-images.js (preload-images.test.mjs)
+        assert.equal(asked, process.platform === "win32" ? 2 : 0);
         assert.equal(state.cspMode, null);
         assert.equal(electron.session.defaultSession.webRequest.installs, 0);
     });

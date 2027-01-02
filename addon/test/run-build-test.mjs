@@ -54,6 +54,7 @@ try {
     check("normal build and smoke pass", normal.status === 0, normal.log);
     if (normal.status === 0) {
         checkLiveProgram("normal package", normal);
+        check("preload-images.js in `files`, which every updater already out there copies", !!JSON.parse(normal.read("version.json")).files["preload-images.js"]);
         check("normal bundles: the define is false, nothing left to runtime", flags(normal).every(js => !/typeof TELINHA_TEST_SERVER|TEST_SERVER = true/.test(js)));
     }
 

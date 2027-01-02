@@ -204,6 +204,14 @@ export function frameMultiple(captureHeight: number): number {
     return captureHeight > 1200 && captureHeight < 1800 ? 8 : 12;
 }
 
+/**
+ * O N do acerto do tamanho numa tela (frameMultiple, pela altura real). Em 720p, o degrau mais baixo, nada e reduzido
+ * depois: basta 8, e o 1280x720 da tela comum segue intacto (com 12 viraria 1284x720, pintado a cada quadro).
+ */
+export function screenMultiple(real: CaptureSize, limit: { height: number; }): number {
+    return limit.height <= 720 && real.height <= limit.height ? 8 : frameMultiple(real.height);
+}
+
 /** A maior escala da familia (scaleFamily): quanto maior ela, mais preto numa janela pequena (minSide). */
 const MAX_FAMILY_SCALE = 3;
 

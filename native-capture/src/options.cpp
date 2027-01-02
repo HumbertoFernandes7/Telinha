@@ -107,6 +107,8 @@ bool ParseOptions(int argc, wchar_t** argv, Options& o, std::string& why) {
             o.seconds = static_cast<double>(n);
         } else if (name == L"--parent" && Number(v, 1, 0xFFFFFFFFull, n)) {
             o.parent = static_cast<DWORD>(n);
+        } else if (name == L"--images" && Number(v, 1, 0xFFFFFFFFull, n)) {
+            o.images = static_cast<DWORD>(n);
         } else if (name == L"--throttle" && Number(v, 0, 1, n)) {
             o.throttle = static_cast<UINT>(n);
         } else if (name == L"--speed" && Number(v, 0, 100, n)) {

@@ -1157,14 +1157,14 @@ func TestBuildAvisaFalha(t *testing.T) {
 			for _, sub := range []string{"src", "test"} {
 				_ = os.Mkdir(filepath.Join(pasta, sub), 0o700)
 			}
-			for _, f := range []string{"build.cmd", "src/nv12.hlsl", "src/telinha-live.rc"} {
+			for _, f := range []string{"build.cmd", "src/nv12.hlsl", "src/bgra.hlsl", "src/telinha-live.rc"} {
 				b, err := os.ReadFile(filepath.Join("../native-capture", f))
 				if err != nil {
 					t.Fatal(err)
 				}
 				escreve(f, string(b))
 			}
-			for _, f := range []string{"control", "converter", "encoder", "gpu", "hevc", "json", "link", "options", "stats", "transport"} {
+			for _, f := range []string{"control", "converter", "encoder", "gpu", "hevc", "images", "json", "link", "options", "stats", "transport"} {
 				escreve("src/"+f+".cpp", "")
 			}
 			for _, f := range []string{"src/main", "test/test-window", "test/test-unit", "test/prova"} {

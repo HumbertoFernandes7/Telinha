@@ -111,6 +111,7 @@ const defaultSession = {
     setPermissionCheckHandler() { },
     getPreloads: () => [],
     setPreloads() { },
+    registerPreloadScript: script => script.id,
     on() { },
     protocol: { handle() { } }
 };
