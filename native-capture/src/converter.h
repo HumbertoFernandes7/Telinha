@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Uma passada na placa: encolhe ou amplia, poe a tarja preta e transforma em NV12, direto na textura que alguem vai ler: o
-// codificador (Converter) ou outro processo (images.h).
+// Uma passada na placa: encolhe ou amplia e poe a tarja preta, direto na textura que alguem vai ler: em NV12 para o codificador
+// (Converter), ou em BGRA, com os valores da captura, para outro processo (images.h).
 #pragma once
 
 #include <d3d11_4.h>
@@ -16,19 +16,20 @@
 #include "gpu.h"
 #include "layout.h"
 
-struct Nv12Texture {
+struct Painting {
     winrt::com_ptr<ID3D11Texture2D> texture;
-    winrt::com_ptr<ID3D11RenderTargetView> luma, chroma;
+    winrt::com_ptr<ID3D11RenderTargetView> main, chroma;   // NV12: o brilho e a cor; BGRA: tudo no main
 };
 
 /** So a passada: de quem e cada textura, e quando ela pode ser reescrita, e com quem a usa. */
 class Painter {
 public:
-    Painter(const Gpu& gpu, Size canvas);
+    /** `format`: o das texturas que saem, DXGI_FORMAT_NV12 ou DXGI_FORMAT_B8G8R8A8_UNORM. */
+    Painter(const Gpu& gpu, Size canvas, DXGI_FORMAT format);
     Size Canvas() const { return canvas_; }
     /** `misc`: os D3D11_RESOURCE_MISC_* de quem vai compartilhar. */
-    Nv12Texture Create(UINT misc = 0) const;
-    void Draw(const CapturedFrame& frame, const Nv12Texture& target);
+    Painting Create(UINT misc = 0) const;
+    void Draw(const CapturedFrame& frame, const Painting& target);
 
 private:
     ID3D11ShaderResourceView* ViewOf(ID3D11Texture2D* texture);
@@ -37,11 +38,12 @@ private:
     winrt::com_ptr<ID3D11DeviceContext> context_;
     winrt::com_ptr<ID3D11Multithread> lock_;
     winrt::com_ptr<ID3D11VertexShader> vertex_;
-    winrt::com_ptr<ID3D11PixelShader> lumaCopy_, lumaScale_, chroma_;
+    winrt::com_ptr<ID3D11PixelShader> copy_, scale_, chroma_;   // sem chroma_ = BGRA
     winrt::com_ptr<ID3D11SamplerState> sampler_;
     winrt::com_ptr<ID3D11Buffer> map_;
     std::vector<std::pair<ID3D11Texture2D*, winrt::com_ptr<ID3D11ShaderResourceView>>> views_;
     Size canvas_;
+    DXGI_FORMAT format_;
 };
 
 class Converter {
@@ -65,7 +67,7 @@ private:
         std::array<std::atomic<int>, kSlots> users{};
     };
     struct Slot {
-        Nv12Texture image;
+        Painting image;
         winrt::com_ptr<IMFAsyncCallback> onRelease;
     };
 

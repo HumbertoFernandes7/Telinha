@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A saida de imagens: cada quadro vai numa textura NV12 que outro processo (o principal do Discord) importa direto da placa. Sao
+// A saida de imagens: cada quadro vai numa textura BGRA que outro processo (o principal do Discord) importa direto da placa. Sao
 // poucas, em rodizio, e a que esta com ele nunca e reescrita antes do "free". Comeca desligada, sem textura nenhuma.
+// BGRA e nao NV12: com NV12 cada amigo a mais pesava na placa e tirava FPS do jogo; com BGRA, nao (medido em 02/01/2027).
 #pragma once
 
 #include <d3d11_4.h>
@@ -47,7 +48,7 @@ public:
 private:
     enum class State { free, drawing, out };
     struct Slot {
-        Nv12Texture image;
+        Painting image;
         HANDLE remote = nullptr;   // so vale no outro processo
         State state = State::free;
     };

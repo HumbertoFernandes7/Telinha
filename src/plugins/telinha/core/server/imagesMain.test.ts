@@ -102,7 +102,7 @@ describe("ligar", () => {
         const ntHandle = Buffer.alloc(8);
         ntHandle.writeUInt32LE(1003);
         assert.deepEqual(tex.options.textureInfo, {
-            pixelFormat: "nv12", colorSpace: { primaries: "bt709", transfer: "bt709", matrix: "bt709", range: "limited" },
+            pixelFormat: "bgra", colorSpace: { primaries: "bt709", transfer: "srgb", matrix: "rgb", range: "full" },
             codedSize: { width: 1920, height: 1080 }, visibleRect: { x: 0, y: 0, width: 1920, height: 1080 }, timestamp: 5_000_007, handle: { ntHandle }
         });
         const [send] = sharedTexture.sends;

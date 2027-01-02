@@ -29,15 +29,17 @@ float3 Take(float2 uv) { return Source.Sample(Linear, min(uv, UvMax)).rgb; }
 
 float Luma(float3 rgb) { return dot(rgb, float3(0.2126, 0.7152, 0.0722)) * (219.0 / 255.0) + 16.0 / 255.0; }
 
+// Mudando de tamanho: media de 4 amostras, para letra fina nao sumir ao encolher e a ampliacao sair suave.
+float3 Average(float2 uv) {
+    const float2 d = OutPixel * Spread;
+    return (Take(uv + float2(-d.x, -d.y)) + Take(uv + float2(d.x, -d.y)) +
+            Take(uv + float2(-d.x, d.y)) + Take(uv + float2(d.x, d.y))) * 0.25;
+}
+
 // A fonte ja no tamanho: ponto por ponto.
 float PsLumaCopy(Varying v) : SV_Target { return Luma(Take(v.uv)); }
 
-// Mudando de tamanho: media de 4 amostras, para letra fina nao sumir ao encolher e a ampliacao sair suave.
-float PsLumaScale(Varying v) : SV_Target {
-    const float2 d = OutPixel * Spread;
-    return Luma((Take(v.uv + float2(-d.x, -d.y)) + Take(v.uv + float2(d.x, -d.y)) +
-                 Take(v.uv + float2(-d.x, d.y)) + Take(v.uv + float2(d.x, d.y))) * 0.25);
-}
+float PsLumaScale(Varying v) : SV_Target { return Luma(Average(v.uv)); }
 
 // A cor do H.265 fica alinhada com o ponto da ESQUERDA de cada par: por isso as amostras vao de -1 a 0 na horizontal.
 float2 PsChroma(Varying v) : SV_Target {
