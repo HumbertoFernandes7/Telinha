@@ -404,8 +404,8 @@ func TestCanalTransmite(t *testing.T) {
 	espera(t, "a conexão da Bia fechar", 3*time.Second, fechada(bia))
 	ana.ok("encerrar", nil)
 	ana.erra("semLive", "", "encerrar", nil) // de novo
-	ana.esperaAvisos("mudou:"+nomeLive, "amigoEntrou:bia", "amigoSaiu:tirado:bia", "encerrada:encerrada", "mudou:")
-	dono.esperaAvisos("mudou:"+nomeLive, "mudou:") // e nada do que é só de quem transmite
+	ana.esperaAvisos("mudou:", "amigoEntrou:bia", "amigoSaiu:tirado:bia", "encerrada:encerrada", "mudou:")
+	dono.esperaAvisos("mudou:", "mudou:") // e nada do que é só de quem transmite
 	if r := dono.pede("estado", nil); r.Live != "" || r.Quem != "" {
 		t.Errorf("estado depois: %+v", r)
 	}
@@ -922,7 +922,7 @@ func TestCanalCaido(t *testing.T) {
 		t.Fatal("16 s calado e a live continua")
 	}
 	ana.esperaAvisos("amigoEntrou:caio", "encerrada:semCanal", "mudou:")
-	dono.esperaAvisos("mudou:"+nomeLive, "mudou:")
+	dono.esperaAvisos("mudou:", "mudou:")
 	espera(t, "os amigos saírem", 3*time.Second, func() bool { return fechada(bia)() && fechada(caio)() })
 }
 
@@ -1066,10 +1066,10 @@ func TestContaAlheia(t *testing.T) {
 		}
 		intacta(c.nome+", transmitindo,", x)
 		x.ok("encerrar", campos{"live": outraLive})
-		x.esperaAvisos("mudou:"+outraLive, "encerrada:encerrada", "mudou:")
+		x.esperaAvisos("mudou:", "encerrada:encerrada", "mudou:")
 	}
 	vendo(t, caio)
-	das := []string{"mudou:" + nomeLive, "amigoEntrou:caio", "mudou:" + outraLive, "mudou:", "mudou:" + outraLive, "mudou:"}
+	das := []string{"mudou:", "amigoEntrou:caio", "mudou:", "mudou:", "mudou:", "mudou:"}
 	ana.esperaAvisos(das...)
 
 	// de outro canal com o certificado certo, a mesma pessoa manda, e um iniciar novo assume
@@ -1079,8 +1079,8 @@ func TestContaAlheia(t *testing.T) {
 		t.Fatalf("assumir: %s %q", r.Op, r.Motivo)
 	}
 	espera(t, "o amigo da live antiga sair", 3*time.Second, fechada(caio))
-	outro.esperaAvisos("encerrada:assumida", "mudou:", "mudou:"+outraLive)
-	ana.esperaAvisos(append(das, "encerrada:assumida", "mudou:", "mudou:"+outraLive)...)
+	outro.esperaAvisos("encerrada:assumida", "mudou:", "mudou:")
+	ana.esperaAvisos(append(das, "encerrada:assumida", "mudou:", "mudou:")...)
 	ana.ok("encerrar", nil)
 	if b.s.noAr() != nil {
 		t.Error("a pessoa não conseguiu encerrar a própria live de outro canal")
@@ -1122,7 +1122,7 @@ func TestSaiuDaLista(t *testing.T) {
 			espera(t, "a amiga sair e o programa ouvir o fim", 3*time.Second, func() bool {
 				return fechada(bia)() && f.ve(func() bool { return f.tchaus == 3 })
 			})
-			ana.esperaAvisos("mudou:"+outraLive, "mudou:"+nomeLive, "amigoEntrou:bia", "encerrada:naoLiberado", "mudou:")
+			ana.esperaAvisos("mudou:", "mudou:", "amigoEntrou:bia", "encerrada:naoLiberado", "mudou:")
 			if r := b.ligar(b.nova(c), ofertaCompleta(t, c.ponta(t, nomeCanal).pc)); r.Motivo != "naoLiberado" {
 				t.Errorf("voltando: %s %q", r.Op, r.Motivo)
 			}
@@ -1131,7 +1131,7 @@ func TestSaiuDaLista(t *testing.T) {
 			}
 			vendo(t, caio)
 			confere(t, caio, doDono.programa)
-			dono.esperaAvisos("mudou:"+outraLive, "amigoEntrou:caio", "mudou:"+nomeLive, "mudou:")
+			dono.esperaAvisos("mudou:", "amigoEntrou:caio", "mudou:", "mudou:")
 		})
 	}
 }

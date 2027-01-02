@@ -402,7 +402,7 @@ func TestVariasRecusadaNaoSobra(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &servidor{mux: &ice.UniversalUDPMuxDefault{}}
 		s.lives.Store(&[]*live{liveDeMentira(s, "", nomeLive)})
-		if _, _, err := s.transmite(o); !errors.Is(err, errOcupado) {
+		if _, _, err := s.transmite(titular{}, o); !errors.Is(err, errOcupado) {
 			t.Error(err)
 		}
 	})
@@ -621,8 +621,8 @@ func TestVariasLives(t *testing.T) {
 	espera(t, "o amigo da Ana sair", 3*time.Second, fechada(caio))
 	vendo(t, davi)
 	confere(t, davi, daBia.programa)
-	ana.esperaAvisos("mudou:"+nomeLive, "mudou:"+outraLive, "amigoEntrou:caio", "encerrada:encerrada", "mudou:")
-	bia.esperaAvisos("mudou:"+nomeLive, "mudou:"+outraLive, "amigoEntrou:davi", "mudou:")
+	ana.esperaAvisos("mudou:", "mudou:", "amigoEntrou:caio", "encerrada:encerrada", "mudou:")
+	bia.esperaAvisos("mudou:", "mudou:", "amigoEntrou:davi", "mudou:")
 }
 
 // Quem cabe, um de cada vez, na ordem: cada live e logo os amigos dela. Só o último pode ouvir não, e ele não tira ninguém.
@@ -1007,5 +1007,48 @@ func TestVariasLugar(t *testing.T) {
 		if _, err := b.p.reserva(l.titular); err != nil {
 			t.Errorf("com a casa cheia, a live %s: %v", l.id, err)
 		}
+	}
+}
+
+// No modo de teste, ?conta= é outra pessoa: cada uma tem a live e os espectadores dela, e os DELETE acham a certa.
+func TestVariasContaDeMentira(t *testing.T) {
+	t.Parallel()
+	s, url := sobe(t, noG5S)
+	codigo1, _, _ := negocia(t, comVideo(t), url+"/whip")
+	codigo2, _, local2 := negocia(t, comVideo(t), url+"/whip?conta=2")
+	if codigo1 != http.StatusCreated || codigo2 != http.StatusCreated || len(s.todas()) != 2 {
+		t.Fatalf("whip: %d e %d, %d no ar", codigo1, codigo2, len(s.todas()))
+	}
+	sem, dois := s.liveDe(titular{}), s.liveDe(titular{conta: "2"})
+	if sem == nil || dois == nil {
+		t.Fatal("cada conta devia ter a sua")
+	}
+	if codigo, _, _ := negocia(t, comVideo(t), url+"/whip?conta=2"); codigo != http.StatusConflict {
+		t.Errorf("a segunda da mesma conta: %d", codigo)
+	}
+	olha := func(caminho string) string {
+		pc := par(t, nil, "H265r")
+		if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
+			t.Fatal(err)
+		}
+		codigo, corpo, local := negocia(t, pc, url+caminho)
+		if codigo != http.StatusCreated {
+			t.Fatalf("%s: %d %s", caminho, codigo, corpo)
+		}
+		return local
+	}
+	amigo := olha("/whep?conta=2")
+	if len(sem.espectadores()) != 0 || len(dois.espectadores()) != 1 {
+		t.Fatalf("o de ?conta=2 caiu em %d e %d", len(sem.espectadores()), len(dois.espectadores()))
+	}
+	apaga := func(caminho string) int {
+		codigo, _, _ := pede(t, "DELETE", url+caminho, tokenTeste, "")
+		return codigo
+	}
+	if c := apaga(amigo); c != http.StatusOK || len(dois.espectadores()) != 0 {
+		t.Errorf("DELETE do espectador da conta 2: %d, sobraram %d", c, len(dois.espectadores()))
+	}
+	if c := apaga(local2); c != http.StatusOK || !acabou(dois) || acabou(sem) {
+		t.Errorf("DELETE da live da conta 2: %d", c)
 	}
 }

@@ -72,7 +72,8 @@ func (s *servidor) comToken(segue http.HandlerFunc) http.HandlerFunc {
 }
 
 // recebeOferta é o miolo igual do WHIP e do WHEP: oferta no corpo, resposta no corpo, endereço para encerrar no Location.
-func (s *servidor) recebeOferta(caminho string, negocia func(string) (id, resposta string, err error)) http.HandlerFunc {
+// O ?conta=2 faz de conta que é outra pessoa, para haver várias lives no modo de teste, o único em que estas rotas existem.
+func (s *servidor) recebeOferta(caminho string, negocia func(de titular, oferta string) (id, resposta string, err error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if t, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";"); t != "application/sdp" {
 			http.Error(w, "esperado application/sdp", http.StatusUnsupportedMediaType)
@@ -83,7 +84,7 @@ func (s *servidor) recebeOferta(caminho string, negocia func(string) (id, respos
 			http.Error(w, "oferta grande demais", http.StatusRequestEntityTooLarge)
 			return
 		}
-		id, resposta, err := negocia(string(oferta))
+		id, resposta, err := negocia(titular{conta: r.URL.Query().Get("conta")}, string(oferta))
 		if err != nil {
 			log.Printf("%s recusado: %v", strings.Trim(caminho, "/"), err)
 			http.Error(w, err.Error(), codigoDoErro(err))
@@ -113,26 +114,24 @@ func codigoDoErro(err error) int {
 }
 
 func (s *servidor) paraLive(id string) bool {
-	l := s.liveDe(titular{})
-	if l == nil || l.id != id {
-		return false
+	for _, l := range s.todas() {
+		if l.id == id {
+			l.encerra("quem transmite parou")
+			return true
+		}
 	}
-	l.encerra("quem transmite parou")
-	return true
+	return false
 }
 
 func (s *servidor) paraEspectador(id string) bool {
-	l := s.liveDe(titular{})
-	if l == nil {
-		return false
+	for _, l := range s.todas() {
+		lista := l.espectadores()
+		if i := slices.IndexFunc(lista, func(e *espectador) bool { return e.id == id }); i >= 0 {
+			l.tira(lista[i], "parou de assistir")
+			return true
+		}
 	}
-	lista := l.espectadores()
-	i := slices.IndexFunc(lista, func(e *espectador) bool { return e.id == id })
-	if i < 0 {
-		return false
-	}
-	l.tira(lista[i], "parou de assistir")
-	return true
+	return false
 }
 
 // encerra acaba com todas as lives: o servidor vai parar.

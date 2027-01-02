@@ -74,7 +74,7 @@ func (s *servidor) todas() []*live {
 	return nil
 }
 
-// liveDe é a live de uma pessoa. No modo de teste todas são do titular vazio. Espera s.mu: os avisos do fim saem com ela tomada,
+// liveDe é a live de uma pessoa. No modo de teste a conta é a do ?conta= (http.go); sem ele, o titular é vazio. Espera s.mu: os avisos do fim saem com ela tomada,
 // e uma resposta no meio deles ainda mostraria a live que eles dizem que acabou.
 func (s *servidor) liveDe(t titular) *live {
 	s.mu.Lock()
@@ -216,8 +216,8 @@ func (n *numeracao) saiu(seq uint16, hora uint32, agora time.Time) {
 	}
 }
 
-// titular é de quem é a live: a conta COM aquele certificado, e não o canal, que cai e volta. Vazio no modo de teste, que não
-// tem conta.
+// titular é de quem é a live: a conta COM aquele certificado, e não o canal, que cai e volta. No modo de teste não há
+// certificado, e a conta é vazia ou a de mentira do ?conta=.
 type titular struct{ conta, certificado string }
 
 // live é uma transmissão no ar: uma entrada e N saídas.
@@ -314,12 +314,12 @@ func (l *live) tetos() (cheio, sozinha float64) {
 }
 
 // transmite põe uma live no ar e devolve a resposta SDP.
-func (s *servidor) transmite(oferta string) (id, resposta string, err error) {
+func (s *servidor) transmite(de titular, oferta string) (id, resposta string, err error) {
 	oferta, video, audio, err := filtraOferta(oferta, repassavel)
 	if err != nil {
 		return "", "", err
 	}
-	l := &live{s: s, id: novoID(), video: video, audio: audio, inicio: time.Now(), fim: make(chan struct{})}
+	l := &live{s: s, titular: de, id: novoID(), video: video, audio: audio, inicio: time.Now(), fim: make(chan struct{})}
 	l.lista.Store(&[]*espectador{})
 
 	pc, err := s.novaConexao(true, video, audio, nil)
@@ -427,8 +427,8 @@ func (l *live) encerra(motivo string) {
 }
 
 // assiste põe mais um espectador na live e devolve a resposta SDP.
-func (s *servidor) assiste(oferta string) (id, resposta string, err error) {
-	return s.entra(s.liveDe(titular{}), oferta, identidade{})
+func (s *servidor) assiste(de titular, oferta string) (id, resposta string, err error) {
+	return s.entra(s.liveDe(de), oferta, identidade{})
 }
 
 // entra e o assiste de quem se identificou: a conexao nova do mesmo amigo derruba a antiga. l pode ser nil, ou ter acabado.
