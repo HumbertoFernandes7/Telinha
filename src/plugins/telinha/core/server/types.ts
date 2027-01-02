@@ -159,5 +159,7 @@ export interface ServerLive {
     addViewer(peerId: PeerId): void;
     dropViewer(peerId: PeerId): void;
     onOffer(peerId: PeerId, msg: ServerOffer): void;
+    /** ninguem mais comeca a receber direto deste PC (streaming.ts → closeEncoders): quem nao couber ouve o "cheio" */
+    closeDirect(): void;
     stop(): void;
 }

@@ -37,7 +37,7 @@ import { getPc, rt } from "./context";
 import { programCaptureProblem, resetProgramCaptureForTests } from "./programCapture";
 import { resetProgramTrackForTests } from "./programTrack";
 import { resetScreenAudioChromiumForTests } from "./screenAudioChromium";
-import { kickViewer, startStreaming, stopStreaming } from "./streaming";
+import { H264_STALL_MS, kickViewer, startStreaming, stopStreaming } from "./streaming";
 
 const FULL_TEXT = "ficou de fora: o servidor da live está cheio.";
 const REOPENING = "Reconectando ao servidor da live…";
@@ -890,6 +890,76 @@ describe("o servidor da live lotou", () => {
         rig.room.settleStreams();
         await turns();
         assert.ok(rt.local);
+    });
+
+    // #endregion
+    // #region os codificadores fecham (streaming.ts → closeEncoders)
+
+    const ENCODERS_TEXT = "ficou de fora da live: o vídeo desta live parou na placa de vídeo, e ela não começa outro (transmita de novo).";
+    const NO_IMAGES = { source: "screen:0:0", maxHeight: 1080, fps: 60, kbps: 12_000 };
+
+    /** O video direto deste amigo nao comeca, e com o nome do codificador escondido ninguem mais abre outro nesta live. */
+    async function encodersClose(peerId: string) {
+        sendH265(getPc(peerId) as unknown as FakeRTCPeerConnection, { fps: 0, kbps: 0 });
+        for (let s = 0; s <= H264_STALL_MS / 1000 + 1; s++) {
+            for (let f = 0; f < 10; f++) images.frame();
+            await playing();
+        }
+        assert.deepEqual([!!local().encodersClosed, repliesTo(rig.room, peerId).at(-1)], [true, { op: "stuck" }]);
+    }
+
+    test("os codificadores fecham: quem recebe do servidor continua, quem cabe nele entra, e quem nao cabe ouve o \"cheio\" de sempre, sem ligar nada", async () => {
+        await oneOfEach();
+        await encodersClose("peerB");
+        assert.deepEqual([[...local().viewers], serverReplies("peerA").at(-1)?.op, askedFor("tirar", "peerA")], [["peerA", "peerB"], "answer", 0]);
+        assert.deepEqual([program.started.length, program.stops, images.stops], [1, [], 0], "quem ja esta no direto fica como esta");
+
+        for (const left of [false, true]) {
+            if (left) rig.room.receive("watch", { op: "stop" }, "peerB");
+            await watch("peerC");
+            assert.deepEqual([serverReplies("peerC").at(-1), rt.lastError], [{ op: "error", live: live(), n: lastN, reason: "full" }, `Duda ${FULL_TEXT}`]);
+            assert.deepEqual([repliesTo(rig.room, "peerC").filter(m => m.op !== "server"), kinds("peerC").includes("screen: audio+video")], [[], false]);
+            assert.deepEqual([images.starts.length, images.stops], [1, left ? 1 : 0]);
+        }
+
+        server.refuse = {};
+        await watch("peerC");
+        assert.deepEqual([serverReplies("peerC").at(-1)?.op, [...local().viewers]], ["answer", ["peerA", "peerC"]]);
+    });
+
+    test("os codificadores fecham e o servidor cai: quem recebia direto ouve o \"cheio\" na hora, sem abrir programa para isso, e ele volta sem as imagens", async () => {
+        await oneOfEach();
+        await encodersClose("peerB");
+        await serverOut();
+        assert.deepEqual([serverReplies("peerB").at(-1)?.op, [...local().viewers], program.started], ["error", ["peerA"], [WHOLE]]);
+        restartServer();
+        await playingUntil(() => getState().local!.captureWarning === null, 6);
+        offer("peerA", ++lastN);
+        await playing(2);
+        assert.deepEqual([program.started, images.starts.length, serverReplies("peerA").at(-1)?.op], [[WHOLE, NO_IMAGES], 1, "answer"]);
+    });
+
+    for (const [name, lose] of gone) {
+        test(`os codificadores fecham, e ${name}: a live acaba com o aviso, como sem as imagens`, async () => {
+            await oneOfEach();
+            await encodersClose("peerB");
+            await lose();
+            await playingUntil(() => !rt.local, 8);
+            assert.match(rt.lastError!, /^O servidor da live (parou de responder|não voltou em 2 minutos) e a transmissão parou\. /);
+            await playing(5);
+            assert.deepEqual([program.started, program.stops], [[WHOLE], [5]]);
+        });
+    }
+
+    test("os codificadores fecham ja sem o servidor: como numa live direta, ela segue, e quem chega fica de fora com o motivo na barra", async () => {
+        await oneOfEach();
+        server.live = OTHER_LIVE;
+        await playingUntil(() => kinds("peerA").length === 2, 8);
+        await encodersClose("peerA");
+        for (const peerId of ["peerA", "peerB"]) rig.room.receive("watch", { op: "stop" }, peerId);
+        await watch("peerC");
+        assert.ok(rt.local);
+        assert.deepEqual([repliesTo(rig.room, "peerC").at(-1), rt.lastError], [{ op: "denied", reason: "nogpu" }, `Duda ${ENCODERS_TEXT}`]);
     });
 
     // #endregion

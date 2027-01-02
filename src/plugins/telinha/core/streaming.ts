@@ -2380,6 +2380,7 @@ const encoderText = (local: LocalCapture, { implementation }: EncoderReport) => 
 function closeEncoders(local: LocalCapture, why: string) {
     if (local.encodersClosed) return;
     local.encodersClosed = why;
+    local.server?.closeDirect();
     refuseProgramCapture(why);
 }
 

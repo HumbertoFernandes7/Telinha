@@ -443,6 +443,8 @@ class ProgramLive implements ServerLive {
         // parou entre a ultima espera e aqui
         if (this.stopped) return;
         this.closeProgram();
+        // com o direto fechado (closeDirect), ele abriria para ninguem
+        if (!this.images) return this.feedDirect();
         const mine = this.spare = {};
         try {
             await this.checkProgram();
@@ -861,6 +863,14 @@ class ProgramLive implements ServerLive {
             this.hooks.images(even);
             even.onFail(() => this.onImagesEnd());
         }
+    }
+
+    /**
+     * Quem ja recebe direto fica como esta ate a imagem parar. Sem o servidor nada muda: todos sao diretos, como numa live direta,
+     * e a recusa de quem chega e a dela, com o motivo (streaming.ts → sendDirect).
+     */
+    closeDirect() {
+        if (!this.alone) this.images = false;
     }
 
     /** As imagens pararam com o programa no ar: liga de novo uma vez. Parar outra vez logo em seguida e nao ter voltado. */
