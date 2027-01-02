@@ -50,7 +50,6 @@ private:
         Nv12Texture image;
         HANDLE remote = nullptr;   // so vale no outro processo
         State state = State::free;
-        Hns freed = 0;
     };
     struct Drawing {
         CapturedFrame source;   // segura a imagem da captura ate a placa terminar de ler
@@ -61,7 +60,7 @@ private:
     void Draw(size_t i);
     void Send(size_t i, Hns time);
 
-    Gpu gpu_;
+    UINT vendorId_ = 0, deviceId_ = 0;
     std::optional<Painter> painter_;
     std::optional<Pacer> pacer_;
     Repeater repeater_;

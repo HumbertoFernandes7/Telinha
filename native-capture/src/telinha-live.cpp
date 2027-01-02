@@ -29,6 +29,8 @@
 //     {"ev":"routes","list":"<ip>:<porta>,..."}  {"ev":"net","state":"connected|silent|back|lost|bye"}     so com --server
 //     {"ev":"textures","set":1,"handles":"<n>,...","w":...,"h":...,"vendor":...,"device":...}     so com --images: o conjunto 1,
 //                                                                   antes da primeira imagem dele. Os handles valem no <pid>
+//                                                                   ate o conjunto seguinte ou o fim, e os numeros voltam:
+//                                                                   "image" de outro conjunto e para ignorar
 //     {"ev":"image","set":1,"i":2,"n":...,"at":...}                 a placa terminou a textura 2: e de quem recebe, ate o "free". `at`:
 //                                                                   hora da imagem, em us do QPC, sempre para a frente
 //     {"ev":"end","reason":"seconds|stop|source-closed|parent-gone|stdout-closed|out-closed|server-gone|server-bye",...}

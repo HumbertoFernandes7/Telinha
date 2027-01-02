@@ -527,10 +527,11 @@ void TestImages() {
     Converter converter(gpu, canvas, released.get());
 
     /** Uma imagem nova, no passo de 60 por segundo, toda do mesmo cinza: o brilho dela em NV12 e 16 + gray * 219 / 255. */
-    const auto shot = [&](UINT gray) {
+    const auto shot = [&](UINT gray, Hns composed = 0) {
         Sleep(17);
         CapturedFrame frame = Frame(gpu, std::vector<UINT>(256 * 144, 0xFF000000 | gray * 0x010101), canvas, canvas);
-        frame.composed = frame.arrived = Now();
+        frame.arrived = Now();
+        frame.composed = composed ? composed : frame.arrived;
         images.Take(frame);
         return frame;
     };
@@ -548,6 +549,23 @@ void TestImages() {
     };
     const auto isImage = [&](const std::string& line, long long set, long long i) {
         return line.starts_with("{\"ev\":\"image\"") && line.find('\n') == line.size() - 1 && number(line, "set") == set && (i < 0 || number(line, "i") == i);
+    };
+    /** Quantos seguram a imagem da captura, contando quem pergunta. */
+    const auto holders = [](const CapturedFrame& frame) {
+        frame.texture->AddRef();
+        return frame.texture->Release();
+    };
+    // a placa para no `hold` e so anda no `go`: ela espera por uma cerca que e a outra placa que abre
+    winrt::com_ptr<ID3D11Fence> opener, gate;
+    winrt::handle shared;
+    Check(discord.gpu.device.as<ID3D11Device5>()->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(opener.put())), "teste-cerca");
+    Check(opener->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, shared.put()), "teste-cerca");
+    Check(gpu.device.as<ID3D11Device5>()->OpenSharedFence(shared.get(), IID_PPV_ARGS(gate.put())), "teste-cerca");
+    UINT64 turn = 0;
+    const auto hold = [&] { Check(gpu.context.as<ID3D11DeviceContext4>()->Wait(gate.get(), ++turn), "teste-cerca"); };
+    const auto go = [&] {
+        Check(discord.gpu.context.as<ID3D11DeviceContext4>()->Signal(opener.get(), turn), "teste-cerca");
+        discord.gpu.context->Flush();
     };
     size_t stale = 0;   // do conjunto de antes, abertos depois da troca
     const auto turnOn = [&] {
@@ -568,17 +586,11 @@ void TestImages() {
     Expect(line.starts_with("{\"ev\":\"textures\",\"set\":1,\"handles\":\"") && line.ends_with("\",\"w\":256,\"h\":144,\"vendor\":4318,\"device\":9348}\n") &&
         discord.handles.size() == 6 && discord.Open() == 6, "aviso das texturas", line);
     // e so quando a placa termina, por mais ocupada que ela esteja
-    const CD3D11_TEXTURE2D_DESC big(DXGI_FORMAT_B8G8R8A8_UNORM, 4096, 4096, 1, 1);
-    winrt::com_ptr<ID3D11Texture2D> from, to;
-    Check(gpu.device->CreateTexture2D(&big, nullptr, from.put()), "teste-carga");
-    Check(gpu.device->CreateTexture2D(&big, nullptr, to.put()), "teste-carga");
-    for (int i = 0; i < 20; i++) gpu.context->CopyResource(to.get(), from.get());
-    line = Written([&] {
-        images.Pump();
-        images.Pump();
-    });
+    hold();
+    line = pump(50);
     Expect(line.empty(), "avisou antes de a placa terminar", line);
-    line = pump(10'000);
+    go();
+    line = pump();
     Expect(isImage(line, 1, 0) && number(line, "n") == 0 && number(line, "at") >= on / 10 && discord.Luma(0) == 33, "a tela parada aparece ao ligar", line);
 
     // todas fora: nenhuma e tocada, as novas sao descartadas e contadas, e o codificador recebe todas sem esperar
@@ -627,20 +639,50 @@ void TestImages() {
     // tela parada: a ultima de novo, 100 ms depois, so quando a textura dela volta
     for (UINT i = 0; i < 6; i++) images.Free(1, i);
     line = pump();
-    const long long still = number(line, "i"), at = number(line, "at"), n = number(line, "n");
-    Sleep(120);
-    Expect(isImage(line, 1, 0) && pump(0).empty(), "repetiu com a textura fora", line);
+    const long long still = number(line, "i"), n = number(line, "n");
+    long long at = number(line, "at");
+    const auto wakes = [&](DWORD ms) { return WaitForSingleObject(images.pace.get(), ms) == WAIT_OBJECT_0; };   // com a tela parada, so ele chama o Pump
+    Expect(isImage(line, 1, 0) && wakes(1000) && pump(0).empty(), "repetiu com a textura fora", line);
     images.Free(1, still);
     line = pump(0);
     Expect(isImage(line, 1, still) && number(line, "n") == n + 1 && number(line, "at") > at + 90'000 && discord.Luma(still) == 16, "a ultima de novo", line);
     images.Free(1, still);
-    Expect(pump(120).empty(), "a seguinte e 1 s depois");
+    Expect(pump(120).empty() && !wakes(300) && wakes(2000), "a seguinte e 1 s depois");
+    line = pump(0);
+    Expect(isImage(line, 1, still) && number(line, "n") == n + 2, "a ultima, mais uma vez", line);
+    images.Free(1, still);
+    // a tela volta com uma imagem montada um pouco antes dessa repeticao
+    at = number(line, "at");
+    shot(30, at * 10 - kHnsPerMs);
+    line = pump();
+    Expect(isImage(line, 1, -1) && number(line, "at") > at, "a hora voltou", line + std::to_string(at));
+    images.Free(1, number(line, "i"));
+
+    // placa atrasada: so duas esperam por ela, segurando a imagem da captura ate ela ler; das outras, vale a mais nova
+    images.TakeStats();
+    hold();
+    const CapturedFrame first = shot(40);
+    for (const UINT gray : { 50, 60, 70 }) {
+        images.Pump();
+        shot(gray);
+    }
+    images.Pump();
+    Expect(holders(first) == 2, "a imagem voltou para a captura antes de a placa ler");
+    go();
+    line.clear();
+    for (int i = 0; i < 4; i++) line += pump(100);
+    stats = images.TakeStats();
+    Expect(stats.sent == 3 && stats.dropped == 1 && discord.Lumas().starts_with("50 59 76 ") && holders(first) == 1, "placa atrasada", line + discord.Lumas());
 
     // ligar de novo no meio: conjunto novo, o de antes some do outro lado e o "free" dele nao vale
+    hold();
     shot(20);
     images.Pump();   // uma ainda na placa
     line = turnOn();
     Expect(number(line, "set") == 2 && !stale && discord.Open() == 6, "conjunto velho ficou aberto", line + std::to_string(stale));
+    images.Pump();
+    Expect(wakes(1000) && pump(0).empty(), "repetiu do conjunto novo uma textura ainda sem imagem");
+    go();
     WaitForSingleObject(images.drawn.get(), 1000);   // o aviso da que se perdeu na troca
     line = pump();
     Expect(isImage(line, 2, -1) && discord.Luma(number(line, "i")) == 33, "o conjunto novo comeca pela ultima imagem", line);
@@ -649,15 +691,51 @@ void TestImages() {
     stats = images.TakeStats();
     Expect(stats.refused == 1 && stats.out == 1, "free do conjunto velho");
 
-    // desligar fecha tudo no outro processo, e dali em diante nada sai nem conta
+    // desligar, com uma esperando textura, fecha tudo no outro processo, e dali em diante nada sai nem conta
+    for (int i = 0; i < 5; i++) {
+        shot(30);
+        pump();
+    }
+    shot(30);
+    images.Pump();
+    images.TakeStats();
     line = Written([&] { images.Switch(false); });
     Expect(line.empty() && discord.Open() == 0 && !images.On(), "desligar fecha tudo", line + std::to_string(discord.Open()));
     images.Free(2, 0);
     shot(30);
-    shot(40);
+    const CapturedFrame latest = shot(40);
     Expect(pump(20).empty(), "imagem depois de desligar");
     stats = images.TakeStats();
     Expect(stats.sent == 0 && stats.dropped == 0 && stats.out == 0 && stats.refused == 1, "contas depois de desligar");
+
+    // o fim do programa fecha no outro processo (CloseRemote) e depois a placa (Close): la, o numero fechado ja pode ser de outra coisa
+    turnOn();
+    images.CloseRemote();
+    std::vector<winrt::handle> others(64);
+    for (winrt::handle& other : others) other.attach(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    images.Close();
+    DWORD flags = 0;
+    const auto alive = std::count_if(others.begin(), others.end(), [&](const winrt::handle& other) { return GetHandleInformation(other.get(), &flags); });
+    Expect(alive == 64, "fechou duas vezes o que pos no outro processo", std::to_string(64 - alive));
+    Expect(holders(latest) == 1, "fechada, ainda segura a imagem da captura");
+
+    // ritmo, a 2 por segundo para dar tempo de ver: depois da que recupera um passo, a proxima espera a vez, e quem sai e a mais nova
+    images.Open(gpu, canvas, 2, kHnsPerSecond / 240, GetCurrentProcessId());
+    turnOn();
+    for (const UINT gray : { 50, 60 }) {
+        shot(gray);
+        line = pump();
+        Expect(isImage(line, 4, -1), "recupera um passo", line);
+    }
+    for (const UINT gray : { 70, 80 }) {
+        shot(gray);
+        line = pump(50);
+        Expect(line.empty(), "saiu antes da vez", line);
+    }
+    Expect(wakes(1000), "ninguem chama a que esperava");
+    Sleep(2);   // o temporizador pode acordar um tico antes da hora
+    line = pump();
+    Expect(isImage(line, 4, 2) && discord.Luma(2) == 85 && !images.TakeStats().dropped, "chegada a vez, sai a mais nova", line);
     images.Close();
 }
 

@@ -12,7 +12,8 @@ constexpr UINT kShared = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED
 }  // namespace
 
 void Images::Open(const Gpu& gpu, Size canvas, UINT fps, Hns refresh, DWORD target) {
-    gpu_ = gpu;
+    vendorId_ = gpu.vendorId;
+    deviceId_ = gpu.deviceId;
     painter_.emplace(gpu, canvas);
     pacer_.emplace(fps, refresh);
     context_ = gpu.context.as<ID3D11DeviceContext4>();
@@ -52,7 +53,7 @@ void Images::Switch(bool on) {
     }
     const Size canvas = painter_->Canvas();
     JsonLine("textures").Int("set", static_cast<long long>(set_)).Str("handles", handles).Int("w", canvas.w).Int("h", canvas.h)
-        .Int("vendor", gpu_.vendorId).Int("device", gpu_.deviceId).Send();
+        .Int("vendor", vendorId_).Int("device", deviceId_).Send();
     if (!latest_) return;
     latest_.composed = latest_.arrived = Now();   // a tela pode estar parada ha minutos: com a hora velha, ela pareceria atrasada por tudo isso
     fresh_ = true;
@@ -71,7 +72,6 @@ void Images::Free(unsigned long long set, unsigned long long i) {
         return;
     }
     slots_[i].state = State::free;
-    slots_[i].freed = Now();
 }
 
 void Images::Pump() {
@@ -82,7 +82,7 @@ void Images::Pump() {
     if (!On()) return;
     const Hns now = Now();
     if (!fresh_) {   // tela parada: a ultima de novo, se a textura dela ja voltou
-        if (last_ < 0 || !drawing_.empty() || slots_[static_cast<size_t>(last_)].state != State::free || !repeater_.Due(now)) return;
+        if (last_ < 0 || slots_[static_cast<size_t>(last_)].state != State::free || !repeater_.Due(now)) return;
         Send(static_cast<size_t>(last_), now);
         pace.In(repeater_.Sent(now, true));
         return;
@@ -95,11 +95,9 @@ void Images::Pump() {
     }
     // sem textura ela espera uma voltar, mas so ate a captura trazer outra: quem espera e sempre a mais nova
     if (drawing_.size() >= kMaxDrawing) return;
-    int free = -1;
-    for (size_t i = 0; i < slots_.size(); i++)   // a que voltou ha mais tempo
-        if (slots_[i].state == State::free && (free < 0 || slots_[i].freed < slots_[static_cast<size_t>(free)].freed)) free = static_cast<int>(i);
-    if (free < 0) return;
-    Draw(static_cast<size_t>(free));
+    const auto free = std::find_if(slots_.begin(), slots_.end(), [](const Slot& s) { return s.state == State::free; });
+    if (free == slots_.end()) return;
+    Draw(static_cast<size_t>(free - slots_.begin()));
     pace.In(repeater_.Sent(now, false));
 }
 
