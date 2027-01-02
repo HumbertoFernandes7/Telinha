@@ -20,7 +20,7 @@ import { installNative, type NativeEnv, updateStatus as statusOf } from "@test/f
 import { pluginSettings, resetVencordFakes } from "@test/fakes/vencord";
 
 import {
-    type AddonUpdateStatus, checkForUpdateNow, describeUpdate, downloadUpdateNow, explainWaiting, getUpdateStatus, type OptionalMissing, refreshUpdateLog, refreshUpdateStatus, relaunchDiscord,
+    type AddonUpdateStatus, checkForUpdateNow, describeUpdate, downloadUpdateNow, explainWaiting, getUpdateStatus, type OptionalMissing, optionalMissing, refreshUpdateLog, refreshUpdateStatus, relaunchDiscord,
     repairOptional, restartLabel, startUpdateChecks, type StillMissing, stopUpdateChecks, subscribeUpdates, updateDiagnostics, updatesSupported, type UpdateWaiting
 } from "./update";
 
@@ -284,6 +284,24 @@ describe("com o loader do add-on", () => {
         const status = await downloadUpdateNow();
         assert.ok(status, "devolve o ultimo status conhecido");
         assert.equal(warn.mock.calls[0].arguments[0], "[Telinha] update call failed");
+    });
+});
+
+describe("um arquivo opcional falta agora? (optionalMissing)", () => {
+    test("so pergunta: diz o que falta, e nada e baixado; sem loader ou com erro, nada falta", async () => {
+        const file = { name: "telinha-live.exe", reason: "missing", warning: "", tries: 0, gaveUp: false } as const;
+        let answer = async () => asStatus({ optionalMissing: [file] });
+        native = installNative({}, { addon: { updateStatus: () => answer() } });
+        assert.deepEqual(await optionalMissing(file.name), { ...file, phase: asStatus({}).phase });
+        assert.equal(await optionalMissing("telinha-audio.exe"), null);
+        answer = async () => {
+            throw new Error("IPC");
+        };
+        assert.equal(await optionalMissing(file.name), null);
+        assert.ok(addonCalls(native).every(c => c.name === "updateStatus"));
+        native.restore();
+        native = installNative({}, { addon: null });
+        assert.equal(await optionalMissing(file.name), null);
     });
 });
 

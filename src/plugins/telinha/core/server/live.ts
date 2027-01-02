@@ -212,7 +212,7 @@ class ProgramLive implements ServerLive {
             await this.orFail(this.checkProgram());
             const problem = await this.orFail(programCaptureProblem());
             this.images = !problem;
-            if (problem && settings.store.programCapture) log.info(`Captura pelo programa: não serve (${problem})`);
+            if (problem && settings.store.captureByProgram) log.info(`Captura pelo programa: não serve (${problem})`);
             // o som abre junto com o programa: depois dele, atrasaria a live
             const audio = withAudio ? this.openAudio() : null;
             const ready = await this.launch();

@@ -25,7 +25,7 @@ test("o Electron nao responde qual e a placa: a captura do Chromium entra em 3 s
     t.mock.getter(navigator, "userAgent", () => "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
     const native = installNative({ gpuEnvironment: () => new Promise(() => { }) });
     page.TelinhaImages = { problem: null, receive() { } };
-    pluginSettings.load({ programCapture: true });
+    pluginSettings.load({ captureByProgram: true });
     t.after(() => {
         native.restore();
         delete page.TelinhaImages;

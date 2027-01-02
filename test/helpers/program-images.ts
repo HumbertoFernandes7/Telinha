@@ -45,6 +45,8 @@ export class FakeImages {
     /** o programa de cada pedido para ligar, e quantas vezes pararam */
     readonly starts: number[] = [];
     stops = 0;
+    /** liga, e nenhuma imagem chega */
+    silent = false;
     readonly tracks: FakeMediaStreamTrack[] = [];
     answer: () => Promise<ImagesStart> = async () => ({ ok: true, w: 1920, h: 1080 });
     report: ImagesReport = { on: true, reason: null, received: 0, delivered: 0, late: 0, discarded: 0, worstMs: 0, stalls: 0 };
@@ -66,7 +68,10 @@ export class FakeImages {
         return {
             startImages: (id: number) => {
                 this.starts.push(id);
-                return this.answer();
+                const answer = this.answer();
+                // como o programa: a primeira imagem vem logo que as texturas abrem
+                void answer.then(r => r.ok && !this.silent && this.frame(), () => { });
+                return answer;
             },
             stopImages: async () => void this.stops++,
             imagesReport: async () => this.report

@@ -92,7 +92,7 @@ export function setScreenAudioHelperPathForTests(path: string | null) {
     probeOk = null;
 }
 
-function windowsBuild(): number {
+export function windowsBuild(): number {
     const parts = release().split(".");
     return Number(parts[2]) || 0;
 }

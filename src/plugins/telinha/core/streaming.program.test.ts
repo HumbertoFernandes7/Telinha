@@ -108,7 +108,7 @@ describe("os codificadores da pagina morrem com a imagem do programa chegando", 
 
     beforeEach(() => {
         installProgram(rig);
-        pluginSettings.set("programCapture", true);
+        pluginSettings.set("captureByProgram", true);
         pluginSettings.set("hwH265Probe", H265_OK);
         setH265ProbeOk(true);
         resetHwOnlySendFailuresForTests();
@@ -276,7 +276,7 @@ describe("os codificadores da pagina morrem com a imagem do programa chegando", 
     });
 
     test("com a captura do Chromium, um envio sem o nome continua sem palpite nenhum", async () => {
-        pluginSettings.set("programCapture", false);
+        pluginSettings.set("captureByProgram", false);
         pluginSettings.set("autoQuality", true);
         await startStreaming(screenOptions());
         await watcher("ana");
@@ -293,7 +293,7 @@ describe("os codificadores da pagina morrem com a imagem do programa chegando", 
         });
         for (const [on, codec] of [[true, "h264"], [false, "av1"]] as const) {
             pluginSettings.set("codec", "h265");
-            pluginSettings.set("programCapture", on);
+            pluginSettings.set("captureByProgram", on);
             await startStreaming(screenOptions());
             pluginSettings.set("codec", "av1");
             setAv1ProbeOk(true);
@@ -340,7 +340,7 @@ describe("os codificadores da pagina morrem com a imagem do programa chegando", 
     });
 
     test("todos param com a captura do Chromium: como hoje", async () => {
-        pluginSettings.set("programCapture", false);
+        pluginSettings.set("captureByProgram", false);
         await startStreaming(screenOptions());
         const a = await watcher("ana", { hidden: false });
         await playing(3);
@@ -402,7 +402,7 @@ describe("a live direta pelo programa", () => {
     beforeEach(async t => {
         (t as TestContext).mock.getter(navigator, "userAgent", () => WINDOWS);
         setServerLinkOpener(openTunnelLink);
-        pluginSettings.load({ codec: "h265", requireVerifiedIdentity: false, liveServer: true, liveServerAddress: `http://127.0.0.1:8787#${TOKEN}`, programCapture: true });
+        pluginSettings.load({ codec: "h265", requireVerifiedIdentity: false, liveServer: true, liveServerAddress: `http://127.0.0.1:8787#${TOKEN}`, captureByProgram: true });
         rig = createRig({ beforeSession: h265Pc });
         audio = installWebAudio();
         resetScreenAudioChromiumForTests();
@@ -438,7 +438,7 @@ describe("a live direta pelo programa", () => {
     // #region abrir
 
     test("desligada: a captura do Chromium, sem pedido novo ao processo principal nem linha nova no log", async () => {
-        pluginSettings.set("programCapture", false);
+        pluginSettings.set("captureByProgram", false);
         const before = rig.native.calls.length;
         await startStreaming(windowOptions({ withAudio: true }));
         const calls = rig.native.calls.slice(before).map(c => c.name);
@@ -454,7 +454,7 @@ describe("a live direta pelo programa", () => {
     });
 
     test("desligada: o getDisplayMedia sai depois do mesmo preparo, sem nenhuma espera a mais", async () => {
-        pluginSettings.set("programCapture", false);
+        pluginSettings.set("captureByProgram", false);
         let go!: () => void;
         rig.native.telinha.prepareDisplayMedia = () => new Promise<void>(resolve => void (go = resolve));
         const starting = startStreaming(windowOptions());
@@ -562,6 +562,50 @@ describe("a live direta pelo programa", () => {
         assert.deepEqual([rt.lastError, local().info.hasAudio, soundStops], [null, true, [8]], "o som agora e o do Chromium; o outro parou");
     });
 
+    test("liga, mas nenhuma imagem chega: a do Chromium em 3 s, no mesmo clique; na 2a vez seguida, a proxima live nem espera", async () => {
+        images.silent = true;
+        for (const id of [5, 6]) {
+            order = [];
+            const starting = startStreaming(screenOptions());
+            await seconds(rig, 2);
+            assert.deepEqual([order, rt.local], [[`abre ${id}`], null], "sem imagem, a live ainda nao foi ao ar");
+            await seconds(rig);
+            await starting;
+            assert.deepEqual([order, reserveReason()], [[`abre ${id}`, `fecha ${id}`, "Chromium"], "não abriu em 3 s"]);
+            stopStreaming();
+        }
+        order = [];
+        await startStreaming(screenOptions());
+        assert.deepEqual([order, reserveReason()], [["Chromium"], "não abriu a tempo duas vezes seguidas"]);
+    });
+
+    test("so duas demoras seguidas contam: uma abertura boa no meio zera a conta", async () => {
+        for (const silent of [true, false, true, false]) {
+            images.silent = silent;
+            const starting = startStreaming(screenOptions());
+            await seconds(rig, silent ? 3 : 0);
+            await turns(20);
+            await starting;
+            assert.equal(!!local().program, !silent);
+            stopStreaming();
+            await turns();
+        }
+    });
+
+    test("as imagens desligam antes da primeira: a do Chromium no mesmo clique, e a proxima live nem tenta", async () => {
+        images.silent = true;
+        images.fall();
+        const starting = startStreaming(screenOptions());
+        await turns(20);
+        await seconds(rig);
+        await starting;
+        assert.deepEqual([order, reserveReason(), rt.lastError], [["abre 5", "fecha 5", "Chromium"], "a placa de vídeo reiniciou", null]);
+        stopStreaming();
+        order = [];
+        await startStreaming(screenOptions());
+        assert.deepEqual([order, reserveReason()], [["Chromium"], "as imagens do programa não chegaram"]);
+    });
+
     test("ele nao sai: a reserva espera 1 s, e captura", async () => {
         program.startImpl = () => ({ ok: false, problem: "blocked", reason: "o Windows barrou" });
         rig.native.telinha.stopLive = () => new Promise(() => { });
@@ -649,13 +693,17 @@ describe("a live direta pelo programa", () => {
         assert.deepEqual(soundStops, [8]);
     });
 
-    test("o programa nao esta no PC e o conserto nao resolveu: a do Chromium, sem abrir nada", async () => {
+    test("o programa nao esta no PC (o antivirus o apagou): a do Chromium na hora, sem esperar nem baixar nada", async () => {
+        let checks = 0;
         Object.assign(rig.native.addon!, {
             updateStatus: async () => ({ phase: "up-to-date", optionalMissing: [{ name: "telinha-live.exe", reason: "missing", gaveUp: false }] }),
-            updateCheck: async () => { }
+            updateCheck: () => {
+                checks++;
+                return new Promise(() => { });
+            }
         });
         await startStreaming(screenOptions());
-        assert.deepEqual([order, reserveReason()], [["Chromium"], "telinha-live.exe fora do lugar: missing"]);
+        assert.deepEqual([order, reserveReason(), checks], [["Chromium"], "telinha-live.exe fora do lugar: missing", 0]);
     });
 
     test("o telinha-audio.exe foi barrado: fecha o programa, e o som tenta os caminhos de hoje", async () => {
@@ -925,7 +973,7 @@ describe("a live direta pelo programa", () => {
 
     test("a opcao foi desligada com a live no ar: a troca fecha o programa antes do Chromium, e se ela falhar ele volta", async () => {
         await startStreaming(screenOptions());
-        pluginSettings.set("programCapture", false);
+        pluginSettings.set("captureByProgram", false);
         rig.rtc.mediaDevices.getDisplayMediaImpl = () => Promise.reject(Object.assign(new Error("x"), { name: "NotReadableError" }));
         await assert.rejects(startStreaming({ source: GAME, quality: "1080p60", withAudio: false }));
         await turns(20);
@@ -1040,7 +1088,7 @@ describe("a live direta pelo programa", () => {
 
     test("conta nao liberada, servidor fora do ar, ou a opcao desligada: o erro de hoje, e nada captura", async () => {
         for (const [reason, on] of [["naoLiberado", true], ["fora", true], ["ocupado", false], ["cheio", false]] as const) {
-            pluginSettings.set("programCapture", on);
+            pluginSettings.set("captureByProgram", on);
             server.refuse = { iniciar: reason };
             await assert.rejects(startStreaming(screenOptions({ via: "server" })), /Clique em Transmitir para mandar direto do seu PC\.$/, reason);
             assert.deepEqual([rt.local, captures()], [null, 0], reason);

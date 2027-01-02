@@ -70,7 +70,8 @@ describe("transmitir pelo servidor", () => {
     });
 
     beforeEach(async () => {
-        pluginSettings.load({ codec: "vp9", gpuPriorityMode: "high", requireVerifiedIdentity: false, liveServer: true, liveServerAddress: `http://127.0.0.1:8787#${TOKEN}` });
+        // captureByProgram ligada: streaming.program.test.ts e streaming.serverFull.test.ts
+        pluginSettings.load({ codec: "vp9", gpuPriorityMode: "high", requireVerifiedIdentity: false, captureByProgram: false, liveServer: true, liveServerAddress: `http://127.0.0.1:8787#${TOKEN}` });
         rig = createRig();
         program = new FakeProgram();
         server = new FakeServer();

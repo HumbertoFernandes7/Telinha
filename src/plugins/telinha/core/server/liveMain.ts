@@ -11,7 +11,7 @@
 // (readLive), como no audio da tela (core/audio/screenAudioMain.ts). As chaves do video so passam pelo stdin: nunca nos
 // argumentos, e nada daqui vai para log. Nada roda no carregamento do modulo.
 
-import { helperDir, spawnErrorProblem, spawnErrorReason, stopChild } from "@plugins/telinha/core/audio/screenAudioMain";
+import { helperDir, spawnErrorProblem, spawnErrorReason, stopChild, windowsBuild } from "@plugins/telinha/core/audio/screenAudioMain";
 import { ICE_SERVERS } from "@plugins/telinha/protocol";
 import { type ChildProcessWithoutNullStreams, spawn } from "child_process";
 import { once } from "events";
@@ -23,6 +23,8 @@ import { TEST_SERVER } from "./flags";
 import { type ImageCommand, LIVE_HELPER, type LiveCommand, type LiveEvent, type LiveImageEvent, type LiveStart, type StartLiveOptions } from "./types";
 
 const WHO = "o programa da live";
+/** Windows 11: dali em diante da para capturar sem a borda amarela em volta da tela. */
+const NO_BORDER_MIN_BUILD = 22000;
 /** diz ao programa o endereco publico dele: e por ele que o servidor chega em quem transmite de outra casa */
 const STUN = String(ICE_SERVERS[0].urls).replace("stun:", "");
 const READY_TIMEOUT_MS = 5000;
@@ -243,6 +245,8 @@ export async function startLiveMain(source: string | null, opts: Omit<StartLiveO
     const server = opts.server !== false;
     const images = opts.images === true || !server;
     if (process.platform !== "win32") return failed("a live pelo servidor só funciona no Windows");
+    // pelo servidor nao ha outra captura; a live direta tem a do Chromium, que nao desenha a borda
+    if (!server && windowsBuild() < NO_BORDER_MIN_BUILD) return failed("neste Windows a tela capturada ficaria com uma borda amarela");
     if (!source) return failed("a tela ou janela escolhida não foi encontrada", "source");
     if (![720, 1080, 1440].includes(maxHeight) || ![30, 60].includes(fps) || (server && !isKbps(kbps))) return failed("qualidade inválida para a live pelo servidor");
     const exe = join(helperDir(), LIVE_HELPER);
