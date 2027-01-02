@@ -565,6 +565,25 @@ func (b *bancada) copiaDe(c cliente) (*ponta, string) {
 	return l, strings.ReplaceAll(ofertaCompleta(b.t, l.pc), comDoisPontos(ladrao.imp), comDoisPontos(c.imp))
 }
 
+// copiasDe põe as pessoas na lista, e devolve quem manda uma cópia da prova de cada uma.
+func (b *bancada) copiasDe(ids ...string) (manda func()) {
+	b.t.Helper()
+	var provas, copias []string
+	for _, id := range ids {
+		if _, err := b.p.lista.libera(id, "x", time.Now()); err != nil {
+			b.t.Fatal(err)
+		}
+		outro := novoCliente(b.t, id)
+		_, copia := b.copiaDe(outro)
+		provas, copias = append(provas, b.nova(outro)), append(copias, copia)
+	}
+	return func() {
+		for i := range ids {
+			b.ligar(provas[i], copias[i])
+		}
+	}
+}
+
 // A cópia da prova ocupa um lugar por pouco tempo, e nunca abre o canal.
 func TestAtaqueCopia(t *testing.T) {
 	t.Parallel()
@@ -621,20 +640,10 @@ func TestAtaqueCopiasDeOutros(t *testing.T) {
 		b := comAcesso(t)
 		c := novoCliente(t, idAna)
 		of := ofertaCompleta(t, c.ponta(t, nomeCanal).pc)
-		var provas, copias []string
-		for _, id := range copiados {
-			if _, err := b.p.lista.libera(id, "x", time.Now()); err != nil {
-				t.Fatal(err)
-			}
-			outro := novoCliente(t, id)
-			_, copia := b.copiaDe(outro)
-			provas, copias = append(provas, b.nova(outro)), append(copias, copia)
-		}
+		manda := b.copiasDe(copiados...)
 		for volta := range 3 {
 			for range maxRecentesPorConta {
-				for i := range copiados {
-					b.ligar(provas[i], copias[i])
-				}
+				manda()
 			}
 			if n := b.canais(); n != maxEsperando {
 				t.Fatalf("cópias de %d pessoas, volta %d: ocupam %d lugares, e o teste quer a espera cheia", len(copiados), volta+1, n)
@@ -646,6 +655,30 @@ func TestAtaqueCopiasDeOutros(t *testing.T) {
 			b.p.fechaOs(func(*canal) bool { return true })
 			b.anda(10 * time.Second) // todos vêm pelo mesmo relay, e a cota dele se refaz
 		}
+	}
+}
+
+// As cópias das provas de outras duas pessoas, 4 de cada a cada 3 s, deixam a espera sempre cheia e sem ninguém parado. A Ana
+// entra na primeira tentativa, no lugar de uma das que passam de 2 por conta.
+func TestAtaqueCopiasNoRitmo(t *testing.T) {
+	t.Parallel()
+	b := comAcesso(t)
+	c := novoCliente(t, idAna)
+	of := ofertaCompleta(t, c.ponta(t, nomeCanal).pc)
+	manda := b.copiasDe(idBia, "444444444444444444")
+	for volta := range 3 {
+		for range maxRecentesPorConta {
+			manda()
+		}
+		if n := b.canais(); n != maxEsperando {
+			t.Fatalf("volta %d: as cópias ocupam %d lugares, e o teste quer a espera cheia", volta+1, n)
+		}
+		b.anda(tempoDeAbrir / 2)
+		if r := b.ligar(b.nova(c), of); r.Op != "ligou" {
+			t.Errorf("volta %d: a Ana ouve %q %q", volta+1, r.Op, r.Motivo)
+		}
+		b.p.fechaOs(func(c *canal) bool { return c.conta == idAna })
+		b.anda(tempoDeAbrir / 2)
 	}
 }
 
@@ -1298,10 +1331,13 @@ func TestCanalLugares(t *testing.T) {
 	for i := range 4 {
 		reserva(true, id(1+i))
 	}
-	reserva(false, id(5)) // 8 no total
 	b.anda(time.Millisecond)
 	reserva(true, id(0))
 	confere("quem troca de lugar não ocupa outro", 8, terceiro)
+	for range 2 {
+		reserva(true, id(5)) // no lugar dos que passam de 2 na primeira
+	}
+	reserva(false, id(6)) // 8 no total, e ninguém passa de 2
 
 	// o dono e quem está com a live no ar entram mesmo assim, e cada um com os 2 dele
 	noAr := id(6)
@@ -1316,7 +1352,7 @@ func TestCanalLugares(t *testing.T) {
 		confere("de "+quem.conta, 10+2*i, primeiro)
 	}
 	abre() // abertos não contam como esperando
-	b.p.fechaOs(func(c *canal) bool { return c.conta == id(0).conta })
+	b.p.fechaOs(func(c *canal) bool { return c.conta == id(0).conta || c.conta == id(5).conta })
 	for i := range 4 {
 		reserva(true, id(10+i))
 	}
@@ -1339,16 +1375,28 @@ func TestCanalLugares(t *testing.T) {
 	for _, n := range []int{1, 1, 1, 1, 2, 3, 3} {
 		reserva(true, id(n))
 	}
-	reserva(false, id(4))
+	reserva(false, id(3)) // já tem os 2 dela
 	b.anda(tempoDeAbrir - time.Millisecond)
 	reserva(false, id(1)) // já tem os 4 dela
 	confere("todos recentes, ou o limite da conta", 8, nil)
 	reserva(true, id(3)) // os 2 dela são recentes: sai o de outra conta
 	confere("o mais parado de outra conta", 8, velho)
-	reserva(false, id(4))
+
+	// todos recentes: quem tem menos de 2 fica com o mais parado de quem passou de 2, e não com o mais parado de todos
+	b.p.fechaOs(func(*canal) bool { return true })
+	velho = reserva(true, id(0))
 	b.anda(time.Millisecond)
+	primeiro := reserva(true, id(1))
+	b.anda(time.Millisecond)
+	for _, n := range []int{1, 1, 2, 2, 3, 3} {
+		reserva(true, id(n))
+	}
 	reserva(true, id(4))
-	confere("3 s depois dos outros", 8, nil)
+	confere("o que passa de 2 é emprestado", 8, primeiro)
+	reserva(false, id(4)) // ninguém mais passa de 2
+	b.anda(tempoDeAbrir - 2*time.Millisecond)
+	reserva(true, id(4))
+	confere("3 s depois, o mais parado de todos", 8, velho)
 }
 
 // Uma pessoa só não ocupa os 12: o quinto canal dela fecha outro, e nunca o de quem está com a live no ar.

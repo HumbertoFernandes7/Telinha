@@ -111,7 +111,8 @@ Operações: `estado`, `iniciar`, `entrar`, `tirar`, `encerrar`. Sem mensagem de
 O canal abre com um pedido só, o `ligar`, que passa pelos relays cifrado para este servidor: leva a prova de quem é e a oferta
 da conexão, e volta a resposta ou o motivo. Fora ele, por lá só passa o `uso`, de [quem usa o Telinha](#quem-usa-o-telinha). Quem
 pede repete o pedido, e ouve a mesma resposta no máximo 4 vezes. Até 8 pedidos esperam o canal abrir. Com os lugares tomados, quem
-chega fica com o de quem já espera há 3 s, e se todos forem mais novos que isso ouve `muitosPedidos`.
+chega fica com o de quem já espera há 3 s. Se todos forem mais novos que isso, quem tem menos de 2 fica com um de quem passou de
+2, e os outros ouvem `muitosPedidos`.
 
 ## Quem pode usar
 
