@@ -4,15 +4,41 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// As imagens do telinha-live.exe de mentira (o preload, os natives e o gerador da pagina), para os testes dos envios diretos com
-// a imagem dele (core/streaming.serverFull.test.ts e streaming.program.test.ts).
+// As imagens do telinha-live.exe de mentira (o preload, os natives e o gerador da pagina), e o PC e os envios em H.265 com que
+// elas servem, para os testes dos envios diretos com a imagem dele (core/streaming.serverFull.test.ts e streaming.program.test.ts).
 
 import type { ImagesReport, ImagesStart, PageImages } from "@plugins/telinha/core/server/types";
-import { FakeMediaStreamTrack } from "@test/fakes/webrtc";
+import { pluginSettings } from "@test/fakes/vencord";
+import { DEFAULT_VIDEO_CODECS, EncoderSim, FakeMediaStreamTrack, type FakeRTCPeerConnection, negotiatedCodecs, rtpCapabilities, type WebRtcEnv } from "@test/fakes/webrtc";
+import { videoSenderOf } from "@test/helpers/wpb-streaming";
 
 /** o programa fechou antes de as imagens ligarem. Se ele so morre, esta resposta chega antes de a leitura dizer */
 export const CLOSED: ImagesStart = { ok: false, reason: "o programa da live fechou", closed: true };
 export const page = globalThis as { TelinhaImages?: PageImages; MediaStreamTrackGenerator?: unknown; };
+
+const H265: RTCRtpCodec = { mimeType: "video/H265", clockRate: 90000, sdpFmtpLine: "level-id=123;profile-id=1;tier-flag=0;tx-mode=SRST" };
+export const H265_OK = { at: new Date(2026, 10, 2).getTime(), env: {}, verdict: "ok", detail: "30 pacotes de 30 quadros", codec: "hvc1.1.6.L123.B0" };
+/** o que a presenca de quem decodifica o H.265 pela placa diz */
+export const SEES_H265 = { h264HwDecode: true, hwDecode: { v: 1, h265: true } };
+
+/** Um PC em que a captura pelo programa serve: o H.265 da placa, com a sonda ok (createRig → beforeSession, com o H.265 fixado). */
+export function h265Pc(rtc: WebRtcEnv) {
+    rtpCapabilities.sender = { ...rtpCapabilities.sender, video: [...DEFAULT_VIDEO_CODECS, H265] };
+    rtpCapabilities.receiver = { ...rtpCapabilities.receiver, video: [...DEFAULT_VIDEO_CODECS, H265] };
+    rtc.mediaCapabilities.hwEncode = rtc.mediaCapabilities.hwDecode = ["42001f", "h265", "av1"];
+    pluginSettings.set("hwH265Probe", H265_OK);
+}
+
+/** O H.265 saindo para este amigo. Com a imagem do programa o Chromium esconde o codificador; `hidden: false` = com o nome. */
+export function sendH265(pc: FakeRTCPeerConnection, rates: Partial<EncoderSim["rates"]> = {}): EncoderSim {
+    const sender = videoSenderOf(pc)!;
+    sender.params.codecs = negotiatedCodecs([H265]);
+    const sim = new EncoderSim({
+        mimeType: "video/H265", implementation: "MediaFoundationVideoEncodeAccelerator (NVIDIA HEVC Encoder MFT)", powerEfficient: true, hidden: true, ...rates
+    });
+    sender.stats = () => sim.stats().map(s => (s.type === "candidate-pair" ? { ...s, responsesReceived: Math.floor(performance.now() / 2500) } : s));
+    return sim;
+}
 
 /** As imagens do programa ate a pagina: o preload, os natives e o gerador. */
 export class FakeImages {

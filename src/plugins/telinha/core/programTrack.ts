@@ -22,6 +22,7 @@ import { browserEnv, type CaptureCopyEnv, COPY_LOG_MS } from "./captureCopy";
 import type { EvenTrack, EvenTrackStats, FrameSize } from "./evenTrack";
 import { errorMessage, log } from "./log";
 import { getNative, getNativeOrNull } from "./nativeApi";
+import { HIDDEN_ENCODER_TEXT } from "./programCapture";
 import { paddedSide, screenMultiple } from "./quality/levels";
 import type { ImagesReport, PageImages } from "./server/types";
 
@@ -62,7 +63,7 @@ function reportText({ size, st, images, failed, unavailable }: Report): string {
 
 /** Para o "Copiar diagnóstico" (core/captureBoost.ts → captureBoostDiagnostics). null = nao usou nesta partida. */
 export function programTrackDiagnostics(): string | null {
-    return lastReport && `imagens do programa da live: ${reportText(lastReport)}`;
+    return lastReport && `imagens do programa da live: ${reportText(lastReport)}${lastReport.st.out ? ` · ${HIDDEN_ENCODER_TEXT}` : ""}`;
 }
 
 /** So para testes. */

@@ -13,7 +13,7 @@ import type {
 import type { MessageAction, Room } from "trystero";
 
 import type { CaptureCopy } from "./captureCopy";
-import type { DirectProgram } from "./directProgram";
+import type { DirectProgram, SourceSize } from "./directProgram";
 import type { EvenTrack } from "./evenTrack";
 import { isIdentityConfigured } from "./identity/config";
 import type { PeerIdentity } from "./identity/policy";
@@ -115,6 +115,10 @@ export interface LocalCapture {
     server?: ServerLive;
     /** live direta com a imagem do programa (`even`, sem `captureTrack`); ausente = a captura do Chromium */
     program?: DirectProgram;
+    /** por que ninguem mais abre codificador com a imagem do programa nesta live (streaming.ts → closeEncoders); ausente = abre */
+    encodersClosed?: string;
+    /** esta fonte nao enche o 16:9 do programa: trocando so a qualidade, ele nem abre (directProgram.ts) */
+    misfit?: SourceSize;
 }
 
 export interface ViewerEntry {

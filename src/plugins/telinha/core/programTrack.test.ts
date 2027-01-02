@@ -417,11 +417,12 @@ describe("imagens do programa: diagnóstico", () => {
         const text = (sent: number) => "1920x1080 · ponte: 1800 recebidas, 1790 entregues, 6 atrasadas, 4 descartadas · paradas acima de 100 ms: 2 (pior atraso: 640 ms)"
             + ` · envios: ${sent} aceitas, 1 descartadas`;
         assert.deepEqual(since(), [`info: Imagens do programa da live: ligaram, ${text(30)}`]);
-        assert.deepEqual(line(), [`imagens do programa da live: ligaram, ${text(30)}`]);
+        const hidden = " · nome do codificador escondido pelo Chromium (captura pelo programa)";
+        assert.deepEqual(line(), [`imagens do programa da live: ligaram, ${text(30)}${hidden}`]);
         s.report = { ...s.report, on: false, reason: "a placa caiu" };
         push();
         await clock.tickAsync(1000);
-        assert.deepEqual(line(), [`imagens do programa da live: pararam (a placa caiu), ${text(31)}`]);
+        assert.deepEqual(line(), [`imagens do programa da live: pararam (a placa caiu), ${text(31)}${hidden}`]);
         assert.equal(since().at(-1), `info: Imagens do programa da live: pararam (a placa caiu), ${text(31)}`);
         even.stop();
     });

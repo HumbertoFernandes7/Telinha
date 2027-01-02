@@ -25,14 +25,14 @@ import { getState } from "@plugins/telinha/store";
 import type { StreamOptions } from "@plugins/telinha/types";
 import { installWebAudio } from "@test/fakes/audio";
 import { pluginSettings } from "@test/fakes/vencord";
-import { EncoderSim, type FakeMediaStream, type FakeRTCPeerConnection } from "@test/fakes/webrtc";
-import { CLOSED, FakeImages, page } from "@test/helpers/program-images";
+import type { FakeMediaStream, FakeRTCPeerConnection } from "@test/fakes/webrtc";
+import { CLOSED, FakeImages, h265Pc, page, sendH265 } from "@test/helpers/program-images";
 import { ended, FakeProgram, FakeServer, ready, routes, stats, TOKEN } from "@test/helpers/server-live";
 import {
     canvas2d, createRig, destroyRig, enterCall, leaveCall, logMark, media, removalsFrom, repliesTo, screenOptions, seconds, setMembers, type StreamingRig, streamsTo, turns, videoSenderOf
 } from "@test/helpers/wpb-streaming";
 
-import { setH264HwProbing } from "./codec";
+import { setH264HwProbing, setH264HwStuck } from "./codec";
 import { getPc, rt } from "./context";
 import { programCaptureProblem, resetProgramCaptureForTests } from "./programCapture";
 import { resetProgramTrackForTests } from "./programTrack";
@@ -134,8 +134,8 @@ describe("o servidor da live lotou", () => {
     beforeEach(async t => {
         (t as TestContext).mock.getter(navigator, "userAgent", () => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) discord/1.0");
         setServerLinkOpener(openTunnelLink);
-        pluginSettings.load({ codec: "vp9", requireVerifiedIdentity: false, liveServer: true, liveServerAddress: `http://127.0.0.1:8787#${TOKEN}`, programCapture: true });
-        rig = createRig();
+        pluginSettings.load({ codec: "h265", requireVerifiedIdentity: false, liveServer: true, liveServerAddress: `http://127.0.0.1:8787#${TOKEN}`, programCapture: true });
+        rig = createRig({ beforeSession: h265Pc });
         audio = installWebAudio();
         resetScreenAudioChromiumForTests();
         images = new FakeImages();
@@ -162,6 +162,7 @@ describe("o servidor da live lotou", () => {
 
     afterEach(async () => {
         setH264HwProbing(false);
+        setH264HwStuck(false);
         await destroyRig(rig);
         resetProgramTrackForTests();
         resetProgramCaptureForTests();
@@ -334,7 +335,7 @@ describe("o servidor da live lotou", () => {
 
     test("sem formato para mandar direto a ele: a recusa de uma live direta", async () => {
         await onAir({ withAudio: true });
-        pluginSettings.set("codec", "auto");
+        setH264HwStuck(true);
         await watch("peerA");
         assert.deepEqual(repliesTo(rig.room, "peerA").at(-1), { op: "denied", reason: "nogpu" });
         assert.match(rt.lastError!, /^Bia ficou de fora da live: /);
@@ -379,7 +380,7 @@ describe("o servidor da live lotou", () => {
 
         await watch("peerA");
         // internet estreita so para ele: a qualidade dele baixa, e a barra, que fala da live inteira, nao diz nada
-        new EncoderSim({ availableKbps: 500 }).attach(sender("peerA"));
+        sendH265(getPc("peerA") as unknown as FakeRTCPeerConnection, { availableKbps: 500 });
         await playing(40);
         assert.equal(sender("peerA").encoding.scaleResolutionDownBy, 1.5);
         assert.equal(getState().local!.autoQuality, null);

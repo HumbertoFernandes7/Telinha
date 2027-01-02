@@ -34,10 +34,10 @@ import { copyOnArrival, startCaptureCopy } from "./captureCopy";
 import {
     AV1_HW_MIN_HEIGHT, chooseCodec, chooseGpuCodec, type CodecDecision, type EncoderReport, getLocalCaps, type GpuCodecChoice, h264ReserveOf, h264Unavailable, HW_ONLY_LABEL,
     isForeignEncoder, isH264HwProbing, isOffHardwareHwOnly, isSoftwareH264, isTransientSoftwareH264, NO_GPU_SEND_TEXT, noteH264Fallback, pickNegotiatedCodec, softwareFallback,
-    whyNoGpuSendHere, whyNoHwOnlyHere
+    whyNoGpuSendHere, whyNoHwOnlyHere, withTimeout
 } from "./codec";
 import { blockOf, captureTrackOf, getPc, type LocalCapture, type PeerEntry, peerLabel, publish, rt, setLastError } from "./context";
-import { type DirectProgram, openDirectProgram } from "./directProgram";
+import { type DirectProgram, LEAVE_MS, openDirectProgram } from "./directProgram";
 import { type EvenTrack, firstFrameSize, type FrameSize, startEvenTrack } from "./evenTrack";
 import { DUAL_GPU_BAR_SUFFIX } from "./gpuAdapters";
 import { discordHwAccelSetting } from "./hwAccel";
@@ -48,7 +48,7 @@ import { errorText, log, logThrottled, notePrivateTitle } from "./log";
 import { getNative, type TelinhaNative } from "./nativeApi";
 import { containedCount, containPeerConnection, isContained, renegotiate, type SendPlan } from "./peerConnection";
 import { me, sendPresence } from "./presence";
-import { fullGoesDirect, noteLivePath, notePageEncodersDead, pageEncodersDead } from "./programCapture";
+import { fullGoesDirect, HIDDEN_ENCODER_TEXT, noteLivePath, refuseProgramCapture } from "./programCapture";
 import { CaptureMonitor } from "./quality/captureMonitor";
 import { isQuality, QUALITIES, RESOLUTION_WIDTH, sourceSizeNote } from "./quality/choice";
 import { QualityController } from "./quality/controller";
@@ -373,6 +373,9 @@ export function sendPlanFor(peerId: PeerId | null): SendPlan | null {
 /** A lista curta (e o que depende dela) vale nesta captura? So nao numa janela sem o acerto do tamanho (sendPlanFor). */
 const shortListFor = (local: LocalCapture) => gpuOnlyList() && (local.source.kind !== "window" || !!local.even);
 
+/** A imagem dos envios e a do programa da live: sem uma captura do Chromium aberta, ele esconde o nome do encoder (HIDDEN_ENCODER_TEXT). */
+const programFeed = (local: LocalCapture) => !!local.even && !local.captureTrack;
+
 /** Uma decisao que tem que sair da placa: tudo menos o VP9/VP8 (que so vem do VP9 escolhido na mao). */
 const isGpuDecision = ({ codec }: CodecDecision) => HW_SEND_MIME.test(`video/${codec}`);
 
@@ -521,6 +524,7 @@ const HWACCEL_OFF_TEXT = "A aceleração de hardware do Discord está desligada:
 
 /** Devolve por onde ela foi: com o servidor cheio, nem sempre pelo que foi pedido. */
 export async function startStreaming(opts: StreamOptions): Promise<"server" | "direct"> {
+    const clickedAt = performance.now();
     if (starting) {
         // vai para lastError como as outras recusas (a barra e o seletor de fonte mostram o motivo); a partida em curso o limpa ao terminar
         const msg = "A transmissão já está sendo iniciada.";
@@ -565,6 +569,7 @@ export async function startStreaming(opts: StreamOptions): Promise<"server" | "d
     let even: EvenTrack | null = null;
     /** a captura desta live e a do programa; null = a do Chromium */
     let program: DirectProgram | null = null;
+    let misfit = onAir?.source.id === source.id ? onAir.misfit : undefined;
 
     try {
         const native = getNative();
@@ -601,6 +606,7 @@ export async function startStreaming(opts: StreamOptions): Promise<"server" | "d
         // desligada, nem uma espera a mais entre o clique e o getDisplayMedia
         if (settings.store.programCapture || onAir?.program) {
             const opened = await openDirectProgram(source, opts.quality, {
+                clickedAt, misfit,
                 openSound: opts.withAudio ? async image => {
                     // trocando, ele cala o som que esta no ar: so com a imagem pronta
                     if (onAir) await image;
@@ -610,10 +616,11 @@ export async function startStreaming(opts: StreamOptions): Promise<"server" | "d
                 before: onAir?.program
             }, programHooks(kind));
             const full = !onAir && (opts.via ?? "direct") !== "direct" ? ", porque o servidor está cheio" : "";
-            if (typeof opened === "string") {
+            if (opened instanceof Error) {
                 late = undefined;
                 audioCutText = null;
-                noteLivePath(`direta${full}, com a captura do Chromium (${opened})`);
+                misfit = opened.misfit ?? misfit;
+                noteLivePath(`direta${full}, com a captura do Chromium (${opened.message})`);
             } else {
                 program = opened;
                 log.info(`Iniciando transmissão: ${kind === "screen" ? "tela" : "janela"} "${source.name}" em ${opts.quality} ${opts.withAudio ? "com" : "sem"} áudio, pelo programa do Telinha`);
@@ -722,7 +729,7 @@ export async function startStreaming(opts: StreamOptions): Promise<"server" | "d
         if (previous) stopCapture(previous, "trocando de fonte");
 
         const local: LocalCapture = {
-            stream: made ? new MediaStream([made, ...stream.getAudioTracks()]) : stream, ...(program ? { program } : { captureTrack: video, limit }), copy, even, onlyVp9,
+            stream: made ? new MediaStream([made, ...stream.getAudioTracks()]) : stream, ...(program ? { program } : { captureTrack: video, limit, ...(misfit && { misfit }) }), copy, even, onlyVp9,
             source: { ...source }, quality: opts.quality, info, startedAt: Date.now(), viewers: new Set(),
             access: access.access, password: access.password
         };
@@ -830,6 +837,8 @@ async function startServerLive(source: CaptureSource, kind: "screen" | "window",
         return true;
     } catch (e) {
         if (!fullGoesDirect((e as Error).cause)) throw e;
+        // o programa dela sai antes de outra captura comecar
+        await withTimeout(getNative().stopLive().catch(() => { }), LEAVE_MS);
         return false;
     } finally {
         serverStart = null;
@@ -860,6 +869,7 @@ function startExtras(local: LocalCapture, video: MediaStreamTrack) {
         label: peerLabel,
         captureSize: () => captureSizeOf(local),
         motion: () => (extras?.local === local ? extras.monitor?.motion() ?? null : null),
+        hiddenOnGpu: peerId => (programFeed(local) ? encoderKindOf(sends.get(peerId)) === "hardware" : null),
         sourceFrames: (key, frames) => {
             if (extras?.local === local) extras.monitor?.noteSourceFrames(key, frames);
         },
@@ -1010,6 +1020,10 @@ function useProgramImages(local: LocalCapture, even: EvenTrack | null) {
         if (extras?.local !== local) return;
         extras.monitor?.stop();
         extras.monitor = monitorCapture(local, even.track);
+        // o aviso era da imagem que parou; pelo servidor, o da barra nao e daqui
+        if (local.server) return;
+        local.captureWarning = null;
+        publish();
     } else {
         local.stream = new MediaStream([even.track, ...local.stream.getAudioTracks()]);
         startExtras(local, even.track);
@@ -1764,9 +1778,13 @@ function sendTo(peerId: PeerId, carried?: CarriedCodec) {
 function sendDirect(peerId: PeerId, local: LocalCapture, room: Room, entry: PeerEntry, carried?: CarriedCodec, waitedSince?: number) {
     let decision = carried?.decision;
     if (!decision) {
-        const choice: GpuCodecChoice = local.onlyVp9 && !vp9ByHand()
-            ? { refused: "esta captura só serve para o VP9 (transmita de novo para voltar à placa de vídeo)" }
-            : chooseGpuCodec(entry.presence?.caps, settings.store.codec as CodecSetting, getLocalCaps());
+        // o AV1 escolhido com a live no ar: ele cai para o processador sem trocar de codec, e com o nome escondido ninguem veria
+        const setting = programFeed(local) && settings.store.codec === "av1" ? "auto" : settings.store.codec as CodecSetting;
+        const choice: GpuCodecChoice = local.encodersClosed
+            ? { refused: "o vídeo desta live parou na placa de vídeo, e ela não começa outro (transmita de novo)" }
+            : local.onlyVp9 && !vp9ByHand()
+                ? { refused: "esta captura só serve para o VP9 (transmita de novo para voltar à placa de vídeo)" }
+                : chooseGpuCodec(entry.presence?.caps, setting, getLocalCaps());
         if (choice.refused !== undefined) {
             // a sonda WebCodecs segura a placa so por enquanto: espera, em vez de recusar com um motivo que logo deixa de valer
             const probing = isH264HwProbing();
@@ -2289,7 +2307,7 @@ function checkStall(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
     const counts = [`${delivered} quadros da captura`, `${encoded} codificados`];
     if (sent.frames != null) counts.push(`${sent.frames} enviados`);
     if (sent.bytes != null) counts.push(`${(sent.bytes / 1000).toFixed(1).replace(".", ",")} kB enviados`);
-    counts.push(enc.implementation ? `encoder ${enc.implementation}` : "encoder não informado pelo Chromium");
+    counts.push(encoderText(local, enc));
     counts.push(enc.width && enc.height ? `${enc.width}x${enc.height}` : "tamanho desconhecido");
     const why = `${what}, com a conexão no ar e a captura entregando quadros (${counts.join(", ")})`;
     // o relatorio e do encoder de OUTRO codec (checkForeign): o encoder certo nem apareceu, nada diz qual codec ou perfil
@@ -2323,16 +2341,23 @@ function checkStall(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
         fallBack(peerId, local, send, chooseCodec(rt.peers.get(peerId)?.presence?.caps, settings.store.codec as CodecSetting, { ...getLocalCaps(), h264HwEncode: false, h264HwOff: true }), why);
         return;
     }
-    // quem chega depois tambem nao comeca: a placa e o formato nao podem ficar marcados por isso
-    if (pageEncodersDead()) {
-        containStuck(peerId, local, send, `${why}; ${ENCODERS_DEAD_TEXT}`, "muted");
+    // ja estava abrindo quando a live fechou os codificadores: a placa e o formato nao ficam marcados por isso
+    if (local.encodersClosed) {
+        containStuck(peerId, local, send, `${why}; ${local.encodersClosed}`, "unknown");
         return;
     }
-    if (shortListFor(local)) {
-        if (otherSendHealthy(peerId, local)) {
-            containStuck(peerId, local, send, why, "full");
-            return;
-        }
+    const short = shortListFor(local);
+    if (short && otherSendHealthy(peerId, local)) {
+        containStuck(peerId, local, send, why, "full");
+        return;
+    }
+    // com o nome escondido nao da para separar "nao abriu" de "travou": contem, e nada conta contra a placa nem o formato
+    if (programFeed(local) && encoded === 0 && !enc.implementation) {
+        closeEncoders(local, "um vídeo não começou, e com o nome do codificador escondido não dá para saber se ele não abriu ou travou");
+        containStuck(peerId, local, send, why, "unknown");
+        return;
+    }
+    if (short) {
         // o encoder H.265/AV1 nem abriu: sem nenhum quadro E sem nome (medido em 31/12: os 39 envios recusados pela placa cheia
         // vieram sem encoderImplementation; os 1122 que abriram, com ele). Pode ser so a placa ocupada por outro programa: conta
         // uma falha, como a troca sozinha para o VP9 contava (a 2a desliga e grava so este codec: noteHwOnlySendFailure), e a
@@ -2343,6 +2368,19 @@ function checkStall(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
         }
     }
     containStuck(peerId, local, send, why);
+}
+
+const encoderText = (local: LocalCapture, { implementation }: EncoderReport) => (implementation ? `encoder ${implementation}`
+    : programFeed(local) ? HIDDEN_ENCODER_TEXT : "encoder não informado pelo Chromium");
+
+/**
+ * Nesta live ninguem mais abre codificador com a imagem do programa, e as proximas vao pelo Chromium, onde o nome aparece e a
+ * protecao de hoje decide (por isso a marca e so desta live).
+ */
+function closeEncoders(local: LocalCapture, why: string) {
+    if (local.encodersClosed) return;
+    local.encodersClosed = why;
+    refuseProgramCapture(why);
 }
 
 /**
@@ -2379,18 +2417,22 @@ function checkMuted(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
     const hwOnly = hwOnlyOfMime(enc.mimeType);
     const name = hwOnly ? HW_ONLY_LABEL[hwOnly] : "H.264";
     const what = `O ${name} para ${peerLabel(peerId)} parou no meio: nada novo saiu em ${Math.round((now - w.since) / 1000)} s`;
-    if (!pageEncodersDead() && encodersDead(local, now)) notePageEncodersDead();
+    const dead = encodersDead(local, now);
+    if (dead) closeEncoders(local, ENCODERS_DEAD_TEXT);
     // varios que param juntos (a placa reiniciou) contam como uma falha so (stuckEncoder.ts → SAME_FAILURE_MS)
-    const failure = pageEncodersDead() ? ENCODERS_DEAD_TEXT : hwOnly ? hwOnlyFailureText(name, noteHwOnlySendFailure(hwOnly, what), null) : `${noteH264Fallback()}ª falha do H.264 da placa nesta sessão`;
+    const failure = dead ? `${ENCODERS_DEAD_TEXT}, e a placa não leva a culpa` : hwOnly ? hwOnlyFailureText(name, noteHwOnlySendFailure(hwOnly, what), null) : `${noteH264Fallback()}ª falha do H.264 da placa nesta sessão`;
     containStuck(peerId, local, send, `${what}, com a conexão no ar e a captura entregando quadros (${delivered} quadros da captura, ${encoded} codificados, `
-        + `encoder ${enc.implementation || "não informado pelo Chromium"}; ${failure})`, "muted");
+        + `${encoderText(local, enc)}; ${failure})`, "muted");
 }
 
-const ENCODERS_DEAD_TEXT = "os codificadores de vídeo do Discord pararam todos juntos, e a placa não leva a culpa";
+const ENCODERS_DEAD_TEXT = "os codificadores de vídeo do Discord pararam todos juntos";
 
-/** Nenhum envio codifica, com a imagem do programa chegando a pagina (programCapture.ts → notePageEncodersDead). */
+/**
+ * Nenhum envio codifica, com a imagem do programa chegando a pagina: uma imagem solta cedo demais corta o canal dela com a
+ * placa de video, e os codificadores so voltam com o Discord reiniciado (prova de 02/01/2027). Nem a placa nem o formato tem culpa.
+ */
 function encodersDead(local: LocalCapture, now: number): boolean {
-    return !!local.even && !local.captureTrack && [...local.viewers].every(id => {
+    return programFeed(local) && [...local.viewers].every(id => {
         const movedAt = sends.get(id)?.encoded?.movedAt;
         return movedAt == null || now - movedAt >= ENCODERS_DEAD_MS;
     });
@@ -2506,7 +2548,7 @@ const MAX_OTHERS = 8;
 /** O que esta em volta de um envio na hora em que ele para (sendTrace.ts): de onde vem a imagem dele e os outros envios. So leitura. */
 function traceAround(peerId: PeerId, local: LocalCapture): string {
     const { width, height } = captureSizeOf(local);
-    const feed = local.even ? local.captureTrack ? "faixa corrigida" : "imagem do programa" : local.copy ? "cópia na hora" : "captura direta";
+    const feed = programFeed(local) ? "imagem do programa" : local.even ? "faixa corrigida" : local.copy ? "cópia na hora" : "captura direta";
     const active = [...local.viewers].flatMap(id => {
         const s = sends.get(id);
         return s ? [{ id, s }] : [];
@@ -3106,7 +3148,9 @@ export function tick() {
                 // H.265/AV1: o nivel e o perfil negociados (sem os x-google-*)
                 const hwOnlyFmtp = hwOnlyOfMime(codec) ? fmtp.split(";").filter(p => /^(level-id|profile-id|tier-flag|tx-mode|level-idx|profile|tier)=/.test(p)).join(";") : "";
                 const msg = `Codificando para ${peerLabel(peerId)}: ${codec}${profile ? ` perfil ${profile}` : ""}${hwOnlyFmtp ? ` (${hwOnlyFmtp})` : ""}`
-                    + `${enc.implementation ? ` (${enc.implementation}${enc.powerEfficient ? ", hardware" : ""})` : ""}`;
+                    + (enc.implementation ? ` (${enc.implementation}${enc.powerEfficient ? ", hardware" : ""})`
+                        : !programFeed(local) ? ""
+                            : ` (${HIDDEN_ENCODER_TEXT}${/h264$/i.test(codec) ? ": não dá para confirmar que é o da placa, vale o que já se sabe dela" : ""})`);
                 if (codec.toLowerCase() !== expected) log.warn(`${msg} — esperado ${send.decision.codec.toUpperCase()}`);
                 else if (profile && wantedProfile && !sameH264Profile(profile, wantedProfile)) log.warn(`${msg} — esperado o perfil ${wantedProfile}`);
                 else log.info(msg);
