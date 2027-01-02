@@ -1035,7 +1035,7 @@ func liveUDP(t *testing.T) (*servidor, string, *live, *fio) {
 		}
 	}
 	f.abre(t)
-	l, k, err := s.inicia(titular{}, novoID(), []netip.AddrPort{f.rota()}, h265Programa, time.Now())
+	l, k, err := s.inicia(titular{}, nil, novoID(), []netip.AddrPort{f.rota()}, h265Programa, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1133,7 +1133,7 @@ func TestProgramaPerdeOComeco(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := &servidor{cfg: config{totalMbps: 45, liveMbps: 20, maxEspectadores: 5}, desvio: &desvio{}}
-		l, k, err := s.inicia(titular{}, novoID(), []netip.AddrPort{casaPC}, h265Programa, time.Now())
+		l, k, err := s.inicia(titular{}, nil, novoID(), []netip.AddrPort{casaPC}, h265Programa, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1244,6 +1244,31 @@ func TestProgramaAtaque(t *testing.T) {
 	if destino(l) != f.rota() {
 		t.Error("o servidor passou a responder para outro endereco")
 	}
+
+	// Quem transmite outra live tem as chaves da propria, e o sid da vizinha vai aberto no pacote: nem assim ele entra nela.
+	outra, ks, err := s.inicia(titular{"bia", ""}, nil, outraLive, nil, h265Programa, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sonda := make([]byte, tamSonda)
+	sonda[0], sonda[1] = mSonda, sondaEscolhido
+	com := func(k chaves, sid uint32) []byte {
+		k.sid = sid
+		return sela(k, gcm(k.sobe), 1<<30, sonda)
+	}
+	var kf chaves
+	f.ve(func() bool { kf = f.k; return true })
+	for _, d := range [][]byte{com(kf, ks.sid), com(ks, kf.sid), com(ks, ks.sid)} { // so a ultima vale
+		_, _ = c.Write(d)
+	}
+	e := outra.ent.(*entradaUDP)
+	espera(t, "a sonda certa chegar", 3*time.Second, func() bool { return destino(outra).IsValid() })
+	if n := e.chegou.pacotes.Load(); n != 1 {
+		t.Errorf("%d pacotes contados na outra live, e so um tinha a chave dela", n)
+	}
+	if destino(l) != f.rota() {
+		t.Error("a chave da outra live mudou o endereco desta")
+	}
 	n := a.n()
 	f.espera(t, "a live seguir", 2, func() bool { return a.n() > n+30 })
 	confere(t, a, f.programa)
@@ -1272,11 +1297,11 @@ func TestProgramaDaTchau(t *testing.T) {
 	}
 }
 
-// Uma live por vez, venha de onde vier; ao encerrar, o programa e avisado e a sessao sai do desvio.
+// No modo de teste, uma live por vez, venha de onde vier; ao encerrar, o programa e avisado e a sessao sai do desvio.
 func TestProgramaVaga(t *testing.T) {
 	t.Parallel()
 	s, url, l, f := liveUDP(t)
-	if _, _, err := s.inicia(titular{}, novoID(), nil, h265Programa, time.Now()); !errors.Is(err, errOcupado) {
+	if _, _, err := s.inicia(titular{}, nil, novoID(), nil, h265Programa, time.Now()); !errors.Is(err, errOcupado) {
 		t.Errorf("segunda live do programa: %v", err)
 	}
 	if codigo, _, _ := negocia(t, comVideo(t), url+"/whip"); codigo != http.StatusConflict {
@@ -1290,7 +1315,7 @@ func TestProgramaVaga(t *testing.T) {
 	if codigo, _, _ := negocia(t, comVideo(t), url+"/whip"); codigo != http.StatusCreated {
 		t.Errorf("WHIP depois de encerrar: %d", codigo)
 	}
-	if _, _, err := s.inicia(titular{}, novoID(), nil, h265Programa, time.Now()); !errors.Is(err, errOcupado) {
+	if _, _, err := s.inicia(titular{}, nil, novoID(), nil, h265Programa, time.Now()); !errors.Is(err, errOcupado) {
 		t.Errorf("programa com o WHIP no ar: %v", err)
 	}
 	if n := sessoes(s); n != 0 {

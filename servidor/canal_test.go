@@ -355,7 +355,7 @@ func (b *bancada) nova(c cliente) string { return b.d.prova(c.id, c.imp, nil) }
 func (b *bancada) transmite(t *testing.T, l *ponta) *fio {
 	t.Helper()
 	f := novoFio(t)
-	f.conecta(t, l.pede("iniciar", pedidoIniciar(campos{"rotas": []string{f.rota().String()}})))
+	f.conecta(t, l.pede("iniciar", pedidoIniciar(campos{"live": l.live, "rotas": []string{f.rota().String()}})))
 	go f.transmite()
 	return f
 }
@@ -394,11 +394,11 @@ func TestCanalTransmite(t *testing.T) {
 	if r := ana.pede("estado", nil); r.Op != "estado" || r.Live != nomeLive || r.Quem != "" {
 		t.Errorf("estado de quem transmite: %+v", r)
 	}
-	if r := dono.pede("estado", nil); r.Live != nomeLive || r.Quem != idAna {
+	if r := dono.pede("estado", nil); r.Op != "estado" || r.Live != "" || r.Quem != "" {
 		t.Errorf("estado dos outros: %+v", r)
 	}
-	if outro := b.liga(novoCliente(t, idDono)); outro.oi.Live != nomeLive || outro.oi.Quem != idAna {
-		t.Errorf("oi com live: %+v", outro.oi)
+	if outro := b.liga(novoCliente(t, idDono)); outro.oi.Live != "" || outro.oi.Quem != "" {
+		t.Errorf("oi com a live de outra pessoa no ar: %+v", outro.oi)
 	}
 	ana.ok("tirar", campos{"amigo": "bia"})
 	espera(t, "a conexão da Bia fechar", 3*time.Second, fechada(bia))
@@ -1035,26 +1035,42 @@ func TestContaAlheia(t *testing.T) {
 	caio := entraPelo(t, ana, "caio", "")
 	l := b.s.noAr()
 	_, o := ofertaDeAmigo(t, "H265r")
-	for nome, c := range map[string]cliente{
-		"outra conta": novoCliente(t, idBia), "o dono do servidor": novoCliente(t, idDono), "a mesma conta com outro certificado": novoCliente(t, idAna),
-	} {
-		x := b.liga(c)
-		if x.oi.Quem != idAna {
-			t.Errorf("%s: o oi diz que a live é de %q", nome, x.oi.Quem)
-		}
-		x.erra("ocupado", idAna, "iniciar", pedidoIniciar(campos{"live": outraLive}))
-		x.erra("semLive", "", "entrar", campos{"amigo": "intruso", "oferta": o})
-		x.erra("semLive", "", "tirar", campos{"amigo": "caio"})
-		x.erra("semLive", "", "encerrar", nil)
-		if b.s.noAr() != l || lugares(b.s) != 1 {
-			t.Fatalf("%s mexeu na live", nome)
-		}
-		if v := x.ouviu(); len(v) != 0 {
-			t.Errorf("%s ouviu avisos da live alheia: %v", nome, v)
+	intacta := func(quem string, x *ponta) {
+		t.Helper()
+		x.erra("semLive", "", "entrar", campos{"live": nomeLive, "amigo": "intruso", "oferta": o})
+		x.erra("semLive", "", "tirar", campos{"live": nomeLive, "amigo": "caio"})
+		x.erra("semLive", "", "encerrar", campos{"live": nomeLive})
+		if b.s.liveDe(l.titular) != l || acabou(l) || len(l.espectadores()) != 1 {
+			t.Fatalf("%s mexeu na live", quem)
 		}
 	}
+	// a mesma conta com outro certificado: uma live por conta, e ela ouve que é dela mesma
+	x := b.liga(novoCliente(t, idAna))
+	if x.oi.Live != nomeLive || x.oi.Quem != idAna {
+		t.Errorf("o oi do outro PC: live %q de %q", x.oi.Live, x.oi.Quem)
+	}
+	x.erra("ocupado", idAna, "iniciar", pedidoIniciar(campos{"live": outraLive}))
+	intacta("o outro PC", x)
+	if v := x.ouviu(); len(v) != 0 {
+		t.Errorf("o outro PC ouviu avisos da live: %v", v)
+	}
+	for _, c := range []struct{ nome, id string }{{"outra conta", idBia}, {"o dono do servidor", idDono}} {
+		x := b.liga(novoCliente(t, c.id))
+		if x.oi.Live != "" || x.oi.Quem != "" {
+			t.Errorf("%s: o oi mostra a live %q de %q", c.nome, x.oi.Live, x.oi.Quem)
+		}
+		intacta(c.nome, x)
+		// com a live dela no ar, também não
+		if r := x.pede("iniciar", pedidoIniciar(campos{"live": outraLive})); r.Op != "pronto" {
+			t.Fatalf("%s: iniciar: %s %q", c.nome, r.Op, r.Motivo)
+		}
+		intacta(c.nome+", transmitindo,", x)
+		x.ok("encerrar", campos{"live": outraLive})
+		x.esperaAvisos("mudou:"+outraLive, "encerrada:encerrada", "mudou:")
+	}
 	vendo(t, caio)
-	ana.esperaAvisos("mudou:"+nomeLive, "amigoEntrou:caio")
+	das := []string{"mudou:" + nomeLive, "amigoEntrou:caio", "mudou:" + outraLive, "mudou:", "mudou:" + outraLive, "mudou:"}
+	ana.esperaAvisos(das...)
 
 	// de outro canal com o certificado certo, a mesma pessoa manda, e um iniciar novo assume
 	outro := b.liga(certo)
@@ -1064,14 +1080,15 @@ func TestContaAlheia(t *testing.T) {
 	}
 	espera(t, "o amigo da live antiga sair", 3*time.Second, fechada(caio))
 	outro.esperaAvisos("encerrada:assumida", "mudou:", "mudou:"+outraLive)
-	ana.esperaAvisos("mudou:"+nomeLive, "amigoEntrou:caio", "encerrada:assumida", "mudou:", "mudou:"+outraLive)
+	ana.esperaAvisos(append(das, "encerrada:assumida", "mudou:", "mudou:"+outraLive)...)
 	ana.ok("encerrar", nil)
 	if b.s.noAr() != nil {
 		t.Error("a pessoa não conseguiu encerrar a própria live de outro canal")
 	}
 }
 
-// Quem sai da lista no meio perde a live e os canais, seja pela mensagem do dono ou pelo comando no aparelho.
+// Quem sai da lista no meio perde a live e os canais, seja pela mensagem do dono ou pelo comando no aparelho. A de outra pessoa,
+// no ar ao mesmo tempo, segue.
 func TestSaiuDaLista(t *testing.T) {
 	t.Parallel()
 	for nome, tira := range map[string]func(t *testing.T, b *bancada, dono *ponta){
@@ -1090,11 +1107,14 @@ func TestSaiuDaLista(t *testing.T) {
 			b := comAcesso(t)
 			c := novoCliente(t, idAna)
 			dono, ana, outro := b.liga(novoCliente(t, idDono)), b.liga(c), b.liga(novoCliente(t, idAna))
+			dono.live = outraLive
+			doDono := b.transmite(t, dono)
+			caio := entraPelo(t, dono, "caio", "")
 			f := b.transmite(t, ana)
 			bia := entraPelo(t, ana, "bia", idBia)
 			tira(t, b, dono)
-			if b.s.noAr() != nil {
-				t.Error("a live continua")
+			if v := b.s.todas(); len(v) != 1 || v[0].conta != idDono {
+				t.Errorf("sobraram %d lives", len(v))
 			}
 			ana.erra("naoLiberado", "", "iniciar", pedidoIniciar(nil)) // o canal ainda está fechando
 			ana.fechou("a pessoa saiu da lista")
@@ -1102,13 +1122,16 @@ func TestSaiuDaLista(t *testing.T) {
 			espera(t, "a amiga sair e o programa ouvir o fim", 3*time.Second, func() bool {
 				return fechada(bia)() && f.ve(func() bool { return f.tchaus == 3 })
 			})
-			ana.esperaAvisos("mudou:"+nomeLive, "amigoEntrou:bia", "encerrada:naoLiberado", "mudou:")
+			ana.esperaAvisos("mudou:"+outraLive, "mudou:"+nomeLive, "amigoEntrou:bia", "encerrada:naoLiberado", "mudou:")
 			if r := b.ligar(b.nova(c), ofertaCompleta(t, c.ponta(t, nomeCanal).pc)); r.Motivo != "naoLiberado" {
 				t.Errorf("voltando: %s %q", r.Op, r.Motivo)
 			}
-			if r := dono.pede("estado", nil); r.Live != "" || b.canais() != 1 {
+			if r := dono.pede("estado", nil); r.Live != outraLive || b.canais() != 1 {
 				t.Errorf("sobraram %d canais, live %q", b.canais(), r.Live)
 			}
+			vendo(t, caio)
+			confere(t, caio, doDono.programa)
+			dono.esperaAvisos("mudou:"+outraLive, "amigoEntrou:caio", "mudou:"+nomeLive, "mudou:")
 		})
 	}
 }
@@ -1764,7 +1787,7 @@ func FuzzCanal(f *testing.F) {
 		f.Fatal(err)
 	}
 	ana := titular{idAna, "certificado da Ana"}
-	l, _, err := b.s.inicia(ana, nomeLive, nil, formato{nome: "H265", relogio: 90000, fmtp: h265}, time.Now())
+	l, _, err := b.s.inicia(ana, nil, "da Ana", nil, formato{nome: "H265", relogio: 90000, fmtp: h265}, time.Now())
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -1772,9 +1795,10 @@ func FuzzCanal(f *testing.F) {
 	c := &canal{titular: titular{idBia, "certificado da Bia"}}
 	lista := fmt.Sprint(b.p.lista.lista())
 	topico := b.p.fechadura.Load().topico
-	iniciar, _ := json.Marshal(pedidoIniciar(campos{"v": 1, "n": 3, "op": "iniciar"}))
+	iniciar, _ := json.Marshal(pedidoIniciar(campos{"v": 1, "n": 3, "op": "iniciar", "live": outraLive}))
 	for _, s := range []string{
-		string(iniciar), `{"v":1,"n":1,"op":"estado"}`, `{"v":1,"op":"tirar","amigo":"x"}`, `{"v":1,"op":"encerrar"}`, `{"V":1,"OP":"encerrar"}`,
+		string(iniciar), `{"v":1,"n":1,"op":"estado"}`, `{"v":1,"op":"tirar","amigo":"x"}`, `{"v":1,"op":"encerrar"}`,
+		`{"v":1,"op":"encerrar","live":"` + l.id + `"}`, `{"v":1,"op":"encerrar","live":"` + outraLive + `"}`, `{"V":1,"OP":"encerrar"}`,
 		`{"v":1,"op":"entrar","amigo":"x","quem":"` + idAna + `","oferta":"v=0\r\nm=video 9\r\n"}`, `{"v":1,"op":"remover","id":"` + idAna + `"}`,
 		`{"v":1,"op":"liberar","id":"` + idFora + `","nome":"x"}`, `{"v":1,"op":"trocarEndereco"}`, `{"v":1,"op":"lista"}`, `{"v":1,"op":"reassumir","retoma":true}`,
 		`null`, `{`, ``, `{"v":1e99}`,
@@ -1784,13 +1808,16 @@ func FuzzCanal(f *testing.F) {
 	f.Fuzz(func(t *testing.T, m []byte) {
 		b.anda(time.Second)
 		r := b.p.responde(c, m)
-		if r["v"] != versaoMensagens || r["op"] != "erro" && r["op"] != "estado" {
+		if r["v"] != versaoMensagens || !slices.Contains([]any{"erro", "estado", "pronto", "entrou", "ok"}, r["op"]) {
 			t.Errorf("%q: respondeu %v", m, r["op"])
+		}
+		if quem, tem := r["quem"]; tem || r["live"] == l.id { // o nome da dela o plugin nunca sorteia
+			t.Errorf("%q: mostrou a live %v de %v", m, r["live"], quem)
 		}
 		if r["op"] == "erro" && r["motivo"] == "" {
 			t.Errorf("%q: erro sem motivo", m)
 		}
-		if b.s.noAr() != l || lugares(b.s) != 0 || fmt.Sprint(b.p.lista.lista()) != lista || b.p.fechadura.Load().topico != topico {
+		if b.s.liveDe(ana) != l || len(l.espectadores()) != 0 || fmt.Sprint(b.p.lista.lista()) != lista || b.p.fechadura.Load().topico != topico {
 			t.Fatalf("%q mexeu no que é de outra pessoa", m)
 		}
 	})

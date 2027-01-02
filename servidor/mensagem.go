@@ -57,8 +57,7 @@ type pedido struct {
 type campos = map[string]any
 
 type balcao struct {
-	portas sync.Map   // conta -> *sync.Mutex (portaDe)
-	vaga   sync.Mutex // um "iniciar" de cada vez, de qualquer conta, ate a live estar no ar. Vem depois da porta
+	portas sync.Map // conta -> *sync.Mutex (portaDe)
 
 	mu       sync.Mutex
 	vigia    *time.Timer // no modo de teste, encerra a live de quem parou de falar; com canal, quem confere e a vistoria (canal.go)
@@ -179,11 +178,11 @@ func (s *servidor) atende(p pedido) (campos, error) {
 	return s.despacha(titular{}, p, agora)
 }
 
-// despacha faz o que o pedido de `de` manda. A live de outro titular ele so consegue ver. Pelo canal, o pedido diz de que live
-// fala: um "encerrar" que atrasou no caminho nao pode derrubar a seguinte da mesma pessoa.
+// despacha faz o que o pedido de `de` manda, e so com a live dele. Pelo canal, o pedido diz de que live fala: um "encerrar" que
+// atrasou no caminho nao pode derrubar a seguinte da mesma pessoa.
 func (s *servidor) despacha(de titular, p pedido, agora time.Time) (campos, error) {
 	if p.Op == "estado" {
-		return s.situacao(de), nil
+		return s.situacao(de)
 	}
 	porta := s.balcao.portaDe(de.conta)
 	porta.Lock()
@@ -213,25 +212,28 @@ func (s *servidor) despacha(de titular, p pedido, agora time.Time) (campos, erro
 	return nil, errVersao
 }
 
-// situacao e a resposta do "estado". `quem`, so quando a live e de outro titular: pode ser a mesma conta, em outro PC.
-func (s *servidor) situacao(de titular) campos {
+// situacao e a resposta do "estado": a live da conta de quem pergunta, com `quem` se ela e de outro PC. A de outra conta nunca
+// aparece, nem o ID dela: o plugin 0.4.20 leria "o servidor esta com outra live" e pararia de vez a dele. Sem live e sem lugar, os
+// campos vem com errOcupado: com esse erro o 0.4.20 espera, e com um "livre" abriria o programa de captura a cada tentativa.
+func (s *servidor) situacao(de titular) (campos, error) {
 	r := campos{"op": "estado", "live": "", "max": s.cfg.maxEspectadores, "tetoKbps": int(s.cfg.liveMbps * 1000)}
-	if l := s.noAr(); l != nil {
+	l, err := s.daConta(de.conta)
+	if l != nil {
 		r["live"], r["tetoKbps"] = l.id, int(l.tetoMbps()*1000)
 		if l.titular != de {
 			r["quem"] = l.conta
 		}
 	}
-	return r
+	return r, err
 }
 
 func (s *servidor) iniciar(de titular, p pedido, agora time.Time) (campos, error) {
-	// a live anterior da pessoa acaba antes de a nova entrar: sem isto, o "iniciar" de outra conta levaria a vaga no meio
-	s.balcao.vaga.Lock()
-	solta := sync.OnceFunc(s.balcao.vaga.Unlock)
-	defer solta()
-	if outra := s.noAr(); outra != nil && outra.titular != de {
-		return campos{"op": "erro", "motivo": "ocupado", "quem": outra.conta}, nil
+	velha, err := s.daConta(de.conta)
+	if err != nil { // de novo em poeNoAr, que e quem decide
+		return nil, err
+	}
+	if velha != nil && velha.titular != de {
+		return campos{"op": "erro", "motivo": "ocupado", "quem": velha.conta}, nil
 	}
 	// tudo e conferido antes de mexer na live que esta no ar
 	if b, err := hex.DecodeString(p.Live); err != nil || len(b) != 8 {
@@ -258,12 +260,12 @@ func (s *servidor) iniciar(de titular, p pedido, agora time.Time) (campos, error
 		return nil, errSemLive
 	}
 
-	if velha := s.liveDe(de); velha != nil {
-		velha.encerra(fimAssumida)
-	}
-	l, k, err := s.inicia(de, p.Live, rotas, formato{nome: "H265", relogio: 90000, fmtp: "level-id=" + strconv.Itoa(nivel) + ";" + fmtpH265DaLive}, agora)
+	l, k, err := s.inicia(de, velha, p.Live, rotas, formato{nome: "H265", relogio: 90000, fmtp: "level-id=" + strconv.Itoa(nivel) + ";" + fmtpH265DaLive}, agora)
 	if err != nil {
 		return nil, err
+	}
+	if velha != nil { // so agora: se a nova nao entrasse, ela continuaria
+		velha.encerra(fimAssumida)
 	}
 	if s.cfg.modoTeste {
 		b := &s.balcao
@@ -276,7 +278,6 @@ func (s *servidor) iniciar(de titular, p pedido, agora time.Time) (campos, error
 		b.mu.Unlock()
 	}
 	s.avisa("mudou", "live", p.Live)
-	solta() // daqui em diante e a espera do STUN, que so interessa a ela
 	return campos{
 		"op": "pronto", "rotas": s.minhasRotas(), "sid": k.sid,
 		"sobe": hex.EncodeToString(k.sobe[:]), "desce": hex.EncodeToString(k.desce[:]),

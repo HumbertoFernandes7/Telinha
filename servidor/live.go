@@ -45,7 +45,7 @@ const (
 )
 
 var (
-	errOcupado  = errors.New("já tem uma live no ar")
+	errOcupado  = errors.New("não cabe mais uma live")
 	errSemLive  = errors.New("nenhuma live no ar")
 	errLotado   = errors.New("limite de espectadores atingido")
 	errSemBanda = errors.New("o total de Mbps não comporta mais um espectador")
@@ -66,7 +66,7 @@ type servidor struct {
 	portaria *portaria // quem chega pelos relays; nil no modo de teste
 }
 
-// todas é a lista como está, e não espera quem a troca. O que se responde a quem transmite vem de noAr e liveDe.
+// todas é a lista como está, e não espera quem a troca. O que se responde a quem transmite vem de liveDe e daConta.
 func (s *servidor) todas() []*live {
 	if v := s.lives.Load(); v != nil {
 		return *v
@@ -74,18 +74,8 @@ func (s *servidor) todas() []*live {
 	return nil
 }
 
-// noAr é a live no ar, de quem for, enquanto o limite é de uma. Espera s.mu, como liveDe: os avisos do fim saem com ela tomada,
+// liveDe é a live de uma pessoa. No modo de teste todas são do titular vazio. Espera s.mu: os avisos do fim saem com ela tomada,
 // e uma resposta no meio deles ainda mostraria a live que eles dizem que acabou.
-func (s *servidor) noAr() *live {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if v := s.todas(); len(v) > 0 {
-		return v[0]
-	}
-	return nil
-}
-
-// liveDe é a live de uma pessoa. No modo de teste todas são do titular vazio.
 func (s *servidor) liveDe(t titular) *live {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -97,22 +87,74 @@ func (s *servidor) liveDe(t titular) *live {
 	return nil
 }
 
+// daConta é a live da conta, deste ou de outro PC dela. Sem nenhuma, o erro diz que também não cabe uma. Espera s.mu, como liveDe.
+func (s *servidor) daConta(conta string) (*live, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.todas() {
+		if l.conta == conta {
+			return l, nil
+		}
+	}
+	if s.cabe(conta, 0) != nil {
+		return nil, errOcupado
+	}
+	return nil, nil
+}
+
 // temLive diz se a pessoa está com uma live no ar. Não espera s.mu, e por isso serve a quem tem portaria.mu.
 func (s *servidor) temLive(t titular) bool {
 	return slices.ContainsFunc(s.todas(), func(l *live) bool { return l.titular == t })
 }
 
-// poeNoAr é a única porta de entrada da lista. A live já vem pronta, porque dali em diante os outros a leem. É chamada com
-// s.mu tomado, e o primeiro teto dela sai daqui: antes de estar na lista, a conta das outras não a veria.
-func (s *servidor) poeNoAr(l *live) error {
-	if len(s.todas()) > 0 {
+// poeNoAr é a única porta de entrada da lista: uma live por conta, e só se couber. A live já vem pronta, porque dali em diante
+// os outros a leem. `velha` é a que ela substitui, ou nil: a troca é de uma vez, para ninguém levar o lugar no meio, e quem chama
+// encerra a velha depois. É chamada com s.mu tomado, e o primeiro teto dela sai daqui: antes de estar na lista, a conta das outras
+// não a veria.
+func (s *servidor) poeNoAr(l, velha *live) error {
+	ficam := slices.DeleteFunc(slices.Clone(s.todas()), func(o *live) bool { return o == velha })
+	if slices.ContainsFunc(ficam, func(o *live) bool { return o.conta == l.conta }) || s.cabe(l.conta, 0) != nil {
 		return errOcupado
 	}
 	s.numero++
 	l.numero = s.numero
-	s.lives.Store(&[]*live{l})
+	ficam = append(ficam, l)
+	s.lives.Store(&ficam)
 	s.avisaTetos()
 	return nil
+}
+
+// cabe é a conta única da entrada, de live e de amigo, com quem chega já contado: a live da conta com n amigos, no lugar da que
+// ela tiver, e as das outras. Cada live guarda ao menos um lugar, para não existir uma em que ninguém consegue entrar. Quem ainda
+// está conectando também conta, e ninguém que já está sai para outro entrar. É chamada com s.mu tomado.
+func (s *servidor) cabe(conta string, n int) error {
+	amigos := []int{n}
+	for _, l := range s.todas() {
+		if l.conta != conta {
+			amigos = append(amigos, len(l.espectadores()))
+		}
+	}
+	if copias(amigos) > s.cfg.maxEspectadores {
+		return errLotado
+	}
+	if s.cfg.nivel(amigos) < pisoMbps {
+		return errSemBanda
+	}
+	return nil
+}
+
+// copias é quantas saem do aparelho, com estes amigos em cada live. A que está sem ninguém vale uma: o lugar que ela guarda.
+func copias(amigos []int) (n int) {
+	for _, a := range amigos {
+		n += max(1, a)
+	}
+	return n
+}
+
+// nivel é quanto cada live pode mandar, com estes amigos em cada uma: o total dividido pelas cópias. O total já desconta o que uma
+// live gasta do Wi-Fi para entrar, e cada uma além dela pesa pesoEntrada.
+func (c config) nivel(amigos []int) float64 {
+	return c.totalMbps / cabecalhos / (float64(copias(amigos)) + c.pesoEntrada*float64(len(amigos)-1))
 }
 
 // diz é o registro de uma live, com o número dela: com várias no ar, é o que separa uma da outra. Nunca ID do Discord, nome,
@@ -257,19 +299,18 @@ func (l *live) tetoCheio() float64 {
 	return cheio
 }
 
-// tetos é o tetoCheio e o que ele seria sem as outras lives. Só conta quem já conectou: um amigo que tenta e não consegue não
-// pode baixar a imagem de ninguém. O total já desconta o que uma live gasta do Wi-Fi para entrar, e cada uma além dela pesa
-// pesoEntrada. Esta conta sempre, mesmo fora da lista: o último segundo dela pode rodar depois do fim.
+// tetos é o tetoCheio e o que ele seria sem as outras lives. Ao contrário de cabe, só conta quem já conectou: um amigo que tenta
+// e não consegue não pode baixar a imagem de ninguém. Esta conta sempre, mesmo fora da lista: o último segundo dela pode rodar
+// depois do fim.
 func (l *live) tetos() (cheio, sozinha float64) {
-	divide := func(custo float64) float64 { return min(l.s.cfg.liveMbps, l.s.cfg.totalMbps/cabecalhos/custo) }
-	dela := float64(max(1, l.conectados()))
-	custo := dela
+	amigos := []int{l.conectados()}
 	for _, o := range l.s.todas() {
 		if o != l {
-			custo += float64(max(1, o.conectados())) + l.s.cfg.pesoEntrada
+			amigos = append(amigos, o.conectados())
 		}
 	}
-	return divide(custo), divide(dela)
+	c := l.s.cfg
+	return min(c.liveMbps, c.nivel(amigos)), min(c.liveMbps, c.nivel(amigos[:1]))
 }
 
 // transmite põe uma live no ar e devolve a resposta SDP.
@@ -289,7 +330,7 @@ func (s *servidor) transmite(oferta string) (id, resposta string, err error) {
 	l.ent = ent
 	// a vaga é tomada antes da negociação: duas ofertas ao mesmo tempo não viram duas lives
 	s.mu.Lock()
-	err = s.poeNoAr(l)
+	err = s.poeNoAr(l, nil)
 	s.mu.Unlock()
 	if err != nil {
 		ent.fecha()
@@ -329,8 +370,9 @@ func (s *servidor) transmite(oferta string) (id, resposta string, err error) {
 	return l.id, resposta, nil
 }
 
-// inicia poe no ar uma live do programa de captura. As chaves vao para ele por quem pediu a live, e `ouvido` e quando pediu.
-func (s *servidor) inicia(de titular, nome string, rotas []netip.AddrPort, video formato, ouvido time.Time) (*live, chaves, error) {
+// inicia poe no ar uma live do programa de captura, no lugar da `velha` da mesma pessoa, se houver (poeNoAr). As chaves vao para
+// ele por quem pediu a live, e `ouvido` e quando pediu.
+func (s *servidor) inicia(de titular, velha *live, nome string, rotas []netip.AddrPort, video formato, ouvido time.Time) (*live, chaves, error) {
 	k, agora := novasChaves(), time.Now()
 	e := novaEntrada(k, rotas, agora)
 	l := &live{s: s, titular: de, id: nome, ent: e, video: video, inicio: agora, fim: make(chan struct{})}
@@ -352,7 +394,7 @@ func (s *servidor) inicia(de titular, nome string, rotas []netip.AddrPort, video
 	if err := s.desvio.poe(e); err != nil {
 		return nil, chaves{}, err
 	}
-	if err := s.poeNoAr(l); err != nil {
+	if err := s.poeNoAr(l, velha); err != nil {
 		e.fecha()
 		return nil, chaves{}, err
 	}
@@ -505,19 +547,13 @@ func (l *live) novaFaixa(e *espectador, f formato) (*webrtc.TrackLocalStaticRTP,
 
 // cabe diz se entra mais um espectador, sem contar a conexao velha dele, que vai sair. É chamada com s.mu tomado.
 func (l *live) cabe(quem identidade) error {
-	n := 0
+	n := 1
 	for _, e := range l.espectadores() {
 		if !e.mesma(quem) {
 			n++
 		}
 	}
-	if n >= l.s.cfg.maxEspectadores {
-		return errLotado
-	}
-	if l.s.cfg.totalMbps/cabecalhos/float64(n+1) < pisoMbps {
-		return errSemBanda
-	}
-	return nil
+	return l.s.cabe(l.conta, n)
 }
 
 // poe confere os limites e põe o espectador na lista, no lugar das conexoes antigas do mesmo amigo.

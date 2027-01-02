@@ -649,7 +649,7 @@ func TestRelayDemaisComLive(t *testing.T) {
 				p.atende(t, "sem live", ruim)
 				time.Sleep(janelaRelay)
 
-				p.poeLive(&live{})
+				p.poeLive(&live{titular: titular{conta: idAna}})
 				for range 3 { // os pongs do relay também contam
 					time.Sleep(janelaRelay)
 					enche(maxQuadrosRelay - 10)

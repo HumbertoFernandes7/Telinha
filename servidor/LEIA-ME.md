@@ -1,8 +1,8 @@
 # Telinha: servidor da live (protótipo)
 
-Recebe **uma** live e repassa para alguns amigos, sem recodificar. Quem transmite manda uma cópia só. Ele está na lista do dono
-e chega pelos relays do Telinha, de qualquer lugar. No modo de teste não há lista, e a combinação é por HTTP (WHIP para
-transmitir, WHEP para assistir).
+Recebe as lives de quem está na lista do dono, uma por pessoa e enquanto [couber](#quem-cabe), e repassa cada uma para alguns
+amigos, sem recodificar. Quem transmite manda uma cópia só, e chega pelos relays do Telinha, de qualquer lugar. No modo de teste
+não há lista, só cabe uma live, e a combinação é por HTTP (WHIP para transmitir, WHEP para assistir).
 
 ## Compilar
 
@@ -41,10 +41,10 @@ node teste/ponte.mjs servidor.log ssh -T usuario@192.168.0.50 "./telinha-servido
 
 | Opção | Padrão | |
 |---|---|---|
-| `-max-espectadores` | 5 | quantos assistem ao mesmo tempo. Os canais são 12, ou o dobro disto num aparelho maior |
+| `-max-espectadores` | 5 | quantos assistem ao mesmo tempo, somando todas as lives. Os canais são 12, ou o dobro disto num aparelho maior |
 | `-total-mbps` | 45 | quanto o aparelho envia, somando todos |
-| `-live-mbps` | 20 | teto da live |
-| `-peso-entrada` | 0,5 | quanto cada Mbps que entra tira do que o aparelho envia, da segunda live em diante (no cabo, 0). Ainda não muda nada: só cabe uma live |
+| `-live-mbps` | 20 | teto de cada live |
+| `-peso-entrada` | 0,5 | quanto cada Mbps que entra tira do que o aparelho envia, da segunda live em diante (no cabo, 0) |
 | `-interface` | vazio | no lugar de `-ip`: usa o IPv4 dela e sai se ele mudar |
 | `-stun` | vazio | servidor STUN (`endereço:porta`), para quem assiste de fora de casa |
 | `-http`, `-porta-video` | `127.0.0.1:8787`, 8788 | `0.0.0.0` é recusado; `-` (só com `-modo-teste`) fala pela entrada e saída do programa |
@@ -53,11 +53,20 @@ node teste/ponte.mjs servidor.log ssh -T usuario@192.168.0.50 "./telinha-servido
 | `-relays` | os 8 do Telinha | outros relays Nostr (`wss://`), separados por vírgula; não convive com `-modo-teste` |
 | `-prazo-conectar` | 15s | quanto uma oferta pode demorar a conectar, só com `-modo-teste` (resposta copiada à mão: `180s`) |
 
-O teto de quem transmite é o total, menos uns 10% de cabeçalhos, dividido por quem assiste (3 = 13,6 Mbps, 4 = 10,2). Se
-ficaria abaixo de 8 Mbps, o próximo é recusado. Ele também desce com a perda (ver Internet ruim). O token também pode vir em `TELINHA_TOKEN`; ele nunca aparece no log.
+O token também pode vir em `TELINHA_TOKEN`; ele nunca aparece no log.
 
 Com `-stun`, a resposta leva também o endereço público, pela mesma porta UDP: nada se abre no roteador. Não resolve
 roteador com NAT simétrico. Quem está de fora precisa de um STUN do lado dele.
+
+## Quem cabe
+
+O teto de cada live é o total, menos uns 10% de cabeçalhos, dividido por quem assiste, somando todas (3 = 13,6 Mbps, 4 = 10,2).
+Cada live além da primeira pesa mais meio amigo (`-peso-entrada`), e a que está sem ninguém conta um: o lugar que ela guarda. O
+teto também desce com a perda (ver Internet ruim).
+
+Uma live ou um amigo a mais só entra se couber nos lugares e se todas as lives continuarem com 8 Mbps ou mais. Vale a ordem de
+chegada, até para o dono, e ninguém que já está sai para outro entrar. Com os valores de fábrica: 1 live com até 5 amigos, 2 com 4
+ao todo, ou 3 com 4 ao todo. Quem recomeça a própria live fica com o lugar dela.
 
 ## Internet ruim
 
@@ -110,10 +119,14 @@ Estado: `systemctl status telinha-servidor`, `journalctl -u telinha-servidor` e,
 Um JSON de até 32 KB: `{"v":1,"n":7,"op":"iniciar",…}`. A resposta repete o `n`; recusado, `op` é `erro` e `motivo` diz por quê.
 Operações: `estado`, `iniciar`, `entrar`, `tirar`, `encerrar`. Sem mensagem de quem transmite por 15 s, a live acaba.
 
+O `estado` fala só da live de quem pergunta: em `live`, a dele, ou vazio se ele não tem e cabe uma. Sem lugar para uma nova, o
+`estado` e o `iniciar` dizem `ocupado`. Com `quem`, a live é da própria conta, em outro PC. Da live de outra pessoa ninguém fica
+sabendo, só de que não cabe mais. O amigo que não cabe ouve `cheio` (lugares) ou `semBanda`.
+
 - **Pelo canal** (`telinha-live`, um canal de dados WebRTC): ao abrir, o servidor manda um `oi`; os avisos vêm na hora. Só o
   dono pode `lista`, `liberar`, `remover` e `trocarEndereco`. Quem usa o Telinha vem em partes: com `"mais":true` na resposta, a
   seguinte é `{"op":"lista","depois":"<último ID>"}`. `entrar`, `tirar` e `encerrar` dizem em `live` de qual falam: se não é a que
-  está no ar, a resposta é `semLive`. Cada pessoa tem até 4 canais abertos (o quinto fecha o mais parado), e quem não lê o que
+  a pessoa tem no ar, a resposta é `semLive`. Cada pessoa tem até 4 canais abertos (o quinto fecha o mais parado), e quem não lê o que
   recebe perde o canal.
 - **No modo de teste:** `POST /mensagem`, com o token e `Content-Type: application/json`. A resposta vem com 200 mesmo no
   `erro`, e traz em `avisos` o que aconteceu desde a anterior.
@@ -127,8 +140,8 @@ chega fica com o de quem já espera há 3 s. Se todos forem mais novos que isso,
 ## Quem pode usar
 
 Sem `-modo-teste`, só transmite quem está nesta lista. O servidor sabe quem é a pessoa pela prova assinada do Discord, e
-combina a live com ela por um canal cifrado, com as mesmas mensagens de cima. A live é da conta naquele PC: outra conta, ou a
-mesma em outro PC, não mexe nela. Quem assiste não precisa estar na lista.
+combina a live com ela por um canal cifrado, com as mesmas mensagens de cima. É uma live por conta, e ela é da conta naquele PC:
+outra conta, ou a mesma em outro PC, não mexe nela. Quem assiste não precisa estar na lista.
 
 Os pedidos chegam por 8 relays públicos, os mesmos do Telinha. O servidor é que liga neles (TCP 443): nenhuma porta se abre para
 isso, e basta um no ar. Eles só servem para ligar: se todos caírem, a live e quem assiste continuam. O log diz quando um

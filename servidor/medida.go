@@ -193,7 +193,7 @@ func arredonda(v float64) float64 { return math.Round(v*100) / 100 }
 
 func (s *servidor) estado() estado {
 	r := estado{Lives: []estadoLive{}, Limites: estadoLimites{s.cfg.maxEspectadores, s.cfg.totalMbps, s.cfg.liveMbps}}
-	s.mu.Lock() // como noAr: não responde no meio do fim de uma live
+	s.mu.Lock() // como liveDe: não responde no meio do fim de uma live
 	lives := s.todas()
 	s.mu.Unlock()
 	var entrada, saida float64

@@ -47,6 +47,16 @@ var (
 	}
 )
 
+// noAr é a primeira live no ar, de quem for, ou nil.
+func (s *servidor) noAr() *live {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v := s.todas(); len(v) > 0 {
+		return v[0]
+	}
+	return nil
+}
+
 // noEstado é a primeira live do /estado, ou nil.
 func noEstado(s *servidor) *estadoLive {
 	if v := s.estado().Lives; len(v) > 0 {

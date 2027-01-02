@@ -58,6 +58,7 @@ type portaria struct {
 	agora func() time.Time
 
 	pessoas *pessoas // quem usa o Telinha
+	lotou   bool     // na última vistoria, a única que mexe aqui, não cabia mais uma live
 
 	fechadura atomic.Pointer[fechadura] // troca com o servidor no ar
 	disco     sync.Mutex                // um de cada vez lendo ou trocando o arquivo da chave
@@ -178,6 +179,12 @@ func (p *portaria) vistoria() {
 		if agora.Sub(*l.ouvido.Load()) >= semTransmissor {
 			l.encerra(fimSemCanal)
 		}
+	}
+	// Um amigo que toma ou solta o último lugar também muda o que ouve quem não tem live (a conta vazia é ninguém). Daqui sai no
+	// máximo um aviso por segundo.
+	if _, err := p.s.daConta(""); (err != nil) != p.lotou {
+		p.lotou = !p.lotou
+		p.s.avisa("mudou", "live", "")
 	}
 }
 
@@ -478,9 +485,9 @@ func (p *portaria) abreLugar(novo *canal) {
 	p.solta(slices.MinFunc(outros, maisParado))
 }
 
-// oi é a primeira mensagem: quem é o dono e como está o servidor.
+// oi é a primeira mensagem: quem é o dono e o que a pessoa tem no ar.
 func (p *portaria) oi(c *canal) campos {
-	r := p.s.situacao(c.titular)
+	r, _ := p.s.situacao(c.titular) // lotado também: sem o oi, o plugin não abre o canal
 	r["v"], r["op"], r["versao"], r["dono"] = versaoMensagens, "oi", versaoMensagens, p.lista.lista().Dono
 	return r
 }
