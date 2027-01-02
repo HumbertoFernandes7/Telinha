@@ -50,7 +50,7 @@ import { me, sendPresence } from "./presence";
 import { CaptureMonitor } from "./quality/captureMonitor";
 import { isQuality, QUALITIES, RESOLUTION_WIDTH, sourceSizeNote } from "./quality/choice";
 import { QualityController } from "./quality/controller";
-import { type CaptureSize, encodingFor, frameMultiple, LEVELS, levelText, paddedSide, scaledSize } from "./quality/levels";
+import { type CaptureSize, encodingFor, LEVELS, levelText, paddedSide, scaledSize, screenMultiple } from "./quality/levels";
 import { isHardwareEncoder } from "./quality/stats";
 import { onScreenAudioHelperProblem } from "./screenAudioChromium";
 import { gpuOnlyList, h264ProfileLevelId, type HwOnlyCodec, isH264High, isHwOnlyCodec, sameH264Profile, type VideoCodecName } from "./sdp";
@@ -320,14 +320,6 @@ export function screenGoesDirect(real: FrameSize, limit: { width: number; height
     return limit.height >= 1080
         ? real.width <= limit.width && real.height <= limit.height
         : real.width < limit.width && real.height < limit.height;
-}
-
-/**
- * O N do acerto do tamanho numa tela (levels.frameMultiple, pela altura real). Em 720p, o degrau mais baixo, nada e reduzido
- * depois: basta 8, e o 1280x720 da tela comum segue intacto (com 12 viraria 1284x720, pintado a cada quadro).
- */
-export function screenMultiple(real: FrameSize, limit: { height: number; }): number {
-    return limit.height <= 720 && real.height <= limit.height ? 8 : frameMultiple(real.height);
 }
 
 /**
