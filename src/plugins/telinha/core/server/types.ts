@@ -57,7 +57,11 @@ export type LiveEvent =
 /** As imagens da live direta. So o processo principal ve: nunca entram na fila que o plugin le (core/server/imagesMain.ts). */
 export type LiveImageEvent =
     /** antes da primeira imagem do conjunto; `handles`: "n,n,…", ja validos neste processo */
-    | { ev: "textures"; set: number; handles: string; w: number; h: number; vendor: number; device: number; }
+    | {
+        ev: "textures"; set: number; handles: string; w: number; h: number; vendor: number; device: number;
+        /** quantas outras placas de verdade deste PC tem o mesmo codigo */
+        twins: number;
+    }
     /** a textura `i` esta pronta; `at`: quando o Windows montou a imagem, em µs do QPC */
     | { ev: "image"; set: number; i: number; n: number; at: number; };
 

@@ -427,7 +427,7 @@ describe("ler", () => {
 });
 
 describe("as imagens (core/server/imagesMain.ts)", () => {
-    const TEXTURES = { ev: "textures", set: 1, handles: "1", w: 1920, h: 1080, vendor: 1, device: 2 };
+    const TEXTURES = { ev: "textures", set: 1, handles: "1", w: 1920, h: 1080, vendor: 1, device: 2, twins: 0 };
     const IMAGE = { ev: "image", set: 1, i: 0, n: 0, at: 5 };
 
     test("vao na hora para quem as recebe, e nunca para a fila do plugin, com ou sem quem receba", async t => {

@@ -21,7 +21,7 @@ import { liveHost, readyLine } from "@test/helpers/live-program";
 import { feed } from "@test/helpers/wpd-audio";
 
 import { imageGotMain, imagesReportMain, startImagesMain, stopImagesMain } from "./imagesMain";
-import { readLiveMain, startLiveMain, stopLiveMain } from "./liveMain";
+import { readLiveMain, sendLiveMain, startLiveMain, stopLiveMain } from "./liveMain";
 import type { ImagesStart } from "./types";
 
 const ON = '{"cmd":"images","on":1}';
@@ -52,7 +52,7 @@ afterEach(() => {
 });
 
 const line = (event: object) => JSON.stringify(event) + "\n";
-const textures = (set: number, extra = {}) => line({ ev: "textures", set, handles: "1001,1002,1003,1004,1005,1006", w: 1920, h: 1080, vendor: 0x10DE, device: 0x2484, ...extra });
+const textures = (set: number, extra = {}) => line({ ev: "textures", set, handles: "1001,1002,1003,1004,1005,1006", w: 1920, h: 1080, vendor: 0x10DE, device: 0x2484, twins: 0, ...extra });
 const image = (set: number, i: number, n = i) => line({ ev: "image", set, i, n, at: 5_000_000 + n });
 const commands = (p: FakeChildProcess) => Buffer.concat(p.stdinData).toString().trimEnd().split("\n").filter(Boolean);
 const reasonOf = (r: ImagesStart) => (r.ok ? "ligou" : r.reason);
@@ -153,6 +153,19 @@ describe("ligar", () => {
         assert.match(reasonOf(await startImagesMain(asPage(page), id, null)), /não está aberto com as imagens/);
     });
 
+    test("o id nao e o do programa aberto: nao serve, e o aberto, que ainda tem imagem na fila, segue servindo", async t => {
+        const { proc, id, page } = await openImages(t);
+        assert.match(reasonOf(await startImagesMain(asPage(page), id + 7, null)), /não está aberto com as imagens/);
+        await feed(proc, image(1, 0));
+        assert.equal(sharedTexture.imported.length, 0);
+        const again = startImagesMain(asPage(page), id, null);
+        await flushPromises();
+        await feed(proc, textures(2) + image(2, 0));
+        assert.equal(reasonOf(await again), "ligou");
+        assert.equal(sharedTexture.imported.length, 1);
+        assert.deepEqual(commands(proc), [ON, OFF, ON]);
+    });
+
     test("o programa recusa, ou manda texturas que nao se leem: o motivo, e o pedido seguinte comeca limpo", async t => {
         const { proc, id, page } = await openProgram(t);
         const start = async (answer: string) => {
@@ -234,7 +247,8 @@ describe("a placa: so com certeza", () => {
         ["uma placa so", { auxAttributes: GPU.auxAttributes, gpuDevice: [RTX] }, null],
         ["duas NVIDIA diferentes, e o desenhista confirma a marcada", { auxAttributes: GPU.auxAttributes, gpuDevice: [{ ...RTX, active: false, deviceId: 0x1B80 }, RTX] }, null],
         ["duas NVIDIA diferentes, e o desenhista e a outra", { auxAttributes: drawnBy("0x00001B80"), gpuDevice: [{ ...RTX, active: false, deviceId: 0x1B80 }, RTX] }, /não confirmou/],
-        ["duas iguais", { auxAttributes: GPU.auxAttributes, gpuDevice: [RTX, { ...RTX, active: false }] }, /duas placas de vídeo iguais/],
+        // medido no PC do dono: a lista repete a placa de verdade, uma vez para cada monitor virtual
+        ["a mesma placa tres vezes, e so uma em uso", { auxAttributes: GPU.auxAttributes, gpuDevice: [RTX, { ...RTX, active: false }, { ...RTX, active: false }, SOFTWARE] }, null],
         ["ninguem em uso", { auxAttributes: GPU.auxAttributes, gpuDevice: [{ ...RTX, active: false }, INTEL] }, /não há certeza/],
         ["duas em uso", { auxAttributes: GPU.auxAttributes, gpuDevice: [RTX, { ...AMD, active: true }] }, /não há certeza/],
         ["o Chromium desenha pelo processador", { auxAttributes: { glRenderer: "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)" }, gpuDevice: [RTX] }, /não confirmou/],
@@ -262,6 +276,18 @@ describe("a placa: so com certeza", () => {
             await flushPromises();
             await feed(proc, textures(1, other) + image(1, 0));
             assert.match(reasonOf(await starting), /outra placa de vídeo/);
+            assert.equal(sharedTexture.imported.length, 0);
+            assert.deepEqual(commands(proc), [ON, OFF]);
+        });
+    });
+
+    test("ha outra placa igual, ou o programa nao diz: nenhuma textura e aberta, e ele desliga", async t => {
+        for (const twins of [1, undefined, null, "0"]) await t.test(String(JSON.stringify(twins)), async t => {
+            const { proc, id, page } = await openProgram(t);
+            const starting = startImagesMain(asPage(page), id, null);
+            await flushPromises();
+            await feed(proc, textures(1, { twins }) + image(1, 0));
+            assert.match(reasonOf(await starting), /não há certeza de que o programa e o Discord usam a mesma placa/);
             assert.equal(sharedTexture.imported.length, 0);
             assert.deepEqual(commands(proc), [ON, OFF]);
         });
@@ -348,13 +374,15 @@ describe("nada e aberto depois de desligar", () => {
         assert.deepEqual(commands(proc), [ON, OFF], "desligar de novo nao faz nada");
     });
 
-    test("parou o programa: idem, e as contas dizem por que", async t => {
-        const { proc, id } = await openImages(t);
-        stopLiveMain(id);
-        await feed(proc, image(1, 0));
-        assert.equal(sharedTexture.imported.length, 0);
-        assert.deepEqual(commands(proc), [ON, '{"cmd":"stop"}']);
-        assert.deepEqual([imagesReportMain().on, imagesReportMain().reason], [false, "o programa da live fechou"]);
+    test("parou o programa, pela parada ou pelo comando: idem, e as contas dizem por que", async t => {
+        for (const [name, stop] of [["stopLive", stopLiveMain], ["sendLive", (id: number) => sendLiveMain(id, { cmd: "stop" })]] as const) await t.test(name, async t => {
+            const { proc, id } = await openImages(t);
+            stop(id);
+            await feed(proc, image(1, 0));
+            assert.equal(sharedTexture.imported.length, 0);
+            assert.deepEqual(commands(proc), [ON, '{"cmd":"stop"}']);
+            assert.deepEqual([imagesReportMain().on, imagesReportMain().reason], [false, "o programa da live fechou"]);
+        });
     });
 
     test("ele acabou sozinho: as imagens que estao na frente do aviso, na mesma leitura, ja nao valem", async t => {
@@ -488,11 +516,38 @@ describe("a pagina se foi", () => {
         assert.deepEqual(freed(sharedTexture.sends), [true, false]);
     });
 
-    test("a pagina some no meio do envio: a falha na hora nao escapa", async t => {
+    test("recarregou enquanto a placa era conferida: o pedido dela desiste, e o de outra janela segue", async t => {
+        const { proc, id, page } = await openProgram(t);
+        const other = new FakePage();
+        assert.equal((await startImagesMain(asPage(other), id + 1, null)).ok, false); // so para ela ser vigiada
+        const starting = startImagesMain(asPage(page), id, null);
+        other.emit("did-navigate");
+        await flushPromises();
+        await feed(proc, textures(1));
+        assert.equal(reasonOf(await starting), "ligou");
+
+        const again = startImagesMain(asPage(page), id, null);
+        page.emit("did-navigate");
+        assert.match(reasonOf(await again), /paradas antes de ligar/);
+        assert.deepEqual(commands(proc), [ON, OFF]);
+    });
+
+    test("sem o frame principal: a imagem nem e aberta, e a textura volta na hora ao programa", async t => {
         const { proc, page } = await openImages(t);
         Object.defineProperty(page, "mainFrame", { get() {
             throw new Error("Object has been destroyed");
         } });
+        await feed(proc, image(1, 0));
+        assert.equal(sharedTexture.imported.length, 0);
+        assert.deepEqual(commands(proc), [ON, free(1, 0)]);
+        assert.equal(imagesReportMain().discarded, 1);
+    });
+
+    test("a pagina some no meio do envio: a falha na hora nao escapa", async t => {
+        const { proc, page } = await openImages(t);
+        t.mock.method(sharedTexture, "sendSharedTexture", () => {
+            throw new Error("Render frame was disposed");
+        });
         await feed(proc, image(1, 0));
         page.emit("destroyed");
         assert.deepEqual(sharedTexture.imported.map(x => x.freed), [true]);

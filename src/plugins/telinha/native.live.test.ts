@@ -165,7 +165,7 @@ test("as imagens: para a pagina que pediu, e so ela diz o que recebeu", async t 
     const page = { sender: Object.assign(new EventEmitter(), { mainFrame: {} }) } as any;
     const images = startImages(page, live.id, null);
     await flushPromises();
-    await feed(spawned[0], '{"ev":"textures","set":1,"handles":"8","w":1280,"h":720,"vendor":1,"device":9348}\n{"ev":"image","set":1,"i":0,"n":0,"at":5}\n');
+    await feed(spawned[0], '{"ev":"textures","set":1,"handles":"8","w":1280,"h":720,"vendor":1,"device":9348,"twins":0}\n{"ev":"image","set":1,"i":0,"n":0,"at":5}\n');
     assert.deepEqual(await images, { ok: true, w: 1280, h: 720 });
     const [{ frame, args }] = sharedTexture.sends;
     assert.equal(frame, page.sender.mainFrame);

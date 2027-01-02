@@ -77,6 +77,8 @@ let report = newReport();
 let turn = 0;
 let nextKey = 1;
 const sent = new Map<number, Sent>();
+/** a pagina do ultimo pedido, mesmo enquanto ele ainda confere a placa */
+let asker: WebContents | null = null;
 /** ate quando a ultima travada ja foi contada */
 let stallEnd = 0;
 const watched = new WeakSet<WebContents>();
@@ -90,7 +92,8 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e)).s
  * A placa que o Chromium usa, so quando ha certeza; um texto = por que nao ha. No "basic" o Chromium nao diz qual esta em uso
  * (`active` fica falso em todas) e a primeira da lista e so a primeira do Windows. No "complete" quem responde e o processo da
  * placa: ele marca a que abriu de verdade, e o nome do desenhista (ANGLE) traz o codigo dela, que confere a marca, porque
- * com duas placas da mesma marca ela pode cair na errada.
+ * com duas placas da mesma marca ela pode cair na errada. A lista nao diz se ha duas iguais: ela repete a placa uma vez para cada
+ * monitor virtual. Isso quem diz e o programa (`twins`, em onTextures).
  */
 async function gpuInUse(): Promise<Gpu | string> {
     let info: any;
@@ -104,11 +107,9 @@ async function gpuInUse(): Promise<Gpu | string> {
     } finally {
         clearTimeout(timer);
     }
-    const all: any[] = Array.isArray(info?.gpuDevice) ? info.gpuDevice : [];
-    const active = all.filter(d => d?.active === true);
+    const active: any[] = Array.isArray(info?.gpuDevice) ? info.gpuDevice.filter((d: any) => d?.active === true) : [];
     if (active.length !== 1) return "não há certeza de qual placa de vídeo o Discord usa";
     const { vendorId: vendor, deviceId: device } = active[0];
-    if (all.filter(d => d?.vendorId === vendor && d.deviceId === device).length > 1) return "este PC tem duas placas de vídeo iguais, e não dá para saber qual o Discord usa";
     const drawnBy = /\(0x([0-9a-f]{1,8})\) Direct3D11\b/i.exec(String(info.auxAttributes?.glRenderer ?? ""));
     if (!drawnBy || parseInt(drawnBy[1], 16) !== device) return "o Discord não confirmou qual placa de vídeo usa";
     return { vendor, device };
@@ -164,7 +165,8 @@ function linkTo(id: number): Link | null {
             turnOff("o programa da live fechou");
         }
     });
-    return link = send && { id, send, asking: false, set: null };
+    // nao e ele que esta aberto: o outro, se houver, segue ligado a este modulo e ainda pode mandar imagem
+    return send && (link = { id, send, asking: false, set: null });
 }
 
 /**
@@ -174,6 +176,7 @@ function linkTo(id: number): Link | null {
 export async function startImagesMain(page: WebContents, id: number, pageProblem: unknown): Promise<ImagesStart> {
     cancel("as imagens foram pedidas de novo");
     const mine = turn;
+    asker = page;
     const own = report = newReport();
     stallEnd = 0;
     const no = (reason: string): ImagesStart => {
@@ -221,13 +224,14 @@ function preloadMissing() {
     return `a parte do Telinha que recebe as imagens na página não carregou${typeof why === "string" ? ` (${why})` : ""}`;
 }
 
-function onTextures({ set, handles, w, h, vendor, device }: Textures) {
+function onTextures({ set, handles, w, h, vendor, device, twins }: Textures) {
     link!.asking = false;
     const next: ImageSet | null = HANDLES_RE.test(String(handles)) ? { id: set, w, h, handles: handles.split(",").map(toHandle) } : null;
     link!.set = next ?? { id: set, w, h, handles: [] }; // vale desde ja: e o que o turnOff precisa para mandar desligar
     if (!user) turnOff("ninguém mais quer as imagens");
     else if (!next) turnOff("o programa mandou texturas que não dá para abrir");
     else if (vendor !== user.gpu.vendor || device !== user.gpu.device) turnOff("o programa captura em outra placa de vídeo, não na do Discord");
+    else if (twins !== 0) turnOff(`não há certeza de que o programa e o Discord usam a mesma placa de vídeo (outras iguais: ${twins ?? "?"})`);
     else {
         report.on = true;
         user.settle({ ok: true, w, h });
@@ -253,6 +257,14 @@ function onImage({ set: of, i, n, at }: Image) {
         return;
     }
     const { page } = user;
+    let frame: Electron.WebFrameMain;
+    try {
+        frame = page.mainFrame;
+    } catch { // a pagina esta sumindo: nada foi aberto nem mandado, e o aviso dela nunca viria
+        report.discarded++;
+        giveBack(set, i);
+        return;
+    }
     const key = nextKey++;
     const size = { width: set.w, height: set.h };
     let tex: Electron.SharedTextureImported;
@@ -268,15 +280,15 @@ function onImage({ set: of, i, n, at }: Image) {
     }
     const s: Sent = { tex, page, set, i, at: performance.now(), report, held: true, settled: false, arrived: false };
     sent.set(key, s);
-    send(page, tex, key, { n, at }).then(() => onArrived(s), () => { }).then(() => {
+    send(frame, tex, key, { n, at }).then(() => onArrived(s), () => { }).then(() => {
         s.settled = true;
         letGo(s);
     });
 }
 
-/** async: uma pagina que sumiu faz o `mainFrame` ou o Electron lancar na hora, e aqui isso e so mais uma que nao chegou. */
-async function send(page: WebContents, tex: Electron.SharedTextureImported, key: number, image: { n: number; at: number; }) {
-    await sharedTexture.sendSharedTexture({ frame: page.mainFrame, importedSharedTexture: tex }, key, Date.now(), image);
+/** async: se o Electron lancar na hora, e so mais uma que nao chegou. */
+async function send(frame: Electron.WebFrameMain, tex: Electron.SharedTextureImported, key: number, image: { n: number; at: number; }) {
+    await sharedTexture.sendSharedTexture({ frame, importedSharedTexture: tex }, key, Date.now(), image);
 }
 
 /**
@@ -340,7 +352,7 @@ function watchPage(page: WebContents) {
  * tinha recebido sai agora; o que ainda viajava pode cair na fila da pagina nova, cujo preload o devolve, e por isso espera.
  */
 function onPageGone(page: WebContents, dead: boolean) {
-    if (!user || user.page === page) cancel("a página do Discord recarregou ou fechou");
+    if (page === asker) cancel("a página do Discord recarregou ou fechou");
     const hers = [...sent].filter(([, s]) => s.page === page);
     for (const [key, s] of hers) if (dead || s.arrived) drop(key, s);
     if (!dead && hers.length) setTimeout(() => hers.forEach(([key, s]) => drop(key, s)), RELOAD_GRACE_MS).unref?.();

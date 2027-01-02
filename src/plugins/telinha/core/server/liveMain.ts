@@ -333,7 +333,9 @@ function commandLine(c: LiveCommand): string | null {
 export function sendLiveMain(id: number, cmd: LiveCommand): boolean {
     const line = commandLine(cmd);
     // sem o servidor nao ha codificador nem conexao: so "stop" vale
-    return !!line && current?.id === id && !current.ended && (current.server || cmd.cmd === "stop") && writeLine(current, line);
+    if (!line || current?.id !== id || current.ended || !(current.server || cmd.cmd === "stop")) return false;
+    if (cmd.cmd === "stop") closeImages(current); // assim que le o "stop", ele fecha os handles
+    return writeLine(current, line);
 }
 
 /** Encerra o programa (`id` omitido = qualquer um, mesmo ainda abrindo). Seguro de chamar a qualquer momento. */
