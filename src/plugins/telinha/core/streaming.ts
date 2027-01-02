@@ -758,6 +758,10 @@ async function startServerLive(source: CaptureSource, kind: "screen" | "window",
             },
             reply,
             remove: removeFrom,
+            images(even) {
+                if (rt.local?.server) useProgramImages(rt.local, even);
+            },
+            direct: sendDirectFromServer,
             ended(reason, text) {
                 stopStreaming(reason);
                 setLastError(text ?? captureEndedText(kind)?.message ?? CAPTURE_ENDED_TEXT);
@@ -806,7 +810,7 @@ function startExtras(local: LocalCapture, video: MediaStreamTrack) {
         }
     });
     local.autoQuality = quality.state;
-    local.captureWarning = null;
+    if (!local.server) local.captureWarning = null;
     extras = { local, quality, monitor: monitorCapture(local, video), size: captureSizeOf(local), source: sourceSizeOf(local), resizedAt: -Infinity };
 }
 
@@ -815,7 +819,8 @@ function monitorCapture(local: LocalCapture, track: MediaStreamTrack): CaptureMo
         track,
         kind: local.info.kind,
         onWarning: message => {
-            if (rt.local !== local) return;
+            // pelo servidor, o aviso da barra e o do programa (server/live.ts → warn)
+            if (rt.local !== local || local.server) return;
             local.captureWarning = message;
             publish();
         }
@@ -922,6 +927,29 @@ function swapVideo(local: LocalCapture, from: MediaStreamTrack, to: MediaStreamT
     local.stream.addTrack(to);
 }
 
+/**
+ * Live pelo servidor com gente que nao coube nele (server/live.ts → goDirect): a imagem do programa vira a captura dos envios
+ * diretos, com a qualidade automatica e os vigias de sempre. Outra faixa no meio = a anterior parou, e ela entra nos mesmos
+ * envios. null = ninguem mais recebe direto.
+ */
+function useProgramImages(local: LocalCapture, even: EvenTrack | null) {
+    const before = local.even;
+    local.even = even;
+    if (!even) {
+        stopExtras(local);
+        local.stream = local.server!.sound;
+        local.autoQuality = null;
+    } else if (before) {
+        swapVideo(local, before.track, even.track, "imagem do programa", "imagem nova do programa");
+        if (extras?.local !== local) return;
+        extras.monitor?.stop();
+        extras.monitor = monitorCapture(local, even.track);
+    } else {
+        local.stream = new MediaStream([even.track, ...local.stream.getAudioTracks()]);
+        startExtras(local, even.track);
+    }
+}
+
 function stopExtras(local: LocalCapture) {
     if (extras?.local !== local) return;
     extras.quality.dispose();
@@ -957,11 +985,13 @@ function stopCapture(local: LocalCapture, reason: string) {
     local.server?.stop();
     const viewers = [...local.viewers];
     local.viewers.clear();
+    const streams = new Map(viewers.map(v => [v, streamFor(v, local)]));
     for (const v of viewers) sends.delete(v);
     const healthy = viewers.filter(v => !contained(v));
-    if (rt.room && healthy.length && hasTracks(local.stream)) {
+    for (const stream of new Set(healthy.map(v => streams.get(v)!))) {
+        if (!rt.room || !hasTracks(stream)) continue;
         try {
-            rt.room.removeStream(local.stream, { target: healthy });
+            rt.room.removeStream(stream, { target: healthy.filter(v => streams.get(v) === stream) });
         } catch (e) {
             log.warn("Falha ao remover o stream dos espectadores: " + errorText(e));
         }
@@ -1415,9 +1445,9 @@ function silenceStuck(peerId: PeerId, local: LocalCapture) {
 }
 
 /** Tira o stream de um peer cujo addStream terminou depois de ele ter deixado de ser espectador. */
-function retract(room: Room, local: LocalCapture, peerId: PeerId) {
+function retract(room: Room, stream: MediaStream, peerId: PeerId) {
     if (contained(peerId)) return;
-    takeStream(room, local.stream, peerId);
+    takeStream(room, stream, peerId);
     log.info(`Envio para ${peerLabel(peerId)} desfeito (ele deixou de ser espectador enquanto a mídia era preparada)`);
 }
 
@@ -1700,10 +1730,13 @@ function sendDirect(peerId: PeerId, local: LocalCapture, room: Room, entry: Peer
 
     // o addStream e assincrono: se o peer for expulso/parar no meio, o removeStream de removeFrom chega antes
     // das faixas; ao terminar, confere de novo e tira o que chegou atrasado
-    Promise.all(room.addStream(local.stream, { target: peerId, metadata: { kind: STREAM_KIND_SCREEN } }))
+    const { stream } = local;
+    // ou saiu e voltou, e agora recebe do servidor
+    const gone = () => rt.local !== local || !local.viewers.has(peerId) || streamFor(peerId, local) !== stream;
+    Promise.all(room.addStream(stream, { target: peerId, metadata: { kind: STREAM_KIND_SCREEN } }))
         .then(() => {
-            if (rt.local !== local || !local.viewers.has(peerId)) {
-                retract(room, local, peerId);
+            if (gone()) {
+                retract(room, stream, peerId);
                 return;
             }
             if (sends.get(peerId) !== send) return;
@@ -1715,16 +1748,34 @@ function sendDirect(peerId: PeerId, local: LocalCapture, room: Room, entry: Peer
         })
         .catch(e => {
             log.error(`Falha ao enviar o stream para ${peerLabel(peerId)}: ${errorText(e)}`);
-            if (rt.local !== local || !local.viewers.has(peerId)) {
-                retract(room, local, peerId);
+            if (gone()) {
+                retract(room, stream, peerId);
                 return;
             }
             if (sends.get(peerId) === send && local.viewers.delete(peerId)) {
                 sends.delete(peerId);
                 qualityOf(local)?.removeViewer(peerId);
+                local.server?.dropViewer(peerId);
                 publish();
             }
         });
+}
+
+/** O servidor da live nao coube mais este espectador (server/live.ts → goDirect): o mesmo envio de uma live direta. */
+function sendDirectFromServer(peerId: PeerId) {
+    const { local, room } = rt;
+    const entry = rt.peers.get(peerId);
+    if (!local?.server || !room || !entry) return;
+    // o som avulso sai antes: a mesma faixa nao entra duas vezes na conexao
+    if (hasTracks(local.server.sound)) takeStream(room, local.server.sound, peerId);
+    sendDirect(peerId, local, room, entry);
+    // recusado (ja respondido), ou esperando a sonda da placa: o pedido volta do comeco (waitForProbe → sendTo)
+    if (!sends.has(peerId)) removeFrom(peerId, "não dá para mandar direto deste PC agora");
+}
+
+/** O que vai pela conexao direta para este espectador: imagem e som, ou so o som para quem recebe a imagem do servidor. */
+function streamFor(peerId: PeerId, local: LocalCapture): MediaStream {
+    return local.server && !sends.has(peerId) ? local.server.sound : local.stream;
 }
 
 /** Falso so na live pelo servidor sem som: nada dela vai pela conexao direta. */
@@ -1742,6 +1793,8 @@ function takeStream(room: Room, stream: MediaStream, peerId: PeerId) {
 
 function removeFrom(peerId: PeerId, reason: string) {
     const { local, room } = rt;
+    // antes do dropViewer: o ultimo que recebia direto desliga as imagens, e com elas o local.stream
+    const stream = local && streamFor(peerId, local);
     sends.delete(peerId);
     if (!local?.viewers.delete(peerId)) return;
     qualityOf(local)?.removeViewer(peerId);
@@ -1749,7 +1802,7 @@ function removeFrom(peerId: PeerId, reason: string) {
     if (contained(peerId)) {
         // envio travado: o removeStream travaria o Discord; so o audio para
         silenceStuck(peerId, local);
-    } else if (room && hasTracks(local.stream)) takeStream(room, local.stream, peerId);
+    } else if (room && hasTracks(stream!)) takeStream(room, stream!, peerId);
     log.info(`${peerLabel(peerId)} deixou de receber a transmissão (${reason})`);
     publish();
 }

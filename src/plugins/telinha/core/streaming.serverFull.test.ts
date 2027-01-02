@@ -1,0 +1,634 @@
+/*
+ * Telinha, transmissão de tela P2P dentro do Discord
+ * Copyright (c) 2026 Humberto Fernandes
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// O servidor da live lotou (core/server/live.ts → goDirect + core/streaming.ts → useProgramImages/sendDirectFromServer): com a
+// "Captura pelo programa do Telinha", quem nao coube recebe direto deste PC, com a imagem do mesmo programa, sem erro nem aviso;
+// desligada, tudo como na 0.4.20. O nucleo de verdade, com o programa, o servidor, a ponte das imagens e o gerador de mentira.
+// O que quem assiste faz quando o video passa a vir direto: viewing.server.test.ts.
+// Rodar:  pnpm test:file src/plugins/telinha/core/streaming.serverFull.test.ts  (todos: pnpm test:unit)
+
+import "@test/fakes/dom";
+import "@test/helpers/test-server-build";
+
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, test, type TestContext } from "node:test";
+
+import { getLocalPreviewStream } from "@plugins/telinha/actions";
+import { setServerLinkOpener } from "@plugins/telinha/core/server/availability";
+import { openTunnelLink } from "@plugins/telinha/core/server/link";
+import type { ImagesReport, ImagesStart, PageImages } from "@plugins/telinha/core/server/types";
+import { ACTION_SERVER, buildHello, PROTOCOL_VERSION } from "@plugins/telinha/protocol";
+import { getState } from "@plugins/telinha/store";
+import type { StreamOptions } from "@plugins/telinha/types";
+import { installWebAudio } from "@test/fakes/audio";
+import { pluginSettings } from "@test/fakes/vencord";
+import { type FakeMediaStream, FakeMediaStreamTrack, type FakeRTCPeerConnection } from "@test/fakes/webrtc";
+import { FakeProgram, FakeServer, ready, routes, stats, TOKEN } from "@test/helpers/server-live";
+import {
+    canvas2d, createRig, destroyRig, enterCall, leaveCall, logMark, media, removalsFrom, repliesTo, screenOptions, seconds, setMembers, type StreamingRig, streamsTo, turns, videoSenderOf
+} from "@test/helpers/wpb-streaming";
+
+import { setH264HwProbing } from "./codec";
+import { getPc, rt } from "./context";
+import { programCaptureProblem, resetProgramCaptureForTests } from "./programCapture";
+import { resetProgramTrackForTests } from "./programTrack";
+import { resetScreenAudioChromiumForTests } from "./screenAudioChromium";
+import { kickViewer, startStreaming, stopStreaming } from "./streaming";
+
+const FULL_TEXT = "ficou de fora: o servidor da live está cheio.";
+const page = globalThis as { TelinhaImages?: PageImages; MediaStreamTrackGenerator?: unknown; };
+
+/** As imagens do programa ate a pagina: o preload, os natives e o gerador. */
+class FakeImages {
+    /** o programa de cada pedido para ligar, e quantas vezes pararam */
+    readonly starts: number[] = [];
+    stops = 0;
+    readonly tracks: FakeMediaStreamTrack[] = [];
+    answer: () => Promise<ImagesStart> = async () => ({ ok: true, w: 1920, h: 1080 });
+    report: ImagesReport = { on: true, reason: null, received: 0, delivered: 0, late: 0, discarded: 0, worstMs: 0, stalls: 0 };
+    private take: Parameters<PageImages["receive"]>[0] = null;
+
+    install() {
+        const { tracks } = this;
+        page.TelinhaImages = { problem: null, receive: take => void (this.take = take) };
+        page.MediaStreamTrackGenerator = class extends FakeMediaStreamTrack {
+            readonly writable = { getWriter: () => ({ write: async () => { }, close: async () => { } }) };
+            constructor() {
+                super("video");
+                tracks.push(this);
+            }
+        };
+    }
+
+    natives() {
+        return {
+            startImages: (id: number) => {
+                this.starts.push(id);
+                return this.answer();
+            },
+            stopImages: async () => void this.stops++,
+            imagesReport: async () => this.report
+        };
+    }
+
+    frame() {
+        this.take?.({ codedWidth: 1920, codedHeight: 1080, close() { } } as VideoFrame, { n: 1, at: 1 });
+    }
+
+    /** para sozinha: o proximo relogio ve */
+    fall() {
+        this.report = { ...this.report, on: false, reason: "a placa de vídeo reiniciou" };
+    }
+
+    /** A resposta do pedido de ligar fica esperando `release`. */
+    hold() {
+        let release!: (result?: ImagesStart) => void;
+        const held = new Promise<ImagesStart>(resolve => {
+            release = (result = { ok: true, w: 1920, h: 1080 }) => resolve(result);
+        });
+        this.answer = () => held;
+        return release;
+    }
+}
+
+describe("o servidor da live lotou", () => {
+    let rig: StreamingRig;
+    let program: FakeProgram;
+    let server: FakeServer;
+    let images: FakeImages;
+    let audio: ReturnType<typeof installWebAudio>;
+    let since: () => string[];
+    /** faixas que entrariam duas vezes na mesma conexao: a de verdade lanca InvalidAccessError */
+    let doubled: string[];
+    let lastN: number;
+
+    const peers = ["peerA", "peerB", "peerC"];
+    const idOf = (peerId: string) => String(810_000_000_000_000_000n + BigInt(peers.indexOf(peerId)));
+    const local = () => rt.local!;
+    const live = () => local().server!.live;
+    const invites = (peerId: string) => repliesTo(rig.room, peerId).filter(m => m.op === "server").length;
+    const serverReplies = (peerId: string) => rig.room.sentOn(ACTION_SERVER, peerId).map(m => m.data as { op: string; n: number; });
+    const askedFor = (op: string, peerId: string) => server.asked.filter(r => r.op === op && r.amigo === peerId).length;
+    const kinds = (peerId: string) => streamsTo(rig.room, peerId).map(c => [(c.metadata as { kind: string; }).kind.replace("telinha-", ""), c.stream.getTracks().map(t => t.kind).sort().join("+")].join(": "));
+    const sentTracks = (peerId: string) => getPc(peerId)!.getSenders().flatMap(s => s.track ?? []);
+    const callsOf = (name: string) => rig.native.calls.filter(c => c.name === name);
+
+    /** Um segundo por vez, com uma imagem nova em cada um, como o programa manda. */
+    async function playing(n = 1) {
+        for (let i = 0; i < n; i++) {
+            images.frame();
+            await seconds(rig);
+        }
+    }
+
+    function offer(peerId: string, n: number) {
+        rig.room.receive(ACTION_SERVER, { op: "offer", live: live(), n, sdp: `oferta ${n}` }, peerId);
+    }
+
+    /** O amigo pede para assistir e manda a oferta, como a 0.4.20 (duas no mesmo segundo nao passam: wire.ts). */
+    async function watch(peerId: string, n = ++lastN) {
+        await playing();
+        rig.room.receive("watch", { op: "start" }, peerId);
+        offer(peerId, n);
+        await turns();
+    }
+
+    /** No ar, com os amigos na sala e o servidor cheio. */
+    async function onAir(opts: Partial<StreamOptions> = {}) {
+        await startStreaming(screenOptions({ via: "server", ...opts }));
+        for (const [i, peerId] of peers.entries()) {
+            const username = ["Bia", "Caio", "Duda"][i];
+            await rig.room.connectPeer(peerId, { hello: buildHello(idOf(peerId), username) });
+            rig.room.receive("presence", { v: PROTOCOL_VERSION, discordUserId: idOf(peerId), username, streaming: false, caps: { h264HwDecode: true, hwDecode: { v: 1, h265: true }, server: 1 } }, peerId);
+        }
+        server.refuse = { entrar: "cheio" };
+    }
+
+    beforeEach(async t => {
+        (t as TestContext).mock.getter(navigator, "userAgent", () => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) discord/1.0");
+        setServerLinkOpener(openTunnelLink);
+        pluginSettings.load({ codec: "vp9", requireVerifiedIdentity: false, liveServer: true, liveServerAddress: `http://127.0.0.1:8787#${TOKEN}`, programCapture: true });
+        rig = createRig();
+        audio = installWebAudio();
+        resetScreenAudioChromiumForTests();
+        images = new FakeImages();
+        images.install();
+        program = new FakeProgram();
+        program.opening = [ready({ gpu: "NVIDIA GeForce RTX 3070" }), routes];
+        server = new FakeServer();
+        Object.assign(rig.native.telinha, program.natives(), images.natives(), {
+            liveServerCall: (port: number, token: string, body: string) => server.call(port, token, body),
+            startScreenAudio: async () => ({ ok: true, id: 8, sampleRate: 48000, channels: 2 }),
+            readScreenAudio: () => new Promise(() => { })
+        });
+        since = logMark();
+        await enterCall(rig, peers.map(idOf));
+        doubled = [];
+        lastN = 0;
+        const addStream = rig.room.addStream.bind(rig.room);
+        rig.room.addStream = (stream, opts) => {
+            const held = sentTracks(opts!.target as string);
+            doubled.push(...stream.getTracks().filter(t => held.includes(t)).map(t => t.kind));
+            return addStream(stream, opts);
+        };
+    });
+
+    afterEach(async () => {
+        setH264HwProbing(false);
+        await destroyRig(rig);
+        resetProgramTrackForTests();
+        resetProgramCaptureForTests();
+        setServerLinkOpener(null);
+        audio.restore();
+        delete page.TelinhaImages;
+        delete page.MediaStreamTrackGenerator;
+        pluginSettings.reset();
+        assert.deepEqual(doubled, [], "a mesma faixa nunca entra duas vezes na conexao");
+    });
+
+    // #region a opcao
+
+    test("desligada: cheio e o erro de sempre, e o programa abre com os argumentos de sempre", async () => {
+        pluginSettings.set("programCapture", false);
+        await onAir({ withAudio: true });
+        await watch("peerA");
+        assert.deepEqual(program.started, [{ source: "screen:0:0", maxHeight: 1080, fps: 60, kbps: 12_000 }]);
+        assert.deepEqual(repliesTo(rig.room, "peerA"), [{ op: "server", live: live(), audio: true }]);
+        assert.deepEqual(serverReplies("peerA"), [{ op: "error", live: live(), n: 1, reason: "full" }]);
+        assert.equal(rt.lastError, `Bia ${FULL_TEXT}`);
+        assert.deepEqual([kinds("peerA"), removalsFrom(rig.room, "peerA").length], [["audio: audio"], 1]);
+        assert.deepEqual([...local().viewers], []);
+        assert.deepEqual([images.starts, images.stops, callsOf("imagesReport").length], [[], 0, 0]);
+        assert.ok(!since().some(l => l.startsWith("Captura pelo programa")), "nem linha nova no log");
+    });
+
+    test("ligada mas sem servir neste PC: igual, com o motivo no log", async () => {
+        page.TelinhaImages!.problem = "sem sharedTexture";
+        await onAir();
+        await watch("peerA");
+        assert.ok(!("images" in program.started[0]));
+        assert.equal(serverReplies("peerA")[0].op, "error");
+        assert.ok(since().includes("Captura pelo programa: não serve (sem sharedTexture)"), since().join("\n"));
+    });
+
+    test("o programa abriu na placa AMD: as imagens nunca ligam, e a proxima live nem pede", async () => {
+        program.opening = [ready({ gpu: "AMD Radeon RX 9070 XT" }), routes];
+        await onAir();
+        await watch("peerA");
+        assert.deepEqual([program.started[0].images, serverReplies("peerA")[0].op, images.starts.length], [true, "error", 0]);
+        stopStreaming();
+        await startStreaming(screenOptions({ via: "server" }));
+        assert.ok(!("images" in program.started[1]));
+    });
+
+    test("a live direta ainda nao usa nada disto", async () => {
+        await startStreaming(screenOptions());
+        assert.equal(rig.rtc.mediaDevices.displayMediaCalls.length, 1);
+        assert.deepEqual([program.started, images.starts], [[], []]);
+    });
+
+    // #endregion
+    // #region entrar
+
+    for (const motivo of ["cheio", "semBanda"]) {
+        test(`${motivo}: o som avulso sai, e video e som vao juntos direto daqui, sem erro nem aviso`, async () => {
+            await onAir({ withAudio: true });
+            server.refuse = { entrar: motivo };
+            await watch("peerA");
+
+            assert.deepEqual(program.started, [{ source: "screen:0:0", maxHeight: 1080, fps: 60, kbps: 12_000, images: true }]);
+            assert.deepEqual(images.starts, [5]);
+            assert.deepEqual(kinds("peerA"), ["audio: audio", "screen: audio+video"]);
+            assert.deepEqual(removalsFrom(rig.room, "peerA").map(r => r.stream.getTracks().map(t => t.kind)), [["audio"]]);
+            assert.ok(sentTracks("peerA").includes(images.tracks[0]), "a imagem e a do programa");
+            assert.deepEqual([serverReplies("peerA"), rt.lastError], [[], null]);
+            assert.deepEqual([...local().viewers], ["peerA"]);
+            assert.ok(since().includes("O servidor da live está cheio: Bia (peerA) vai receber direto deste PC"), since().join("\n"));
+            // a unica captura e a do programa, e ele so recebeu o "connect": nenhum pedido que mexa na taxa do servidor
+            assert.equal(rig.rtc.mediaDevices.displayMediaCalls.length, 0);
+            assert.deepEqual(program.sent.map(c => c.cmd), ["connect"]);
+        });
+    }
+
+    test("quem coube continua no servidor", async () => {
+        await onAir();
+        server.refuse = {};
+        await watch("peerA");
+        server.refuse = { entrar: "cheio" };
+        await watch("peerB");
+        assert.deepEqual([kinds("peerA"), kinds("peerB")], [[], ["screen: video"]]);
+        assert.equal(serverReplies("peerA")[0].op, "answer");
+        assert.equal(askedFor("tirar", "peerA"), 0);
+    });
+
+    test("o som avulso ainda estava entrando: espera ele entrar para tirar", async () => {
+        await onAir({ withAudio: true });
+        rig.room.addStreamMode = "manual";
+        await watch("peerA");
+        assert.deepEqual([kinds("peerA"), removalsFrom(rig.room, "peerA").length], [["audio: audio"], 0]);
+        rig.room.settleStreams();
+        await turns();
+        assert.deepEqual([kinds("peerA").length, removalsFrom(rig.room, "peerA").length], [2, 1]);
+        rig.room.settleStreams();
+    });
+
+    test("quem chega enquanto as imagens ligam espera a mesma ligacao, chamado de novo para nao desistir; depois, entra na hora", async () => {
+        await onAir();
+        const release = images.hold();
+        await watch("peerA");
+        await watch("peerB");
+        // "a live vai pelo servidor" de novo: a 0.4.20 recomeca os 20 s de espera, com outra oferta
+        assert.deepEqual([invites("peerA"), invites("peerB")], [2, 2]);
+        offer("peerA", 2);
+        await seconds(rig, 7);
+        assert.deepEqual([streamsTo(rig.room, "peerA").length, serverReplies("peerA").length, askedFor("entrar", "peerA")], [0, 0, 1]);
+        release();
+        await turns();
+        await watch("peerC");
+        assert.deepEqual(peers.map(p => kinds(p)), [["screen: video"], ["screen: video"], ["screen: video"]]);
+        assert.deepEqual([images.starts.length, invites("peerC")], [1, 1]);
+    });
+
+    test("saiu enquanto elas ligavam, com outro esperando: nada vai para ele", async () => {
+        await onAir();
+        const release = images.hold();
+        await watch("peerA");
+        await watch("peerB");
+        rig.room.receive("watch", { op: "stop" }, "peerA");
+        release();
+        await turns();
+        assert.deepEqual([kinds("peerA"), kinds("peerB"), [...local().viewers]], [[], ["screen: video"], ["peerB"]]);
+    });
+
+    test("oferta e pedido repetidos de quem ja e direto: ignorados, sem recusa", async () => {
+        await onAir();
+        await watch("peerA");
+        const before = repliesTo(rig.room, "peerA").length;
+        await watch("peerA", 2);
+        offer("peerA", 3);
+        await turns();
+        assert.deepEqual([askedFor("entrar", "peerA"), serverReplies("peerA").length, repliesTo(rig.room, "peerA").length, streamsTo(rig.room, "peerA").length], [1, 0, before, 1]);
+    });
+
+    test("o servidor responde tarde a uma oferta de antes: a recusa e calada, e a vaga que ela pegou la fica livre", async () => {
+        await onAir();
+        const call = server.call.bind(server);
+        const late: (() => void)[] = [];
+        server.call = async (port, token, body) => {
+            const op = JSON.parse(body);
+            if (op.op === "entrar" && op.oferta !== "oferta 3") await new Promise<void>(resolve => void late.push(resolve));
+            return call(port, token, body);
+        };
+        for (const n of [1, 2, 3]) await watch("peerA", n);
+        assert.deepEqual(kinds("peerA"), ["screen: video"]);
+
+        late[0]();
+        await turns();
+        assert.deepEqual([askedFor("entrar", "peerA"), askedFor("tirar", "peerA")], [2, 0]);
+        server.refuse = {};
+        late[1]();
+        await turns();
+        assert.deepEqual([askedFor("entrar", "peerA"), askedFor("tirar", "peerA")], [3, 1]);
+        assert.deepEqual(serverReplies("peerA"), []);
+        assert.ok(local().viewers.has("peerA"));
+    });
+
+    test("sem formato para mandar direto a ele: a recusa de uma live direta", async () => {
+        await onAir({ withAudio: true });
+        pluginSettings.set("codec", "auto");
+        await watch("peerA");
+        assert.deepEqual(repliesTo(rig.room, "peerA").at(-1), { op: "denied", reason: "nogpu" });
+        assert.match(rt.lastError!, /^Bia ficou de fora da live: /);
+        assert.deepEqual([kinds("peerA"), local().viewers.size, sentTracks("peerA").length], [["audio: audio"], 0, 0]);
+        assert.equal(images.stops, 1);
+    });
+
+    test("com a placa sendo testada, o pedido volta do comeco quando a sonda acaba: o servidor primeiro", async () => {
+        await onAir();
+        pluginSettings.set("codec", "auto");
+        setH264HwProbing(true);
+        await watch("peerA");
+        assert.deepEqual([kinds("peerA"), repliesTo(rig.room, "peerA").filter(m => m.op === "denied")], [[], []]);
+        server.refuse = {};
+        setH264HwProbing(false);
+        await seconds(rig, 2);
+        offer("peerA", 2);
+        await turns();
+        assert.equal(serverReplies("peerA").at(-1)?.op, "answer");
+    });
+
+    test("a midia nao entra na conexao dele: sai da live, e as imagens desligam", async () => {
+        await onAir();
+        rig.room.addStreamMode = "reject";
+        await watch("peerA");
+        assert.deepEqual([local().viewers.size, images.stops, askedFor("tirar", "peerA")], [0, 1, 1]);
+    });
+
+    // #endregion
+    // #region no ar
+
+    test("a qualidade automatica e os vigias valem enquanto alguem recebe direto; a barra e a previa nao mudam", async () => {
+        await onAir();
+        program.say(...Array.from({ length: 10 }, () => stats({ encoded: 30 })));
+        await turns();
+        const warning = getState().local!.captureWarning;
+        assert.match(warning!, /^A live está saindo a 30 de 60 quadros por segundo/);
+        const written: unknown[] = [];
+        Object.defineProperty(local(), "captureWarning", { get: () => warning, set: v => void written.push(v) });
+        const preview = getLocalPreviewStream();
+        assert.equal(getState().local!.autoQuality, null);
+
+        await watch("peerA");
+        assert.notEqual(getState().local!.autoQuality, null);
+        assert.ok(getLocalPreviewStream() === preview);
+        // imagem preta: numa live direta, o monitor escreveria o aviso dele por cima
+        const monitored = media.played.at(-1)!;
+        assert.ok((monitored.srcObject as MediaStream).getTracks().includes(images.tracks[0] as unknown as MediaStreamTrack));
+        media.setFrame(monitored, { width: 64, height: 36 });
+        canvas2d.pixels = (w, h) => new Uint8ClampedArray(w * h * 4);
+        await playing(5);
+        canvas2d.pixels = null;
+        assert.deepEqual(written, [], "o aviso da barra continua o do programa");
+        assert.equal(getState().local!.qualityLock, "Para mudar, pare e transmita de novo.");
+
+        kickViewer("peerA");
+        await turns();
+        assert.equal(getState().local!.autoQuality, null);
+        assert.ok(monitored.srcObject === null, "o vigia parou");
+        assert.ok(getLocalPreviewStream() === preview);
+    });
+
+    test("expulsar, sair, sair da sala e sair da call: o stream certo sai dele, e so o ultimo desliga as imagens", async () => {
+        await onAir({ withAudio: true });
+        server.refuse = {};
+        await watch("peerC");
+        server.refuse = { entrar: "cheio" };
+        await watch("peerB");
+        const ways: [string, () => void][] = [
+            ["expulso", () => kickViewer("peerA")],
+            ["parou", () => rig.room.receive("watch", { op: "stop" }, "peerA")],
+            ["saiu da call", () => setMembers(rig, peers.slice(1).map(idOf))]
+        ];
+        for (const [name, leave] of ways) {
+            await watch("peerA");
+            assert.equal(kinds("peerA").at(-1), "screen: audio+video", name);
+            leave();
+            await turns();
+            assert.deepEqual(sentTracks("peerA").length, 0, name);
+            assert.deepEqual([local().viewers.has("peerA"), images.stops], [false, 0], name);
+            rt.blocked.clear();
+            setMembers(rig, peers.map(idOf));
+        }
+        assert.equal(askedFor("tirar", "peerA"), 3);
+
+        // quem esta no servidor so tem o som daqui: sai ele, e volta com ele
+        rig.room.receive("watch", { op: "stop" }, "peerC");
+        assert.equal(sentTracks("peerC").length, 0);
+        server.refuse = {};
+        await watch("peerC");
+
+        rig.room.disconnectPeer("peerB");
+        await turns();
+        assert.equal(images.stops, 1);
+        assert.ok(images.tracks[0].readyState === "ended");
+        assert.deepEqual(sentTracks("peerC").map(t => t.kind), ["audio"], "o som dele nao para com as imagens");
+        await playing(5);
+        assert.deepEqual([images.starts.length, program.stops.length], [1, 0], "desligar nao e cair, e o programa segue");
+    });
+
+    test("quem sai e volta tenta o servidor primeiro; sem ninguem direto, as imagens ligam de novo no proximo", async () => {
+        await onAir({ withAudio: true });
+        await watch("peerA");
+        rig.room.receive("watch", { op: "stop" }, "peerA");
+        await turns();
+        server.refuse = {};
+        await watch("peerA");
+        assert.deepEqual([askedFor("entrar", "peerA"), serverReplies("peerA").at(-1)?.op, kinds("peerA").at(-1)], [2, "answer", "audio: audio"]);
+        server.refuse = { entrar: "cheio" };
+        await watch("peerB");
+        assert.deepEqual([images.starts, images.stops], [[5, 5], 1]);
+        assert.ok(sentTracks("peerB").includes(images.tracks[1]));
+    });
+
+    test("saiu e voltou, e coube no servidor, com o envio direto ainda entrando: o que chega tarde e tirado", async () => {
+        await onAir();
+        await watch("peerB");
+        rig.room.addStreamMode = "manual";
+        await watch("peerA");
+        const sent = streamsTo(rig.room, "peerA")[0].stream;
+        rig.room.receive("watch", { op: "stop" }, "peerA");
+        server.refuse = {};
+        await watch("peerA");
+        const before = removalsFrom(rig.room, "peerA").length;
+        rig.room.settleStreams();
+        await turns();
+        const late = removalsFrom(rig.room, "peerA").slice(before);
+        assert.ok(late.length === 1 && late[0].stream === sent);
+        assert.ok(local().viewers.has("peerA"));
+    });
+
+    test("parar a live: cada um perde o que recebia, e tudo desliga", async () => {
+        await onAir({ withAudio: true });
+        server.refuse = {};
+        await watch("peerA");
+        server.refuse = { entrar: "cheio" };
+        await watch("peerB");
+        stopStreaming();
+        await turns();
+        assert.deepEqual([sentTracks("peerA").length, sentTracks("peerB").length], [0, 0]);
+        assert.deepEqual([images.stops, program.stops], [1, [5]]);
+        await seconds(rig, 5);
+        assert.equal(images.starts.length, 1);
+    });
+
+    // #endregion
+    // #region as imagens nao ligam, ou param
+
+    test("nao ligam: todos os que esperavam recebem o \"cheio\" de hoje, com o n da ultima oferta, e isso vale ate o Discord reiniciar", async () => {
+        await onAir();
+        const release = images.hold();
+        await watch("peerA");
+        await watch("peerB");
+        offer("peerA", 3);
+        release({ ok: false, reason: "sem certeza da placa" });
+        await turns();
+        const full = (n: number) => [{ op: "error", live: live(), n, reason: "full" }];
+        assert.deepEqual([serverReplies("peerA"), serverReplies("peerB")], [full(3), full(2)]);
+        assert.deepEqual([rt.lastError, local().viewers.size], [`Caio ${FULL_TEXT}`, 0]);
+
+        await watch("peerC");
+        assert.deepEqual([serverReplies("peerC"), images.starts.length], [full(3), 1]);
+        stopStreaming();
+        await startStreaming(screenOptions({ via: "server" }));
+        assert.ok(!("images" in program.started[1]));
+        assert.equal(await programCaptureProblem(), "as imagens do programa não ligaram");
+    });
+
+    test("param no meio: ligam de novo uma vez, na mesma conexao; param outra vez logo depois: \"cheio\"", async () => {
+        await onAir({ withAudio: true });
+        await watch("peerA");
+        await playing(2);
+        const sender = videoSenderOf(getPc("peerA") as unknown as FakeRTCPeerConnection)!;
+        images.fall();
+        const release = images.hold();
+        await playing();
+        assert.equal(images.starts.length, 2);
+        // quem chega nesse meio espera junto
+        await watch("peerB");
+        images.report = { ...images.report, on: true };
+        release();
+        await turns();
+        assert.ok(sender.track === images.tracks[1], "a faixa nova entrou no mesmo envio");
+        assert.ok((media.played.at(-1)!.srcObject as MediaStream).getTracks().includes(images.tracks[1] as unknown as MediaStreamTrack), "e o vigia olha para ela");
+        assert.deepEqual([kinds("peerA").length, kinds("peerB"), serverReplies("peerA").length], [2, ["audio: audio", "screen: audio+video"], 0]);
+        assert.ok(images.tracks[1].readyState === "live" && !(local().stream as unknown as FakeMediaStream).getTracks().includes(images.tracks[0]));
+
+        await playing(5);
+        images.fall();
+        await playing();
+        assert.equal(images.starts.length, 2, "nao insiste");
+        assert.deepEqual([serverReplies("peerA").at(-1)?.op, serverReplies("peerB").at(-1)?.op, local().viewers.size], ["error", "error", 0]);
+        assert.deepEqual([sentTracks("peerA").length, getState().local!.autoQuality], [0, null]);
+    });
+
+    test("param de novo mais de 1 minuto depois: outra queda, outra vez", async () => {
+        await onAir();
+        await watch("peerA");
+        for (let falls = 1; falls <= 3; falls++) {
+            images.fall();
+            await playing();
+            images.report = { ...images.report, on: true };
+            assert.equal(images.starts.length, falls + 1);
+            await playing(61);
+        }
+        assert.ok(local().viewers.has("peerA"));
+    });
+
+    test("todos saem, ou a live para, enquanto ligam: desligam ao chegar, e isso nao conta contra o PC", async () => {
+        await onAir();
+        for (const leave of [() => rig.room.receive("watch", { op: "stop" }, "peerA"), () => stopStreaming()]) {
+            const release = images.hold();
+            await watch("peerA");
+            leave();
+            release();
+            await turns();
+            assert.ok(images.tracks.at(-1)!.readyState === "ended");
+            assert.deepEqual([streamsTo(rig.room, "peerA").length, serverReplies("peerA").length], [0, 0]);
+        }
+        assert.equal(await programCaptureProblem(), null);
+    });
+
+    // #endregion
+    // #region o programa reabre
+
+    test("o programa cai enquanto as imagens ligam: quem esperava volta para a fila do servidor, e nada conta contra o PC", async () => {
+        await onAir();
+        const release = images.hold();
+        await watch("peerA");
+        server.refuse = { todos: "fora" };
+        program.die();
+        await turns();
+        release({ ok: false, reason: "o programa da live fechou" });
+        await turns();
+        const before = invites("peerA");
+        server.refuse = {};
+        await seconds(rig, 5);
+        assert.equal(program.started.length, 2);
+        assert.ok(invites("peerA") > before, "chamado de novo");
+        offer("peerA", 2);
+        await turns();
+        assert.deepEqual(serverReplies("peerA").map(m => m.op), ["answer"]);
+        assert.equal(await programCaptureProblem(), null);
+    });
+
+    test("o programa cai com gente direto: a imagem volta com o programa novo, sem chamar ninguem para o servidor", async () => {
+        await onAir();
+        await watch("peerA");
+        const before = invites("peerA");
+        program.die();
+        await playing(5);
+        assert.deepEqual([program.started.length, images.starts], [2, [5, 6]]);
+        assert.ok(sentTracks("peerA").includes(images.tracks[1]));
+        assert.deepEqual([invites("peerA"), serverReplies("peerA").length, streamsTo(rig.room, "peerA").length], [before, 0, 1]);
+    });
+
+    for (const opening of [true, false]) {
+        test(`o pedido ao programa que caiu so responde ${opening ? "com o novo ainda abrindo" : "depois de o novo abrir"}: liga no novo, uma vez`, async () => {
+            await onAir();
+            await watch("peerA");
+            images.fall();
+            const release = images.hold();
+            await playing();
+            const { opening: lines } = program;
+            if (opening) program.opening = [];
+            program.die();
+            await seconds(rig, 5);
+            assert.deepEqual([program.started.length, images.starts], [2, [5, 5]]);
+            images.answer = async () => ({ ok: true, w: 1920, h: 1080 });
+            images.report = { ...images.report, on: true };
+            release({ ok: false, reason: "o programa da live fechou" });
+            await turns();
+            if (opening) {
+                assert.equal(images.starts.length, 2, "o que ainda abre nao recebe o pedido");
+                program.say(...lines!);
+                await turns();
+            }
+            assert.deepEqual(images.starts, [5, 5, 6]);
+            assert.ok(local().viewers.has("peerA") && sentTracks("peerA").includes(images.tracks.at(-1)!));
+            assert.equal(await programCaptureProblem(), null);
+        });
+    }
+
+    // #endregion
+
+    test("sair da call com gente direto: nada fica aberto", async () => {
+        await onAir({ withAudio: true });
+        await watch("peerA");
+        await leaveCall(rig);
+        await turns();
+        assert.deepEqual([rt.local, images.stops, program.stops], [null, 1, [5]]);
+    });
+});

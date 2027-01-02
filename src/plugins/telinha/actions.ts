@@ -200,9 +200,12 @@ export function findPeerByDiscordId(id: string): RemotePeer | undefined {
     return peers.find(p => p.identity === "verified") ?? peers[0];
 }
 
-/** Stream da captura local (previa da sua propria transmissao), ou null se voce nao esta transmitindo. Toque sempre mudo. */
+/**
+ * Stream da captura local (previa da sua propria transmissao), ou null se voce nao esta transmitindo. Toque sempre mudo. Pelo
+ * servidor, so o som: a previa nao aparece e some conforme alguem recebe direto daqui.
+ */
 export function getLocalPreviewStream(): MediaStream | null {
-    return rt.local?.stream ?? null;
+    return rt.local?.server?.sound ?? rt.local?.stream ?? null;
 }
 
 /** Limpa lastError (ex.: quando a UI fecha o aviso). */

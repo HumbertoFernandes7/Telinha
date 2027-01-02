@@ -1078,6 +1078,21 @@ describe("fim", () => {
         assert.deepEqual(watchOps(), ["start", "stop", "start"]);
     });
 
+    test("o servidor lotou e quem transmite manda direto, antes de qualquer resposta: o stream entra, e a espera pelo servidor acaba", async t => {
+        const clock = useFakeClock(t);
+        watch(PEER);
+        serverReply();
+        const pc = await nextOffer(clock, 1);
+        const { stream, fake } = incomingStream();
+        receiveOn(direct, fake, { framesDecoded: 1 });
+        onPeerStream(PEER, stream, { kind: STREAM_KIND_SCREEN });
+        assert.equal(pc.connectionState, "closed");
+        await clock.tickAsync(60_000, 500);
+        const v = await viewerOf(PEER);
+        assert.deepEqual([v?.status, v?.error ?? null, offers().length], ["playing", null, 1]);
+        assert.ok(v!.stream === stream);
+    });
+
     test("quem transmite passa a mandar direto: o stream direto entra e a conexao do servidor fecha", async t => {
         const { clock, pc } = await playing(t);
         const { stream, fake } = incomingStream();

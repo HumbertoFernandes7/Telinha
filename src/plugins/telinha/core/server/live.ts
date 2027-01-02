@@ -17,8 +17,11 @@
 
 import { ScreenAudioHelperError, startScreenAudioCapture } from "@plugins/telinha/core/audio/screenAudio";
 import { type LocalCapture, peerLabel, publish, rt, setLastError } from "@plugins/telinha/core/context";
+import type { EvenTrack } from "@plugins/telinha/core/evenTrack";
 import { errorText, log, logThrottled } from "@plugins/telinha/core/log";
 import { getNative } from "@plugins/telinha/core/nativeApi";
+import { programCaptureProblem, programGpuServes, refuseProgramCapture } from "@plugins/telinha/core/programCapture";
+import { startProgramTrack } from "@plugins/telinha/core/programTrack";
 import { splitQuality } from "@plugins/telinha/core/quality/choice";
 import { onScreenAudioHelperProblem } from "@plugins/telinha/core/screenAudioChromium";
 import { repairOptional } from "@plugins/telinha/core/update";
@@ -93,6 +96,10 @@ export interface ServerLiveHooks {
     reply(peerId: PeerId, message: WatchReplyMessage): void;
     /** tira da live quem nao vai conseguir assistir */
     remove(peerId: PeerId, reason: string): void;
+    /** a imagem do programa para quem vai receber direto: ligou, ou trocou a que parou; null = ninguem mais precisa dela */
+    images(even: EvenTrack | null): void;
+    /** manda direto deste PC a quem nao coube no servidor; `images` ja trouxe a imagem */
+    direct(peerId: PeerId): void;
     /** a live acabou sozinha; `text` null = a janela ou o monitor sumiu */
     ended(reason: string, text: string | null): void;
 }
@@ -124,8 +131,7 @@ class ProgramLive implements ServerLive {
 
     private readonly native = getNative();
     private readonly viewers = new Set<PeerId>();
-    /** so o som (a imagem e do programa) */
-    private readonly stream = new MediaStream();
+    readonly sound = new MediaStream();
     /** o programa de agora; sem id com `running`, ele ainda esta abrindo */
     private id: number | undefined;
     private running = false;
@@ -158,6 +164,18 @@ class ProgramLive implements ServerLive {
     private readonly leaving = new Set<PeerId>();
     /** mandaram a oferta com a live fora do servidor: ganham outro convite a cada tentativa, para nao desistirem */
     private readonly waiting = new Set<PeerId>();
+    /** o som que ainda esta entrando na conexao de cada um */
+    private readonly sending = new Map<PeerId, Promise<void>>();
+
+    /** o programa abre podendo entregar as imagens aos envios diretos (programCapture.ts) */
+    private images = false;
+    /** quem nao coube no servidor e recebe (ou vai receber) direto, com a ultima oferta dele. Os outros de `viewers` recebem do servidor */
+    private readonly direct = new Map<PeerId, { live: string; n: number; }>();
+    /** as imagens ligadas, e a vez em que estao ligando: uma so para todos */
+    private even: EvenTrack | null = null;
+    private turning: Promise<boolean> | null = null;
+    /** performance.now() de quando elas pararam sozinhas por ultimo */
+    private fellAt = -Infinity;
 
     private gpuClass = "";
     private recent: EventOf<"stats">[] = [];
@@ -183,6 +201,9 @@ class ProgramLive implements ServerLive {
         signal.addEventListener("abort", cancel);
         try {
             await this.checkProgram();
+            const problem = await this.orFail(programCaptureProblem());
+            this.images = !problem;
+            if (problem && settings.store.programCapture) log.info(`Captura pelo programa: não serve (${problem})`);
             // o som abre junto com o programa: depois dele, atrasaria a live
             const audio = withAudio ? this.openAudio() : null;
             const ready = await this.launch();
@@ -192,7 +213,7 @@ class ProgramLive implements ServerLive {
 
             this.onAir = true;
             this.hooks.started({
-                stream: this.stream,
+                stream: this.sound,
                 source: { ...source },
                 quality,
                 info: { kind, title: source.name.slice(0, 200), hasAudio: this.hasAudio(), width: ready.w, height: ready.h, fps: ready.fps },
@@ -231,7 +252,7 @@ class ProgramLive implements ServerLive {
         reached?.catch(e => this.fail(e));
         try {
             this.running = true;
-            const started = await this.orFail(this.native.startLive({ source: source.id, maxHeight: resolution, fps, kbps: SERVER_KBPS[quality] }));
+            const started = await this.orFail(this.native.startLive({ source: source.id, maxHeight: resolution, fps, kbps: SERVER_KBPS[quality], ...(this.images ? { images: true } : {}) }));
             if (!started.ok) {
                 log.warn(`Programa da live: ${started.reason}`);
                 throw started.problem === "source" ? new StartError(this.noSourceText(), "source") : new StartError(SERVER_START_ERRORS[started.problem], "program");
@@ -243,6 +264,7 @@ class ProgramLive implements ServerLive {
             const routes = await this.orFail(this.until(() => this.routes));
             lastProgram = `${ready.encoder} em ${ready.gpu}, prioridade ${ready.gpuClass}, ${ready.srcW}x${ready.srcH} → ${ready.w}x${ready.h} @ ${ready.fps} fps`;
             log.info(`Programa da live: ${lastProgram}`);
+            this.images &&= programGpuServes(ready.gpu);
 
             // outro PC pode ter entrado enquanto o programa abria, e o "iniciar" derrubaria a live dele
             await this.orFail<unknown>(reached ?? this.vacate());
@@ -331,7 +353,7 @@ class ProgramLive implements ServerLive {
                 }
             });
             if (this.stopped) track.stop();
-            else this.stream.addTrack(track);
+            else this.sound.addTrack(track);
         } catch (e) {
             log.warn(`${e instanceof Error ? e.message : String(e)} Transmitindo sem áudio.`);
             if (e instanceof ScreenAudioHelperError) void onScreenAudioHelperProblem(e.helperProblem);
@@ -340,7 +362,7 @@ class ProgramLive implements ServerLive {
 
     /** O som que parou (aviso) deixa a faixa no stream, muda. */
     private hasAudio() {
-        return !this.notice && this.stream.getAudioTracks().length > 0;
+        return !this.notice && this.sound.getAudioTracks().length > 0;
     }
 
     // #endregion
@@ -382,7 +404,8 @@ class ProgramLive implements ServerLive {
         }
         this.down = null;
         this.waiting.clear();
-        this.invite(this.viewers);
+        this.invite([...this.viewers].filter(peerId => !this.direct.has(peerId)));
+        if (this.direct.size) void this.feedDirect();
         this.warn();
         log.info(`Live pelo servidor: voltou depois de ${Math.round((performance.now() - since) / 1000)} s`);
     }
@@ -578,6 +601,9 @@ class ProgramLive implements ServerLive {
     private closeProgram() {
         if (!this.running) return;
         this.running = false;
+        // as imagens eram dele
+        this.even?.stop();
+        this.even = null;
         // sem id ele ainda esta abrindo: para o que houver
         this.native.stopLive(this.id).catch(() => { });
         this.id = undefined;
@@ -589,8 +615,9 @@ class ProgramLive implements ServerLive {
         // a reabertura em andamento para aqui
         this.fail(new StartError("a live foi parada"));
         void this.release().catch(() => { }).then(() => this.link.close());
+        this.direct.clear();
         this.closeProgram();
-        for (const t of this.stream.getTracks()) t.stop();
+        for (const t of this.sound.getTracks()) t.stop();
     }
 
     // #endregion
@@ -623,10 +650,10 @@ class ProgramLive implements ServerLive {
 
     private sendAudio(peerId: PeerId) {
         const { room } = rt;
-        Promise.all(room!.addStream(this.stream, { target: peerId, metadata: { kind: STREAM_KIND_AUDIO } })).then(() => {
+        this.sending.set(peerId, Promise.all(room!.addStream(this.sound, { target: peerId, metadata: { kind: STREAM_KIND_AUDIO } })).then(() => {
             // saiu enquanto o som era preparado: o removeStream da saida veio antes dele
-            if (!this.viewers.has(peerId)) room!.removeStream(this.stream, { target: peerId });
-        }).catch(e => log.warn(`Falha ao mandar o som para ${peerLabel(peerId)}: ${errorText(e)}`));
+            if (!this.viewers.has(peerId)) room!.removeStream(this.sound, { target: peerId });
+        }).catch(e => log.warn(`Falha ao mandar o som para ${peerLabel(peerId)}: ${errorText(e)}`)));
     }
 
     private leftOut(peerId: PeerId, why: string) {
@@ -639,6 +666,10 @@ class ProgramLive implements ServerLive {
         this.waiting.delete(peerId);
         this.leaving.add(peerId);
         void this.take(peerId);
+        if (!this.direct.delete(peerId) || this.direct.size) return;
+        this.even?.stop();
+        this.even = null;
+        this.hooks.images(null);
     }
 
     /** Sem resposta, o sinal de vida pede de novo: um expulso nao pode continuar vendo. */
@@ -652,7 +683,10 @@ class ProgramLive implements ServerLive {
     }
 
     onOffer(peerId: PeerId, offer: ServerOffer) {
-        if (this.down !== null) this.waiting.add(peerId);
+        const direct = this.direct.get(peerId);
+        // ele ja vai direto: a oferta nao vai a lugar nenhum
+        if (direct) direct.n = offer.n;
+        else if (this.down !== null) this.waiting.add(peerId);
         else void this.join(peerId, offer);
     }
 
@@ -670,6 +704,13 @@ class ProgramLive implements ServerLive {
         if (this.stopped) return;
         // saiu ou foi expulso enquanto entrava
         if (!this.viewers.has(peerId)) return this.dropViewer(peerId);
+        if (this.direct.has(peerId)) {
+            if (reason) return;
+            // a resposta de uma oferta de antes de ele ir direto: o lugar que ela pegou la fica livre
+            this.leaving.add(peerId);
+            return this.take(peerId);
+        }
+        if (reason === "full" && this.images) return this.goDirect(peerId, { live, n });
         this.answer(peerId, answer);
         if (!reason) return;
         log.warn(`O servidor da live não aceitou ${peerLabel(peerId)} (${reason})`);
@@ -684,6 +725,65 @@ class ProgramLive implements ServerLive {
     private turnAway(peerId: PeerId, reason: "full" | "codec") {
         this.hooks.remove(peerId, "o servidor da live não aceitou");
         this.leftOut(peerId, LEFT_OUT[reason]);
+    }
+
+    /** O servidor lotou: este amigo recebe direto deste PC ate sair, mesmo que abra vaga. Nenhum dos dois lados precisa saber. */
+    private async goDirect(peerId: PeerId, offer: { live: string; n: number; }) {
+        this.direct.set(peerId, offer);
+        log.info(`O servidor da live está cheio: ${peerLabel(peerId)} vai receber direto deste PC`);
+        // ele desiste 20 s depois da oferta (watch.ts), e ligar as imagens pode levar 8: o convite repetido recomeca a conta
+        if (!this.even) this.invite([peerId]);
+        // o som que ainda esta entrando escaparia de quem o tira (hooks.direct)
+        await this.sending.get(peerId);
+        await this.feedDirect();
+        // saiu, ou nao deu
+        if (this.direct.get(peerId) !== offer) return;
+        if (this.even) return this.hooks.direct(peerId);
+        // o programa caiu antes de ele receber qualquer coisa: volta para a fila do servidor (reopen)
+        this.direct.delete(peerId);
+        this.waiting.add(peerId);
+    }
+
+    /** As imagens para quem recebe direto. Se nao ligam, o "cheio" de sempre para todos; reconectando, elas voltam com o programa. */
+    private async feedDirect() {
+        this.turning ??= this.startImages().finally(() => {
+            this.turning = null;
+        });
+        if (await this.turning || this.down !== null) return;
+        for (const [peerId, { live, n }] of [...this.direct]) {
+            this.answer(peerId, { op: "error", live, n, reason: "full" });
+            this.turnAway(peerId, "full");
+        }
+    }
+
+    private async startImages(): Promise<boolean> {
+        const { id } = this;
+        if (this.even || !this.images || id === undefined || this.down !== null) return !!this.even;
+        const even = await startProgramTrack(id);
+        if (this.id !== id) {
+            // o programa fechou enquanto ligava, o que nao diz nada deste PC, e ja pode haver outro
+            even?.stop();
+            return this.startImages();
+        }
+        if (!even) {
+            this.images = false;
+            refuseProgramCapture("as imagens do programa não ligaram");
+        } else if (!this.direct.size) even.stop();
+        else {
+            this.even = even;
+            this.hooks.images(even);
+            even.onFail(() => this.onImagesEnd());
+        }
+        return !!this.even;
+    }
+
+    /** As imagens pararam com o programa no ar: liga de novo uma vez. Parar outra vez logo em seguida e nao ter voltado. */
+    private onImagesEnd() {
+        const now = performance.now();
+        if (now - this.fellAt < CRASH_WINDOW_MS) this.images = false;
+        this.fellAt = now;
+        this.even = null;
+        void this.feedDirect();
     }
 
     // #endregion
