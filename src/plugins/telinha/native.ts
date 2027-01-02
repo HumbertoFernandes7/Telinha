@@ -24,8 +24,9 @@ import { type LiveWeightReport, type LiveWeightStart, readLiveWeightMain, startL
 import { type ScreenAudioChromiumStatus, screenAudioChromiumStatusMain } from "./core/screenAudioChromiumMain";
 import { deviceFitsSource, isValidLoopbackDevice, LOOPBACK_WITHOUT_CHROME } from "./core/screenAudioDevice";
 import { type ScreenAudioFlagStatus, screenAudioFlagStatusMain, setScreenAudioFlagMain } from "./core/screenAudioFlagMain";
+import { imageGotMain, imagesReportMain, startImagesMain, stopImagesMain } from "./core/server/imagesMain";
 import { liveServerCallMain, readLiveMain, sendLiveMain, startLiveMain, stopLiveMain, waitLiveMain } from "./core/server/liveMain";
-import type { LiveCommand, LiveEvent, LiveStart, StartLiveOptions } from "./core/server/types";
+import type { ImagesReport, ImagesStart, LiveCommand, LiveEvent, LiveStart, StartLiveOptions } from "./core/server/types";
 import { getWindowProcessInfo } from "./nativeWindowPid";
 import { RELAY_URLS } from "./protocol";
 
@@ -68,6 +69,8 @@ export interface CaptureReport {
 const SOURCE_ID_RE = /^(screen|window):-?\d{1,20}:-?\d{1,10}(?::s)?$/;
 /** Nome da fonte do PipeWire, que chega sem nome (o PipeWire nao lista nada: a escolha foi no seletor do sistema). */
 const PORTAL_SOURCE_NAME = "Escolhida na janela do sistema";
+/** Janela invisivel do tamanho da tela (o overlay do app da NVIDIA): escolhida por engano, a live vai vazia. */
+const EMPTY_WINDOW_RE = /^NVIDIA GeForce Overlay(?: DT)?$/;
 const PENDING_TTL_MS = 15_000;
 const AUDIO_WAIT_MS = 6_000;
 
@@ -203,7 +206,7 @@ export async function listSources(_: IpcMainInvokeEvent, thumbWidth: number, thu
         // sem nome so passa a fonte unica do PipeWire (Linux); no Windows sao janelas invisiveis
         const portal = process.platform === "linux" && raw.length === 1;
         const sources: NativeSource[] = raw
-            .filter(src => SOURCE_ID_RE.test(src.id) && (src.name || portal))
+            .filter(src => SOURCE_ID_RE.test(src.id) && (src.name || portal) && !EMPTY_WINDOW_RE.test(src.name))
             .map(src => ({
                 id: src.id,
                 name: src.name || PORTAL_SOURCE_NAME,
@@ -434,7 +437,7 @@ export function readLive(_: IpcMainInvokeEvent, id: number, maxWaitMs: number): 
     return readLiveMain(id, maxWaitMs);
 }
 
-/** A espera entre as tentativas de reconectar, com nenhum programa aberto para ler. */
+/** A espera entre as tentativas de reconectar: sem programa aberto, nao ha leitura que sirva de relogio. */
 export function waitLive(_: IpcMainInvokeEvent, ms: number): Promise<void> {
     return waitLiveMain(ms);
 }
@@ -443,14 +446,40 @@ export function sendLive(_: IpcMainInvokeEvent, id: number, cmd: LiveCommand): b
     return sendLiveMain(id, cmd);
 }
 
-/** Sem `id`: para qualquer um, mesmo ainda abrindo. */
-export function stopLive(_: IpcMainInvokeEvent, id?: number): void {
-    stopLiveMain(typeof id === "number" ? id : undefined);
+/** Sem `id`: para qualquer um, mesmo ainda abrindo. Cumpre quando ele saiu. */
+export function stopLive(_: IpcMainInvokeEvent, id?: number): Promise<void> {
+    return stopLiveMain(typeof id === "number" ? id : undefined);
 }
 
 /** So no build de teste: uma mensagem ao servidor da live, pelo tunel em 127.0.0.1. */
 export function liveServerCall(_: IpcMainInvokeEvent, port: number, token: string, body: string): Promise<{ status: number; body: string; }> {
     return liveServerCallMain(port, token, body);
+}
+
+// #endregion
+
+// #region as imagens do telinha-live.exe na pagina (core/server/imagesMain.ts; do outro lado, addon/loader/preload-images.js)
+
+/**
+ * Liga as imagens do programa `id` (aberto com `images`) para a pagina que pediu. `pageProblem`: o que ela ve em
+ * window.TelinhaImages?.problem (null = pronta; undefined = o preload nao carregou). `ok: false` = este PC nao serve, com o
+ * motivo. Depois de ligado, o fim aparece no imagesReport (`on`, `reason`).
+ */
+export function startImages(event: IpcMainInvokeEvent, id: number, pageProblem?: string | null): Promise<ImagesStart> {
+    return startImagesMain(event.sender, id, pageProblem);
+}
+
+export function stopImages(_: IpcMainInvokeEvent): void {
+    stopImagesMain();
+}
+
+export function imagesReport(_: IpcMainInvokeEvent): ImagesReport {
+    return imagesReportMain();
+}
+
+/** So o preload-images.js chama: recebeu a textura `key`, e o que fez dela. */
+export function imageGot(event: IpcMainInvokeEvent, key: number, fate: string): void {
+    imageGotMain(event.sender, key, fate);
 }
 
 // #endregion

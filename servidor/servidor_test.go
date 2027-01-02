@@ -47,6 +47,24 @@ var (
 	}
 )
 
+// noAr é a primeira live no ar, de quem for, ou nil.
+func (s *servidor) noAr() *live {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v := s.todas(); len(v) > 0 {
+		return v[0]
+	}
+	return nil
+}
+
+// noEstado é a primeira live do /estado, ou nil.
+func noEstado(s *servidor) *estadoLive {
+	if v := s.estado().Lives; len(v) > 0 {
+		return &v[0]
+	}
+	return nil
+}
+
 func sobe(t *testing.T, muda func(*config)) (*servidor, string) {
 	t.Helper()
 	c := config{ip: net.IPv4(127, 0, 0, 1).To4(), token: sha256.Sum256([]byte(tokenTeste)), maxEspectadores: 5, totalMbps: 45, liveMbps: 20, modoTeste: true}
@@ -369,10 +387,19 @@ func TestRepassa(t *testing.T) {
 					t.Error(*m)
 				}
 			}
-			// o segundo entrou menos de 1 s depois do primeiro: o pedido dele espera o intervalo
-			espera(t, "quadro completo nos dois", 2*time.Second, func() bool { return min(a.completos.Load(), b.completos.Load()) > 0 })
+			// O quadro completo vai num pacote só, que um PC ocupado pode perder: quem não o viu pede, como o Chromium. Que o
+			// servidor pede sozinho para quem entra, e não esquece o pedido, é com TestEntraNoMeio e TestPLILimitado.
+			espera(t, "quadro completo nos dois", 10*time.Second, func() bool {
+				for _, e := range []*assistente{a, b} {
+					if e.completos.Load() == 0 {
+						e.manda(t, &rtcp.PictureLossIndication{MediaSSRC: e.ssrc.Load()})
+					}
+				}
+				time.Sleep(200 * time.Millisecond)
+				return min(a.completos.Load(), b.completos.Load()) > 0
+			})
 			espera(t, "estado com os dois medidos", 5*time.Second, func() bool {
-				l := s.estado().Live
+				l := noEstado(s)
 				return l != nil && len(l.Espectadores) == 2 && l.EntradaMbps > 0 && l.Espectadores[0].Mbps > 0 && l.Espectadores[1].Rota == "host→host"
 			})
 		})
@@ -382,9 +409,7 @@ func TestRepassa(t *testing.T) {
 func TestPLILimitado(t *testing.T) {
 	s, url := sobe(t, nil)
 	x := transmite(t, url, "H265", 5*time.Millisecond)
-	s.mu.Lock()
-	l := s.live
-	s.mu.Unlock()
+	l := s.noAr()
 	a, _, _ := assiste(t, url, "H265r", "opus")
 	b, _, _ := assiste(t, url, "H265r", "opus")
 	espera(t, "vídeo nos dois", 10*time.Second, func() bool { return min(a.video.Load(), b.video.Load()) > 10 })
@@ -496,7 +521,7 @@ func TestPerdaNaEntrada(t *testing.T) {
 	if faltam := int(maior-menor) + 1 - len(a.vistos); faltam != 0 {
 		t.Errorf("faltaram %d pacotes em quem assiste", faltam)
 	}
-	if l := s.estado().Live; l.Perdidos != 0 || l.Recuperados != perdidos {
+	if l := noEstado(s); l.Perdidos != 0 || l.Recuperados != perdidos {
 		t.Errorf("/estado: %d perdidos e %d recuperados, esperado 0 e %d", l.Perdidos, l.Recuperados, perdidos)
 	}
 }
@@ -609,7 +634,7 @@ func TestEspectadorSai(t *testing.T) {
 		t.Errorf("sair duas vezes: %d", codigo)
 	}
 	_ = b.pc.Close() // fechou a aba
-	espera(t, "sobrar só um", 3*time.Second, func() bool { return len(s.estado().Live.Espectadores) == 1 })
+	espera(t, "sobrar só um", 3*time.Second, func() bool { return len(noEstado(s).Espectadores) == 1 })
 	antes := c.video.Load()
 	espera(t, "quem ficou continua recebendo", 3*time.Second, func() bool { return c.video.Load() > antes+50 })
 }
@@ -620,7 +645,7 @@ func TestTransmissorCai(t *testing.T) {
 	a, _, _ := assiste(t, url, "H265r", "opus")
 	espera(t, "vídeo", 10*time.Second, func() bool { return a.video.Load() > 10 })
 	_ = x.pc.Close()
-	espera(t, "a live sumir", 3*time.Second, func() bool { return s.estado().Live == nil })
+	espera(t, "a live sumir", 3*time.Second, func() bool { return noEstado(s) == nil })
 	espera(t, "quem assiste ser avisado", 3*time.Second, func() bool {
 		e := a.pc.ConnectionState()
 		return e == webrtc.PeerConnectionStateClosed || e == webrtc.PeerConnectionStateFailed
@@ -647,7 +672,7 @@ func TestTransmissorSomeSemAvisar(t *testing.T) {
 	espera(t, "vídeo", 10*time.Second, func() bool { return a.video.Load() > 10 })
 	fio.cortado.Store(true)
 	inicio := time.Now()
-	espera(t, "a live ser encerrada", 2*semContato+4*time.Second, func() bool { return s.estado().Live == nil })
+	espera(t, "a live ser encerrada", 2*semContato+4*time.Second, func() bool { return noEstado(s) == nil })
 	if d := time.Since(inicio); d < semContato {
 		t.Errorf("encerrou em %v: um soluço do Wi-Fi não pode derrubar a live", d)
 	}
@@ -671,7 +696,7 @@ func TestTransmissorNuncaConecta(t *testing.T) {
 	if codigo, corpo, _ := pede(t, "POST", url+"/whip", tokenTeste, oferta.SDP); codigo != http.StatusCreated {
 		t.Fatalf("whip: %d %s", codigo, corpo)
 	}
-	espera(t, "a vaga ser liberada", prazoConectar+3*time.Second, func() bool { return s.estado().Live == nil })
+	espera(t, "a vaga ser liberada", prazoConectar+3*time.Second, func() bool { return noEstado(s) == nil })
 }
 
 func TestTokenErrado(t *testing.T) {
@@ -686,7 +711,7 @@ func TestTokenErrado(t *testing.T) {
 			}
 		}
 	}
-	if s.estado().Live != nil {
+	if noEstado(s) != nil {
 		t.Error("entrou uma live sem token")
 	}
 	codigo, corpo, h := pede(t, "GET", url+"/", "", "")
@@ -695,7 +720,7 @@ func TestTokenErrado(t *testing.T) {
 	}
 	codigo, corpo, _ = pede(t, "GET", url+"/estado", tokenTeste, "")
 	var e estado
-	if err := json.Unmarshal([]byte(corpo), &e); codigo != http.StatusOK || err != nil || e.Live != nil || e.Limites.TotalMbps != 45 {
+	if err := json.Unmarshal([]byte(corpo), &e); codigo != http.StatusOK || err != nil || !strings.Contains(corpo, `"lives":[]`) || e.Lugares != 0 || e.Limites.TotalMbps != 45 {
 		t.Errorf("/estado: %d %v %s", codigo, err, corpo)
 	}
 }

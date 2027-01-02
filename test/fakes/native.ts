@@ -45,6 +45,9 @@ export function defaultTelinhaNatives(): Record<string, AnyFn> {
         waitLive: async () => undefined,
         sendLive: async () => false,
         stopLive: async () => undefined,
+        startImages: async () => ({ ok: false, reason: "sem imagens do programa (fake)" }),
+        stopImages: async () => undefined,
+        imagesReport: async () => ({ on: false, reason: null, received: 0, delivered: 0, late: 0, discarded: 0, worstMs: 0, stalls: 0 }),
         liveServerCall: async () => {
             throw new Error("o túnel até o servidor da live só existe no build de teste (fake)");
         }

@@ -755,6 +755,8 @@ export interface EncoderRates {
     mimeType: string;
     implementation: string;
     powerEfficient: boolean;
+    /** the two fields above are left out, as Chromium does with no capture of its own open in the page */
+    hidden: boolean;
     /** the network side (RTCP, pacer, retransmissions); null = not reported (as before) */
     link: LinkRates | null;
 }
@@ -800,7 +802,7 @@ export class EncoderSim {
     constructor(rates: Partial<EncoderRates> = {}) {
         this.rates = {
             fps: 60, sourceFps: 60, width: 1920, height: 1080, kbps: 8000, encodeBusy: 0.2, availableKbps: 20000, limitation: "none",
-            mimeType: "video/VP9", implementation: "libvpx", powerEfficient: false, link: null, ...rates
+            mimeType: "video/VP9", implementation: "libvpx", powerEfficient: false, hidden: false, link: null, ...rates
         };
         this.lastAt = performance.now();
     }
@@ -846,6 +848,7 @@ export class EncoderSim {
             frameWidth: r.width, frameHeight: r.height, framesPerSecond: r.fps,
             qualityLimitationReason: r.limitation, qualityLimitationDurations: { ...this.limited },
             mimeType: r.mimeType, encoderImplementation: r.implementation, powerEfficientEncoder: r.powerEfficient,
+            ...(r.hidden ? { omit: ["encoderImplementation", "powerEfficientEncoder"] } : {}),
             sourceFrames: r.sourceFps != null ? this.sourceFrames : null, sourceFps: r.sourceFps,
             availableOutgoingBitrate: r.availableKbps != null ? r.availableKbps * 1000 : null,
             ...(r.link ? {

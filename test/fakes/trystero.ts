@@ -145,6 +145,8 @@ export class FakeRoom {
         this.streamsRemoved.push({ stream, target: opts?.target });
         const tracks = stream.getTracks();
         for (const peerId of this.targets(opts?.target)) {
+            // like the real one: a stream that was never added to this peer takes nothing from it, even with the same tracks
+            if (!this.streamsAdded.some(c => c.stream === stream && this.targets(c.target).includes(peerId))) continue;
             for (const s of this.peers.get(peerId)?.getSenders?.() ?? []) if (s.track && tracks.includes(s.track)) (s as { track: unknown; }).track = null;
         }
     }

@@ -26,8 +26,7 @@ winrt::Windows::Graphics::SizeInt32 ToSizeInt32(Size s) { return { static_cast<i
 
 void CapturedFrame::Release() {
     texture = nullptr;
-    if (frame) frame.Close();
-    frame = nullptr;
+    frame = nullptr;   // sem o Close, que o tiraria tambem de outro dono
 }
 
 Capture::~Capture() {
@@ -38,7 +37,7 @@ Capture::~Capture() {
     }
 }
 
-void Capture::Open(const Gpu& gpu, HMONITOR monitor, HWND window, Hns minInterval) {
+void Capture::Open(const Gpu& gpu, HMONITOR monitor, HWND window, Hns minInterval, int extra) {
     try {
         if (!GraphicsCaptureSession::IsSupported()) throw StageError{ "capture-unsupported", E_NOTIMPL };
 
@@ -53,7 +52,8 @@ void Capture::Open(const Gpu& gpu, HMONITOR monitor, HWND window, Hns minInterva
 
         source_ = ToSize(item_.Size());
         poolSize_ = monitor ? source_ : Size{ RoundUp(source_.w, kPoolStep), RoundUp(source_.h, kPoolStep) };
-        pool_ = Direct3D11CaptureFramePool::CreateFreeThreaded(device_, DirectXPixelFormat::B8G8R8A8UIntNormalized, kBuffers, ToSizeInt32(poolSize_));
+        buffers_ = kBuffers + extra;
+        pool_ = Direct3D11CaptureFramePool::CreateFreeThreaded(device_, DirectXPixelFormat::B8G8R8A8UIntNormalized, buffers_, ToSizeInt32(poolSize_));
         session_ = pool_.CreateCaptureSession(item_);
 
         session_.IsCursorCaptureEnabled(true);
@@ -100,7 +100,7 @@ void Capture::FitPool(Size content) {
     const bool loose = wanted.w + 2 * kPoolStep < poolSize_.w || wanted.h + 2 * kPoolStep < poolSize_.h;
     if (!tight && !loose) return;
     poolSize_ = wanted;
-    pool_.Recreate(device_, DirectXPixelFormat::B8G8R8A8UIntNormalized, kBuffers, ToSizeInt32(poolSize_));
+    pool_.Recreate(device_, DirectXPixelFormat::B8G8R8A8UIntNormalized, buffers_, ToSizeInt32(poolSize_));
 }
 
 UINT Capture::Latest(CapturedFrame& out) {

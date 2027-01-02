@@ -36,9 +36,9 @@ import { getLocalCaps, setH264HwStuck, setH265ProbeOk } from "./codec";
 import { captureTrackOf, rt } from "./context";
 import { type EvenTrackStats, FIRST_FRAME_MS, resetEvenTrackForTests } from "./evenTrack";
 import { isContained } from "./peerConnection";
-import { paddedSide, scaledSize } from "./quality/levels";
+import { paddedSide, scaledSize, screenMultiple } from "./quality/levels";
 import { setGpuOnlyListForTests } from "./sdp";
-import { EVEN_MISSING_TEXT, H264_STALL_MS, QUALITY, screenGoesDirect, screenMultiple, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
+import { EVEN_MISSING_TEXT, H264_STALL_MS, QUALITY, screenGoesDirect, sendPlanFor, startStreaming, stopStreaming } from "./streaming";
 import { resetHwOnlySendFailuresForTests } from "./stuckEncoder";
 
 const TEXTURE_ON = { loader: true, build: 26300, supported: true, saved: true, requested: true, applied: true, loaderNote: null, enableFeatures: null, saveError: null };

@@ -5,8 +5,10 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -22,12 +24,13 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// entradaFalsa guarda o teto que quem transmite receberia.
-type entradaFalsa struct{ bps float64 }
+// entradaFalsa guarda o teto que quem transmite receberia. Atomico: numa live com amigo de verdade, quem o muda e o Pion.
+type entradaFalsa struct{ bps atomic.Int64 }
 
 func (e *entradaFalsa) pedeQuadro() bool { return true }
-func (e *entradaFalsa) teto(bps float64) { e.bps = bps }
+func (e *entradaFalsa) teto(bps float64) { e.bps.Store(int64(math.Round(bps))) }
 func (e *entradaFalsa) fecha()           {}
+func (e *entradaFalsa) mbps() float64    { return arredonda(float64(e.bps.Load()) / 1e6) }
 
 // casa e uma live com relogio e perda de mentira: cada segundo dela leva microssegundos.
 type casa struct {
@@ -47,10 +50,17 @@ const (
 )
 
 func novaCasa(t *testing.T, amigos int) *casa {
-	c := &casa{t: t, s: &servidor{cfg: config{totalMbps: 45, liveMbps: 20, maxEspectadores: 5}}, ent: &entradaFalsa{}, agora: inicioRede}
+	s := &servidor{cfg: config{totalMbps: 45, liveMbps: 20, maxEspectadores: 5, pesoEntrada: 0.5}}
+	return (&casa{t: t, s: s, agora: inicioRede}).vizinha(amigos)
+}
+
+// vizinha e mais uma live no mesmo servidor. Cada uma anda com o proprio relogio.
+func (c *casa) vizinha(amigos int) *casa {
+	c = &casa{t: c.t, s: c.s, ent: &entradaFalsa{}, agora: c.agora}
 	c.l = &live{s: c.s, ent: c.ent, fim: make(chan struct{})}
 	c.l.lista.Store(&[]*espectador{})
-	c.s.live = c.l
+	todas := append(slices.Clone(c.s.todas()), c.l)
+	c.s.lives.Store(&todas)
 	for range amigos {
 		c.entra()
 	}
@@ -126,7 +136,7 @@ func (e *espectador) relata(n, perdeu int, agora time.Time) {
 // manda e o que o programa transmite: a taxa da tabela ou o teto, o que for menor.
 func (c *casa) manda() float64 { return min(12, c.l.tetoMbps()) }
 
-func (c *casa) teto() float64 { return arredonda(c.ent.bps / 1e6) }
+func (c *casa) teto() float64 { return c.ent.mbps() }
 
 func (c *casa) avisos() (v []string) { return avisos(respostaMsg{Avisos: c.s.balcao.avisos}) }
 
@@ -495,7 +505,7 @@ func TestBandaPerdaNaEntrada(t *testing.T) {
 
 	c := novaCasa(t, 1)
 	c.segundo(12, 12, 0)
-	if e := c.s.estado().Live; e.PerdaEntrada < 11.5 || e.PerdaEntrada > 12 || e.TetoMbps != 16 || e.TetoCheio != 20 {
+	if e := noEstado(c.s); e.PerdaEntrada < 11.5 || e.PerdaEntrada > 12 || e.TetoMbps != 16 || e.TetoCheio != 20 {
 		t.Errorf("/estado: %v%% de perda, teto %v de %v", e.PerdaEntrada, e.TetoMbps, e.TetoCheio)
 	}
 }
@@ -883,7 +893,7 @@ func TestBandaAchaAInternetDoAmigo(t *testing.T) {
 // Quem transmite muito acima do teto perde a live em 3 s. Abaixo de 1,5 vez, ou por um instante, nao.
 func TestBandaEntradaAcimaDoTeto(t *testing.T) {
 	t.Parallel()
-	acabou := func(c *casa) bool { return c.s.live == nil }
+	acabou := func(c *casa) bool { return c.s.noAr() == nil }
 	passa := func(c *casa, mbps float64) {
 		if !acabou(c) {
 			c.segundo(mbps, 0, make([]float64, len(c.l.espectadores()))...)
@@ -943,6 +953,57 @@ func TestBandaEntradaAcimaDoTeto(t *testing.T) {
 	}
 }
 
+// Do programa conta tudo o que vem com a chave, e nao so o video: quem esta na lista podia mandar sondas sem parar, e a live
+// dele nunca caia. O que qualquer um pode mandar no lugar dele nao conta, ou um estranho acabaria com a live.
+func TestBandaEnxurrada(t *testing.T) {
+	t.Parallel()
+	video := func(seq uint16) []byte {
+		return append([]byte{mVideo, 0x80, 96, byte(seq >> 8), byte(seq), 0, 0, 0, 1, 0, 0, 0, 1}, make([]byte, 1000)...)
+	}
+	for _, c := range []struct {
+		oque  string
+		vezes float64 // do teto
+		m     func(seq uint16) []byte
+		muda  func(d, primeiro []byte) []byte
+		acaba bool
+	}{
+		{"sondas grandes", 2, func(uint16) []byte { return append([]byte{mSonda}, make([]byte, 1200)...) }, nil, true},
+		{"sondas de 1 byte", 2, func(uint16) []byte { return []byte{mSonda} }, nil, true},
+		{"mensagens que nao existem", 2, func(uint16) []byte { return append([]byte{0x7F}, make([]byte, 1200)...) }, nil, true},
+		{"video que nao e RTP", 2, func(uint16) []byte { return []byte{mVideo} }, nil, true},
+		{"video dentro do limite", 1.4, video, nil, false}, // e cada pacote conta uma vez so
+		{"um pacote gravado e repetido", 2, video, func(_, primeiro []byte) []byte { return primeiro }, false},
+		{"pacotes sem a chave", 2, video, func(d, _ []byte) []byte { d[len(d)-1] ^= 1; return d }, false},
+	} {
+		casa, k := novaCasa(t, 1), novasChaves()
+		casa.s.cfg.liveMbps = 2
+		e, pc := novaEntrada(k, nil, casa.agora), gcm(k.sobe)
+		e.manda, e.sai, e.desistiu = func([]byte, netip.AddrPort) {}, func() {}, func() {}
+		e.recebe = func(p *rtp.Packet, reenvio bool, n int) { casa.l.repassa(p, true, reenvio, n) }
+		casa.l.ent = e
+		var conta uint64
+		var primeiro []byte
+		durou := 0
+		for ; durou < 10 && casa.s.noAr() != nil; durou++ {
+			for bytes := 0.0; bytes < c.vezes*2e6/8; conta++ {
+				d := sela(k, pc, conta+1, c.m(uint16(conta)))
+				if primeiro == nil {
+					primeiro = slices.Clone(d)
+				}
+				if c.muda != nil {
+					d = c.muda(d, primeiro)
+				}
+				bytes += float64(len(d))
+				e.pacote(slices.Clone(d), casaPC, casa.agora) // a cifra e aberta por cima do proprio pacote
+			}
+			casa.segundo(0, 0, 0)
+		}
+		if quer := map[bool]int{true: 3, false: 10}[c.acaba]; durou != quer {
+			t.Errorf("%s: a live durou %d s, esperado %d", c.oque, durou, quer)
+		}
+	}
+}
+
 // Numa live sem perda nada disso aparece: o teto e sempre o de 4.2, e ninguem sai.
 func TestBandaSemPerda(t *testing.T) {
 	t.Parallel()
@@ -982,6 +1043,382 @@ func TestBandaPrograma(t *testing.T) {
 		}
 		if !slices.Equal(veio, c.tetos) {
 			t.Errorf("perda de %d por mil: no PC chegou %v, esperado %v", c.porMil, veio, c.tetos)
+		}
+	}
+}
+
+// ---- mais de uma live
+
+// O corte e o que se sabe da internet de quem transmite. Com a banda tomada pelas outras lives o teto desce abaixo dele, e
+// isso nao prova que a internet melhorou: quando a banda volta, ele ainda vale.
+func TestBandaCorteComVizinha(t *testing.T) {
+	t.Parallel()
+	c := noLimite(t, 1)
+	c.sobe(0, 2)
+	c.quer("sozinha", []float64{17.64}, func() { c.passa(1, 0) })
+	corte := c.l.banda.corte.Load()
+	v := c.vizinha(1)
+	c.quer("a outra entrou", slices.Repeat([]float64{16.36}, 61), func() { c.passa(1, 0) })
+	if veio := c.l.banda.corte.Load(); veio != corte {
+		t.Errorf("o corte era de %d, e com a outra no ar virou %d", corte, veio)
+	}
+	if v.l.encerra(fimEncerrada); c.teto() != 17.64 {
+		t.Errorf("a outra saiu, e o teto foi para %v", c.teto())
+	}
+	// 20 s por causa dos cortes de antes: o minuto la embaixo nao conta
+	if veio := c.sobe(0, 1); veio[0] != 20 {
+		t.Errorf("depois que a outra saiu, subiu em %d s", veio[0])
+	}
+
+	c = noLimite(t, 1)
+	v = c.vizinha(1)
+	c.quer("o corte ainda abaixo do que cabe com a outra", []float64{16, 16, 16.36, 16.36, 16.36, 16.36, 16.36, 16.36}, func() { c.passa(1, 0) })
+	if v.l.encerra(fimEncerrada); c.teto() != 16.8 {
+		t.Errorf("so um degrau acima do que cabia com a outra, e nao %v", c.teto())
+	}
+
+	// com banda para todas quem limita e o teto da live, e o corte acaba como sempre
+	c = noLimite(t, 1)
+	c.s.cfg.totalMbps = 200
+	c.vizinha(1)
+	if c.sobe(0, 5); c.teto() != 20 || c.l.banda.corte.Load() != 0 {
+		t.Errorf("com banda de sobra: teto %v, corte %d", c.teto(), c.l.banda.corte.Load())
+	}
+}
+
+// A internet da Ana so leva 9 Mbps. Um amigo da outra live entra e sai de minuto em minuto, e ela nao pode pagar por isso.
+func TestBandaVaivemDaVizinha(t *testing.T) {
+	t.Parallel()
+	meiaHora := func(vaivem bool) (cortes int) {
+		ana, v := novaCasa(t, 1), (*casa)(nil)
+		for s := range 1800 {
+			if vaivem && s == 60 {
+				v = ana.vizinha(2)
+			} else if vaivem && s > 60 && s%60 == 0 {
+				if l := v.l.espectadores(); len(l) == 2 {
+					v.entra()
+				} else {
+					v.l.tira(l[2], saiuTirado)
+				}
+			}
+			antes, manda := ana.l.banda.corte.Load(), ana.manda()
+			ana.segundo(manda, max(0, 100*(manda-9)/manda), 0)
+			depois := ana.l.banda.corte.Load()
+			if depois < antes || antes == 0 && depois > 0 {
+				cortes++
+			}
+			if antes > 0 && depois == 0 {
+				t.Errorf("vaivem %v: no segundo %d o servidor esqueceu o corte", vaivem, s)
+			}
+		}
+		return cortes
+	}
+	if so, com := meiaHora(false), meiaHora(true); com > so {
+		t.Errorf("%d cortes com o vaivem na outra live, e %d sem ela", com, so)
+	}
+}
+
+// varias sao lives no mesmo servidor, com estes amigos em cada uma.
+func varias(t *testing.T, amigos []int) []*casa {
+	v := []*casa{novaCasa(t, amigos[0])}
+	for _, n := range amigos[1:] {
+		v = append(v, v[0].vizinha(n))
+	}
+	return v
+}
+
+// todos e a mesma perda em cada amigo.
+func (c *casa) todos(perda float64) []float64 {
+	return slices.Repeat([]float64{perda}, len(c.l.espectadores()))
+}
+
+// Uma live parada, como num menu, continua com a parte dela guardada: ninguem sobe por isso, e ninguem paga quando o jogo volta.
+func TestBandaParadaVolta(t *testing.T) {
+	t.Parallel()
+	for _, x := range []struct {
+		amigos []int
+		teto   float64
+	}{{[]int{1, 1}, 16.36}, {[]int{2, 2}, 9.09}, {[]int{1, 1, 1}, 10.23}} {
+		casas := varias(t, x.amigos)
+		for s := range 600 {
+			for i, c := range casas {
+				manda := c.manda()
+				if i == 0 && s%120 < 60 {
+					manda = 1
+				}
+				if c.segundo(manda, 0, c.todos(0)...); c.teto() != x.teto {
+					t.Fatalf("%v amigos, aos %d s: o teto da live %d foi para %v", x.amigos, s, i+1, c.teto())
+				}
+			}
+		}
+	}
+}
+
+// A internet de quem transmite a primeira so leva 6 Mbps. As outras nao descem por isso em 30 min, nem a que ja perdia 8% por
+// conta propria: o corte so e de todas quando a perda tambem e. Se as perdas comecam juntas nao da para saber: elas descem um
+// degrau, so um, e em 1 min estao de volta.
+func TestBandaSoUmaComInternetRuim(t *testing.T) {
+	t.Parallel()
+	for _, x := range []struct {
+		amigos       []int
+		perdem       []float64 // as outras, na entrada e em cada amigo, desde o comeco
+		piora        int       // o segundo em que a internet da primeira fica ruim
+		fundo        float64   // o que a primeira perde mesmo mandando pouco
+		antes        bool      // as outras fecham o segundo antes dela
+		teto, degrau float64
+	}{
+		{[]int{1, 1}, []float64{0}, 11, 0, false, 16.36, 16.36}, {[]int{1, 1}, []float64{4}, 11, 0, false, 16.36, 16.36},
+		{[]int{1, 1}, []float64{8}, 11, 0, false, 16.36, 16.36}, {[]int{1, 1, 1}, []float64{0, 8}, 11, 0, false, 10.23, 10.23},
+		{[]int{1, 1}, []float64{4}, 0, 0, false, 16.36, 13.09}, {[]int{1, 1}, []float64{8}, 0, 0, false, 16.36, 13.09},
+		{[]int{1, 1}, []float64{8}, 0, 0, true, 16.36, 13.09}, {[]int{2, 2}, []float64{4}, 0, 0, true, 9.09, 7.27},
+		{[]int{1, 1, 1}, []float64{8, 8}, 11, 0, false, 10.23, 8.18}, {[]int{1, 1}, []float64{3}, 0, 3, false, 16.36, 13.09},
+	} {
+		casas := varias(t, x.amigos)
+		ruim := casas[0]
+		for s := range 1800 {
+			primeira := func() {
+				manda, perde := ruim.manda(), x.fundo
+				if s >= x.piora {
+					perde += max(0, 100*(manda-6)/manda)
+				}
+				ruim.segundo(manda, perde, ruim.todos(0)...)
+			}
+			if !x.antes {
+				primeira()
+			}
+			for i, c := range casas[1:] {
+				c.segundo(c.manda(), x.perdem[i], c.todos(x.perdem[i])...)
+				if teto := c.teto(); teto < x.degrau || s >= x.piora+60 && teto != x.teto {
+					t.Fatalf("%+v, aos %d s: o teto da live %d foi para %v", x, s, i+2, teto)
+				}
+			}
+			if x.antes {
+				primeira()
+			}
+			if teto := ruim.teto(); s > 30 && (teto < 4 || teto > 8) {
+				t.Fatalf("%+v, aos %d s: o da que so leva 6 Mbps esta em %v", x, s, teto)
+			}
+		}
+	}
+}
+
+// Um amigo entra e sai da primeira de minuto em minuto: as outras so mudam de degrau, pela divisao, e sem corte.
+func TestBandaVaivemSoMudaODegrau(t *testing.T) {
+	t.Parallel()
+	for _, x := range []struct {
+		amigos   []int
+		sem, com float64
+	}{{[]int{1, 1}, 16.36, 11.69}, {[]int{1, 1, 1}, 10.23, 8.18}} {
+		casas := varias(t, x.amigos)
+		for s := range 1800 {
+			teto := x.sem
+			if s/60%2 == 1 {
+				teto = x.com
+			}
+			if s%120 == 60 {
+				casas[0].entra()
+			} else if s > 0 && s%120 == 0 {
+				casas[0].l.tira(casas[0].l.espectadores()[1], saiuTirado)
+			}
+			for i, c := range casas {
+				if c.segundo(c.manda(), 0, c.todos(0)...); c.teto() != teto || c.l.banda.corte.Load() != 0 {
+					t.Fatalf("%v amigos, aos %d s: o teto da live %d e %v, com corte de %d; esperado %v", x.amigos, s, i+1, c.teto(), c.l.banda.corte.Load(), teto)
+				}
+			}
+		}
+	}
+}
+
+// Um amigo com internet fraca so conta na live em que esta. Ele sai dela se os outros dela estao bem; sozinho, fica, e o teto
+// desce para ele, por melhor que estejam os amigos das outras.
+func TestBandaAmigoFracoDeOutraLive(t *testing.T) {
+	t.Parallel()
+	for _, x := range []struct {
+		amigos []int // o primeiro da primeira live e o fraco
+		sai    bool
+		tetos  [2]float64 // das outras, no comeco e no fim
+	}{
+		{[]int{3, 1}, true, [2]float64{9.09, 11.69}}, {[]int{2, 1, 1}, true, [2]float64{8.18, 10.23}},
+		{[]int{1, 3}, false, [2]float64{9.09, 9.09}}, {[]int{1, 1, 2}, false, [2]float64{8.18, 8.18}},
+	} {
+		casas := varias(t, x.amigos)
+		fraco := casas[0].l.espectadores()[0]
+		for s := range 300 {
+			for i, c := range casas {
+				perdas := c.todos(0)
+				if c.l.espectadores()[0] == fraco {
+					perdas[0] = 30
+				}
+				if c.segundo(c.manda(), 0, perdas...); i == 0 {
+					continue
+				}
+				teto := x.tetos[0]
+				if x.sai && s >= 10 {
+					teto = x.tetos[1]
+				}
+				if c.teto() != teto || len(c.l.espectadores()) != x.amigos[i] {
+					t.Fatalf("%v amigos, aos %d s: a live %d esta com teto %v e %d amigos", x.amigos, s, i+1, c.teto(), len(c.l.espectadores()))
+				}
+			}
+		}
+		if ficou := slices.Contains(casas[0].l.espectadores(), fraco); ficou == x.sai || !x.sai && casas[0].teto() != 3 {
+			t.Errorf("%v amigos: o fraco ficou: %v, com o teto dele em %v", x.amigos, ficou, casas[0].teto())
+		}
+	}
+}
+
+// O Wi-Fi do aparelho so passa 30 Mbps, e nao os 45 da configuracao. Em 30 min cada live fica com 60% ou mais da parte justa, e
+// perde mais de 10% em ate 3% dos segundos.
+//
+// A perda: o ar e um so, para o que entra e para o que sai, entao cada Mbps de uma live pesa uma vez ao chegar e uma por amigo.
+// A cada 50 ms, o que passa de 30 se perde, e cada live perde na proporcao do que pos no ar: a % e igual para todas. O que se
+// perdeu volta uma vez, ate o limite do reenvio, e disputa o mesmo ar. Cada live fecha o segundo dela numa hora sorteada, e
+// por isso uma ve a perda antes da outra, como no aparelho.
+func TestBandaGargaloComum(t *testing.T) {
+	t.Parallel()
+	const cabe, partes, segundos = 30.0, 20, 1800
+	umCaso := func(amigos []int, comeco float64, reenvio bool, semente uint64) {
+		type live struct {
+			*casa
+			p                           codificador
+			fase                        int
+			pesa                        float64
+			manda, mandou, perdeu, soma float64
+			ruins                       int
+		}
+		sorte := rand.New(rand.NewPCG(semente, 7))
+		lives, pesos := []*live{}, 0.0
+		for _, c := range varias(t, amigos) {
+			l := &live{casa: c, p: codificador{12000, 12000}, fase: sorte.IntN(partes), pesa: float64(1 + len(c.l.espectadores()))}
+			lives, pesos = append(lives, l), pesos+l.pesa
+		}
+		if comeco < 1 {
+			lives[0].l.banda.corte.Store(int64(comeco * lives[0].l.tetoCheio() * 1e6))
+		}
+		for _, l := range lives {
+			l.manda = l.p.manda(l.l.tetoMbps())
+		}
+		perda := 0.0
+		for parte := range segundos * partes {
+			noAr := 0.0
+			for _, l := range lives {
+				noAr += l.manda * l.pesa
+			}
+			if reenvio {
+				noAr *= 1 + min(1.0/parteReenvio, perda)
+			}
+			perda = max(0, 1-cabe/noAr)
+			for _, l := range lives {
+				l.mandou += l.manda / partes
+				l.perdeu += l.manda * perda / partes
+				if parte < partes || parte%partes != l.fase {
+					continue
+				}
+				pct := 100 * l.perdeu / l.mandou
+				l.segundo(l.mandou, pct, l.todos(pct)...)
+				if max(l.l.banda.perda(), l.l.espectadores()[0].medida.perdaPct) > perdaAlta {
+					l.ruins++
+				}
+				l.soma += l.mandou
+				l.mandou, l.perdeu, l.manda = 0, 0, l.p.manda(l.l.tetoMbps())
+			}
+		}
+		for i, l := range lives {
+			parte, ruins := 100*l.soma/segundos/(cabe/pesos), 100*float64(l.ruins)/segundos
+			diz := t.Logf
+			if parte < 60 || ruins > 3 || len(l.l.espectadores()) != amigos[i] {
+				diz = t.Errorf
+			}
+			diz("%v amigos, a primeira em %v do teto, reenvio %v, sorte %d: a live %d ficou com %.0f%% da parte dela, %.1f%% dos segundos ruins e %d amigos",
+				amigos, comeco, reenvio, semente, i+1, parte, ruins, len(l.l.espectadores()))
+		}
+	}
+	for _, amigos := range [][]int{{1, 1}, {2, 2}, {1, 3}, {1, 1, 1}, {1, 1, 2}} {
+		for _, comeco := range []float64{1, 0.5} {
+			for semente := range uint64(3) {
+				umCaso(amigos, comeco, false, semente)
+				umCaso(amigos, comeco, true, semente)
+			}
+		}
+	}
+}
+
+// Duas perdem no mesmo segundo, e a que esta bem mais baixa corta primeiro. A outra desce um degrau do teto dela, e nao ate o da
+// primeira, e dali em diante e como se ela mesma tivesse cortado.
+func TestBandaCorteJunto(t *testing.T) {
+	t.Parallel()
+	junto := func(amigos int, antes ...[]float64) (b *casa) { // antes: a perda dos amigos da segunda, em rodizio
+		v := varias(t, []int{1, amigos})
+		v[0].l.banda.corte.Store(5e6)
+		b = v[1]
+		b.l.banda.corte.Store(8e6)
+		for s := range 8 {
+			b.segundo(b.manda(), 0, antes[s%len(antes)]...)
+		}
+		b.segundo(b.manda(), 5, antes[0]...)
+		v[0].segundo(5, 30, 0)
+		if v[0].teto() != 4 {
+			t.Fatalf("a primeira cortou para %v", v[0].teto())
+		}
+		return b
+	}
+	passa := [][]float64{{0}, {3}, {3}} // nem sobe antes da hora, nem perde 3 s seguidos sozinha
+	b := junto(1, passa...)
+	b.l.banda.subiuEm = b.agora
+	b.quer("com perda, o corte seguinte so 2 s depois", []float64{6.4, 6.4, 5.12}, func() { b.segundo(b.manda(), 30, 30) })
+	if b.l.banda.doeu != 8 {
+		t.Errorf("o corte seguinte e do mesmo aperto, e o limite passou de 8 para %v", b.l.banda.doeu)
+	}
+	for _, perda := range [][2]float64{{30, 0}, {0, 30}} { // na entrada, e no amigo
+		b = junto(1, passa...)
+		for range 2 {
+			b.segundo(b.manda(), perda[0], perda[1])
+		}
+		if b.l.banda.perdendo.Load() == 0 {
+			t.Errorf("com %v%% um degrau nao basta: a perda que continua ainda pode ser de todas", perda)
+		}
+	}
+	b = junto(1, passa...)
+	b.quer("com 3%, a subida so 10 s depois", append(slices.Repeat([]float64{6.4}, 9), 6.72), func() { b.segundo(b.manda(), 0, 3) })
+	b = junto(3, []float64{30, 0, 0})
+	for range 10 {
+		b.segundo(b.manda(), 0, 30, 0, 0)
+	}
+	if v := b.avisos(); len(v) != 0 {
+		t.Errorf("o amigo fraco nao teve os 10 s inteiros depois do corte: %v", v)
+	}
+	if b.segundo(b.manda(), 0, 30, 0, 0); len(b.avisos()) != 1 {
+		t.Errorf("com 10 s, o amigo fraco sai: %v", b.avisos())
+	}
+
+	v := varias(t, []int{1, 1})
+	for range 4 { // a primeira ja corta sozinha ha 3 s: um soluco na outra e coincidencia
+		v[0].segundo(v[0].manda(), 30, 0)
+		v[1].segundo(12, 0, 0)
+	}
+	v[1].segundo(12, 5, 0)
+	v[0].segundo(v[0].manda(), 30, 0)
+	if v[1].segundo(12, 0, 0); v[0].teto() != 8.38 || v[1].teto() != 16.36 {
+		t.Errorf("a internet ruim e so da primeira: tetos %v e %v", v[0].teto(), v[1].teto())
+	}
+}
+
+// Cada live faz a conta na goroutine dela, e uma deixa o corte para a outra: e para o -race.
+func TestVariasCortamJuntas(t *testing.T) {
+	t.Parallel()
+	casas := varias(t, []int{1, 1, 1})
+	var todas sync.WaitGroup
+	for _, c := range casas {
+		todas.Go(func() {
+			for range 60 {
+				c.segundo(c.manda(), 30, 30)
+			}
+		})
+	}
+	todas.Wait()
+	for i, c := range casas {
+		if c.teto() != 3 || len(c.l.espectadores()) != 1 {
+			t.Errorf("live %d: teto %v, com %d amigos", i+1, c.teto(), len(c.l.espectadores()))
 		}
 	}
 }
@@ -1116,24 +1553,31 @@ func novoCaboRuim(t *testing.T) (*caboRuim, ajuste) {
 	return r, func(aj *webrtc.SettingEngine, _ *interceptor.Registry) { aj.SetICEUDPMux(mux) }
 }
 
-// navegador faz o que o Chromium faz quando perde pacote: cobra, e relata a perda a cada segundo.
-func navegador(t *testing.T) ajuste {
+// cobra e relata sao o que o Chromium faz quando perde pacote: pede de novo, e conta a perda a cada segundo.
+func cobra(t *testing.T) ajuste {
 	t.Helper()
-	cobra, err1 := nack.NewGeneratorInterceptor(nack.GeneratorInterval(20 * time.Millisecond))
-	relata, err2 := report.NewReceiverInterceptor()
-	if err1 != nil || err2 != nil {
-		t.Fatal(err1, err2)
+	i, err := nack.NewGeneratorInterceptor(nack.GeneratorInterval(20 * time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return func(_ *webrtc.SettingEngine, r *interceptor.Registry) { r.Add(cobra); r.Add(relata) }
+	return func(_ *webrtc.SettingEngine, r *interceptor.Registry) { r.Add(i) }
+}
+
+func relata(t *testing.T) ajuste {
+	t.Helper()
+	i, err := report.NewReceiverInterceptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(_ *webrtc.SettingEngine, r *interceptor.Registry) { r.Add(i) }
 }
 
 func acha(s *servidor, nome string) *espectador {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.live == nil {
+	l := s.noAr()
+	if l == nil {
 		return nil
 	}
-	for _, e := range s.live.espectadores() {
+	for _, e := range l.espectadores() {
 		if e.amigo == nome {
 			return e
 		}
@@ -1151,7 +1595,7 @@ func TestBandaInternetFraca(t *testing.T) {
 	go f.transmite()
 	entra := func(nome string) (*amigo, *caboRuim) {
 		cabo, noCabo := novoCaboRuim(t)
-		a, o := ofertaDeAmigo(t, "H265r", noCabo, navegador(t))
+		a, o := ofertaDeAmigo(t, "H265r", noCabo, relata(t))
 		responde(t, a, fala(t, url, "entrar", campos{"amigo": nome, "oferta": o}).Resposta)
 		espera(t, "imagem para "+nome, 10*time.Second, func() bool { return a.n() > 10 })
 		return a, cabo
@@ -1171,7 +1615,7 @@ func TestBandaInternetFraca(t *testing.T) {
 		if r.TetoKbps != 20000 {
 			t.Errorf("o teto foi para %d por causa dele", r.TetoKbps)
 		}
-		if e := s.estado().Live; len(v) == 0 && time.Since(inicio) > 5*time.Second && (e.Espectadores[1].PerdaPct < 15 || e.Espectadores[1].ReenvioMbps == 0) {
+		if e := noEstado(s); len(v) == 0 && time.Since(inicio) > 5*time.Second && (e.Espectadores[1].PerdaPct < 15 || e.Espectadores[1].ReenvioMbps == 0) {
 			t.Errorf("/estado do fraco: %+v", e.Espectadores[1])
 		}
 		return len(v) > 0

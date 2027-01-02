@@ -29,11 +29,11 @@ const (
 	maxOfertaCanal     = 8 << 10
 	maxCandidatosCanal = 12
 
-	maxCanais            = 12 // somando os que ainda não abriram
+	maxCanais            = 12 // somando os que ainda não abriram; num aparelho maior, 2 por espectador (reserva)
 	maxCanaisPorConta    = 4  // abertos
 	maxEsperando         = 8  // ligaram e ainda não abriram o canal
 	maxEsperandoPorConta = 2
-	maxRecentesPorConta  = 4                // enquanto todos chegaram há menos de tempoDeAbrir, e nenhum pode sair
+	maxRecentesPorConta  = 4                // enquanto todos chegaram há menos de tempoDeAbrir; os 2 mais novos são emprestados
 	tempoDeAbrir         = 3 * time.Second  // é o que leva fechar a conexão
 	maxFilaCanal         = 256 << 10        // respostas que a pessoa ainda não leu
 	canalParado          = 10 * time.Minute // sem mensagem e sem live
@@ -58,6 +58,7 @@ type portaria struct {
 	agora func() time.Time
 
 	pessoas *pessoas // quem usa o Telinha
+	lotou   bool     // na última vistoria, a única que mexe aqui, não cabia mais uma live
 
 	fechadura atomic.Pointer[fechadura] // troca com o servidor no ar
 	disco     sync.Mutex                // um de cada vez lendo ou trocando o arquivo da chave
@@ -172,22 +173,27 @@ func (p *portaria) acompanha(ctx context.Context) {
 // por parado. Acertar a hora do aparelho não conta: o Go mede a diferença pelo relógio que só anda para a frente.
 func (p *portaria) vistoria() {
 	agora := p.agora()
-	l, b := p.s.noAr(), &p.s.balcao
-	b.mu.Lock()
-	calado := agora.Sub(b.ouvido) >= semTransmissor
-	b.mu.Unlock()
-	if l != nil && calado {
-		l.encerra(fimSemCanal)
+	// antes das lives: o canal de quem perde a dele agora ainda leva o aviso, e só fecha na vistoria seguinte
+	p.fechaOs(func(c *canal) bool { return agora.Sub(c.usado) >= canalParado && !p.s.temLive(c.titular) })
+	for _, l := range p.s.todas() {
+		if agora.Sub(*l.ouvido.Load()) >= semTransmissor {
+			l.encerra(fimSemCanal)
+		}
 	}
-	p.fechaOs(func(c *canal) bool {
-		return agora.Sub(c.usado) >= canalParado && (l == nil || l.titular != c.titular)
-	})
+	// Um amigo que toma ou solta o último lugar também muda o que ouve quem não tem live (a conta vazia é ninguém). Daqui sai no
+	// máximo um aviso por segundo.
+	if _, err := p.s.daConta(""); (err != nil) != p.lotou {
+		p.lotou = !p.lotou
+		p.s.avisa("mudou", "live", "")
+	}
 }
 
 // corta derruba quem saiu da lista: a live, na hora, e os canais.
 func (p *portaria) corta() {
-	if l := p.s.noAr(); l != nil && !p.lista.pode(l.conta) {
-		l.encerra(fimNaoLiberado)
+	for _, l := range p.s.todas() {
+		if !p.lista.pode(l.conta) {
+			l.encerra(fimNaoLiberado)
+		}
 	}
 	// um segundo para o aviso do fim chegar; até lá, toda mensagem dela é recusada
 	time.AfterFunc(time.Second, func() { p.fechaOs(func(c *canal) bool { return !p.lista.pode(c.conta) }) })
@@ -347,7 +353,6 @@ func (p *portaria) admite(claro []byte) (resposta string, err error) {
 
 // reserva toma um lugar para quem já provou quem é.
 func (p *portaria) reserva(t titular) (*canal, error) {
-	l := p.s.noAr() // antes de p.mu
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var dela, todos []*canal // os que ainda esperam
@@ -360,7 +365,7 @@ func (p *portaria) reserva(t titular) (*canal, error) {
 		}
 	}
 	// com a casa cheia entram o dono, que é quem pode tirar os outros, e quem perdeu o canal com a live no ar
-	passa := p.lista.ehDono(t.conta) || l != nil && l.titular == t
+	passa := p.lista.ehDono(t.conta) || p.s.temLive(t)
 	// Recusar deixaria a pessoa de fora enquanto alguém repetisse cópias de provas, da dela ou das de outros. Mas quem acabou de
 	// chegar não sai: pode ser ela, ainda fechando a conexão, e as cópias vêm logo atrás.
 	parado := func(l []*canal) *canal {
@@ -377,8 +382,20 @@ func (p *portaria) reserva(t titular) (*canal, error) {
 			return nil, errMuitos
 		}
 	}
-	if sai == nil && !passa && (len(todos) >= maxEsperando || len(p.canais) >= maxCanais) {
-		if sai = parado(todos); sai == nil {
+	if sai == nil && !passa && (len(todos) >= maxEsperando || len(p.canais) >= max(maxCanais, 2*p.s.cfg.maxEspectadores)) {
+		if sai = parado(todos); sai == nil && len(dela) < maxEsperandoPorConta {
+			// quem ainda não tem os 2 dela toma um dos emprestados, mesmo recente: senão as cópias de só 2 contas enchem a espera.
+			// O mais novo deles: o mais parado pode ser o pedido de quem acabou de ligar, com as cópias vindo logo atrás
+			quantos := map[string]int{}
+			for _, c := range todos {
+				quantos[c.conta]++
+			}
+			todos = slices.DeleteFunc(todos, func(c *canal) bool { return quantos[c.conta] <= maxEsperandoPorConta })
+			if len(todos) > 0 {
+				sai = slices.MaxFunc(todos, maisParado)
+			}
+		}
+		if sai == nil {
 			return nil, errMuitos
 		}
 	}
@@ -434,12 +451,11 @@ func (p *portaria) abre(c *canal, oferta string) (string, error) {
 // abriu põe o canal para valer, um só por conexão, e pergunta de novo pela lista: o dono pode ter tirado a pessoa depois da
 // prova. Só aqui, com o certificado provado pelo DTLS, ele pode custar outro canal da mesma pessoa.
 func (p *portaria) abriu(c *canal, d *webrtc.DataChannel) bool {
-	l := p.s.noAr() // antes de p.mu
 	p.mu.Lock()
 	primeiro := c.dados == nil
 	if primeiro {
 		c.dados = d
-		p.abreLugar(c, l)
+		p.abreLugar(c)
 	}
 	p.mu.Unlock()
 	return primeiro && p.lista.pode(c.conta)
@@ -447,14 +463,14 @@ func (p *portaria) abriu(c *canal, d *webrtc.DataChannel) bool {
 
 func maisParado(a, b *canal) int { return a.usado.Compare(b.usado) }
 
-// abreLugar fecha o que passa do limite de canais da pessoa: o que está há mais tempo sem dizer nada, e um que fale pela live no
-// ar só quando todos falam. Chamada com p.mu tomado.
-func (p *portaria) abreLugar(novo *canal, l *live) {
+// abreLugar fecha o que passa do limite de canais da pessoa: o que está há mais tempo sem dizer nada, e um que fale pela live
+// dela só quando todos falam. Chamada com p.mu tomado.
+func (p *portaria) abreLugar(novo *canal) {
 	var outros, daLive []*canal
 	for c := range p.canais {
 		switch {
 		case c == novo || c.dados == nil || c.conta != novo.conta:
-		case l != nil && c.titular == l.titular:
+		case p.s.temLive(c.titular):
 			daLive = append(daLive, c)
 		default:
 			outros = append(outros, c)
@@ -469,9 +485,9 @@ func (p *portaria) abreLugar(novo *canal, l *live) {
 	p.solta(slices.MinFunc(outros, maisParado))
 }
 
-// oi é a primeira mensagem: quem é o dono e como está o servidor.
+// oi é a primeira mensagem: quem é o dono e o que a pessoa tem no ar.
 func (p *portaria) oi(c *canal) campos {
-	r := p.s.situacao(c.titular)
+	r, _ := p.s.situacao(c.titular) // lotado também: sem o oi, o plugin não abre o canal
 	r["v"], r["op"], r["versao"], r["dono"] = versaoMensagens, "oi", versaoMensagens, p.lista.lista().Dono
 	return r
 }
@@ -504,10 +520,8 @@ func (p *portaria) atende(c *canal, q pedido, agora time.Time) (campos, error) {
 	c.usado = agora
 	dentro := c.recentes.mensagem(q.Op, agora)
 	p.mu.Unlock()
-	if l := p.s.noAr(); l != nil && l.titular == c.titular {
-		p.s.balcao.mu.Lock()
-		p.s.balcao.ouvido = agora
-		p.s.balcao.mu.Unlock()
+	if l := p.s.liveDe(c.titular); l != nil {
+		l.ouvido.Store(&agora)
 	}
 	switch {
 	case q.V != versaoMensagens:

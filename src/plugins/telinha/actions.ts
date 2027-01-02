@@ -63,9 +63,9 @@ export async function listSources(): Promise<CaptureSource[]> {
 
 /**
  * Comeca (ou troca a fonte de) a transmissao. Chame direto do clique do usuario: o Discord so libera a
- * captura logo apos um gesto. Rejeita com mensagem em pt-BR (tambem vai para lastError).
+ * captura logo apos um gesto. Rejeita com mensagem em pt-BR (tambem vai para lastError). Devolve por onde ela foi.
  */
-export function startStreaming(opts: StreamOptions): Promise<void> {
+export function startStreaming(opts: StreamOptions): Promise<"server" | "direct"> {
     return streaming.startStreaming(opts);
 }
 
@@ -76,7 +76,7 @@ export function startStreaming(opts: StreamOptions): Promise<void> {
  * Bloqueada (rejeita com o motivo, o mesmo de getState().local.qualityLock) enquanto um envio H.264 da placa de video
  * ainda nao mandou video ou com um envio travado: desmontar esse envio pode travar o Discord (streaming.ts → qualityLockOf).
  */
-export function changeStreamQuality(quality: Quality): Promise<void> {
+export function changeStreamQuality(quality: Quality): Promise<unknown> {
     const { local } = rt;
     if (!local) return Promise.reject(new Error("Você não está transmitindo."));
     if (local.quality === quality) return Promise.resolve();
@@ -200,9 +200,12 @@ export function findPeerByDiscordId(id: string): RemotePeer | undefined {
     return peers.find(p => p.identity === "verified") ?? peers[0];
 }
 
-/** Stream da captura local (previa da sua propria transmissao), ou null se voce nao esta transmitindo. Toque sempre mudo. */
+/**
+ * Stream da captura local (previa da sua propria transmissao), ou null se voce nao esta transmitindo. Toque sempre mudo. Pelo
+ * servidor, so o som: a previa nao aparece e some conforme alguem recebe direto daqui.
+ */
 export function getLocalPreviewStream(): MediaStream | null {
-    return rt.local?.stream ?? null;
+    return rt.local?.server?.sound ?? rt.local?.stream ?? null;
 }
 
 /** Limpa lastError (ex.: quando a UI fecha o aviso). */

@@ -43,7 +43,7 @@ const PLUGIN_NAME = "Telinha";
 const HELPER = "telinha-audio.exe";
 const LIVE_HELPER = "telinha-live.exe";
 const TEST_SERVER = process.env.TELINHA_TEST_SERVER === "1";
-const LOADER_FILES = ["main.js", "payload.js", "preload.js", "register.js", "stub-template.js", "updater.js"];
+const LOADER_FILES = ["main.js", "payload.js", "preload.js", "preload-images.js", "register.js", "stub-template.js", "updater.js"];
 // Vencord's JSX inject (VencordCreateElement -> Vencord.Webpack.Common.React.createElement), used from the pinned checkout
 const REACT_INJECT = ".vencord/scripts/build/inject/react.mjs";
 

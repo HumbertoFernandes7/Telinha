@@ -26,7 +26,9 @@
  *      Vencord's own rewrite (Electron keeps a single listener; Vencord then replaces the method by a noop)
  *   4. Dormant fallback: a BrowserWindow subclass under Vencord's, which swaps in our preload only when
  *      the renderer hook never fired (e.g. a future Vencord renamed the channel)
- *   5. Chromium features the user turned on in the plugin (capture-flags.json, PAYLOAD.md section 6.1: the GPU capture and
+ *   5. preload-images.js on Discord's pages (session.registerPreloadScript): the pictures telinha-live.exe captures reach the
+ *      page through it. Missing or refused = the plugin keeps Chromium's own capture
+ *   6. Chromium features the user turned on in the plugin (capture-flags.json, PAYLOAD.md section 6.1: the GPU capture and
  *      the GPU's AV1 encoder), which only take effect when they are on the command line before app ready; and, on Windows
  *      with or without that file, a new encoder for each picture size (KEEP_ENCODER_FEATURE)
  *
@@ -85,6 +87,8 @@ const state = {
     bootConfirmed: false,
     // what capture-flags.json asked for at this start and what was applied (applyCaptureFlags); read by the plugin's natives
     capture: null,
+    // preload-images.js on Discord's pages (registerImagesPreload); read by the plugin's natives to say why it is missing
+    images: null,
     errors: []
 };
 
@@ -372,6 +376,31 @@ function installPreloadFallback() {
     require.cache[electronPath].exports = exportsWithOurs;
 }
 
+/**
+ * preload-images.js on every page of the default session, before Discord opens its window (the script itself only acts on
+ * discord.com's main frame). Next to Vencord's and Discord's preloads, never instead of them. Own try, own log line, and
+ * never a boot problem: without it the plugin only keeps Chromium's own capture.
+ */
+function registerImagesPreload() {
+    const images = state.images = { registered: false, reason: null };
+    const no = reason => {
+        images.reason = reason;
+        log(`images: preload not registered: ${reason}`);
+    };
+    const filePath = path.join(__dirname, "preload-images.js");
+    if (process.platform !== "win32") return no("Windows only");
+    if (!fs.existsSync(filePath)) return no("preload-images.js is missing");
+    try {
+        const { app, session } = require("electron");
+        app.whenReady().then(() => {
+            session.defaultSession.registerPreloadScript({ type: "frame", id: "telinha-images", filePath });
+            images.registered = true;
+        }).catch(err => no(firstLine(err)));
+    } catch (err) {
+        no(firstLine(err));
+    }
+}
+
 // ------------------------------------------------------------------------------------------- capture flags (PAYLOAD.md 6.1)
 
 /**
@@ -633,6 +662,7 @@ function prepare() {
     step("natives ipc", () => registerNatives(natives, methodMap));
     step("addon ipc", () => registerNatives(ownNatives, addonMap, state.addonChannels));
     step("csp", () => installCspChain(manifest));
+    registerImagesPreload();
     if (manifest.preloadFallback !== false) step("preload fallback", installPreloadFallback);
 }
 

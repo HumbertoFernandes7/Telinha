@@ -319,9 +319,13 @@ func naPraca(t *testing.T, relays []*relayFalso, faz func(t *testing.T, p *praca
 
 // poeLive deixa uma live no ar só de nome: é o que os relays perguntam.
 func (b *bancada) poeLive(l *live) {
+	v := []*live{l}
+	if l == nil {
+		v = nil
+	}
 	b.s.mu.Lock()
 	defer b.s.mu.Unlock()
-	b.s.live = l
+	b.s.lives.Store(&v)
 }
 
 // pedido é um "ligar" como o plugin publica. A oferta vazia basta para ter resposta: um erro.
@@ -645,7 +649,7 @@ func TestRelayDemaisComLive(t *testing.T) {
 				p.atende(t, "sem live", ruim)
 				time.Sleep(janelaRelay)
 
-				p.poeLive(&live{})
+				p.poeLive(&live{titular: titular{conta: idAna}})
 				for range 3 { // os pongs do relay também contam
 					time.Sleep(janelaRelay)
 					enche(maxQuadrosRelay - 10)
@@ -952,7 +956,7 @@ func TestRelayMensagemGrande(t *testing.T) {
 	r, bom := &relayFalso{}, &relayFalso{}
 	naPraca(t, []*relayFalso{r, bom}, func(t *testing.T, p *praca) {
 		_, c := r.conexoes()
-		partido := func(m string) {
+		partido := func(c *aberta, m string) {
 			for i := 0; i < len(m); i += 1000 {
 				fim := min(i+1000, len(m))
 				tipo := byte(websocket.ContinuationFrame)
@@ -967,7 +971,7 @@ func TestRelayMensagemGrande(t *testing.T) {
 		_, e := leEvento(p.plugin.publicacao(p.p.fechadura.Load().topico, fio, time.Now()))
 		m, _ := json.Marshal([]any{"EVENT", "srv", e})
 		inicio := time.Now()
-		partido(string(m))
+		partido(c, string(m))
 		respondidos(t, "o pedido em pedaços", bom, v, inicio, 0)
 
 		// o maior evento que um estranho consegue pôr no nosso tópico não derruba ninguém
@@ -980,10 +984,12 @@ func TestRelayMensagemGrande(t *testing.T) {
 		}
 
 		// maior que isso é defeito do relay: a conexão fecha, inteira ou em pedaços
-		for i, manda := range []func(){
-			func() { _ = websocket.Message.Send(c.Conn, `["NOTICE","`+strings.Repeat("A", maxDoRelay)+`"]`) },
-			func() { partido(`["NOTICE","` + strings.Repeat("A", maxDoRelay) + `"]`) },
-			func() {
+		for i, manda := range []func(*aberta){
+			func(c *aberta) {
+				_ = websocket.Message.Send(c.Conn, `["NOTICE","`+strings.Repeat("A", maxDoRelay)+`"]`)
+			},
+			func(c *aberta) { partido(c, `["NOTICE","`+strings.Repeat("A", maxDoRelay)+`"]`) },
+			func(c *aberta) {
 				for range maxDoRelay/16 + 1 { // pedaços vazios também contam
 					if _, err := c.cru.Write(quadro(false, websocket.TextFrame, "")); err != nil {
 						return
@@ -991,8 +997,8 @@ func TestRelayMensagemGrande(t *testing.T) {
 				}
 			},
 		} {
-			_, c = r.conexoes()
-			go manda()
+			_, c := r.conexoes()
+			go manda(c)
 			time.Sleep(time.Minute)
 			if n, _ := r.conexoes(); n != i+2 || c.fechou.IsZero() {
 				t.Errorf("gigante %d: %d conexões", i+1, n)

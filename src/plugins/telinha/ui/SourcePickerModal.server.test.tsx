@@ -34,7 +34,7 @@ import { openInHost } from "@test/helpers/wpf-modal";
 
 // o nucleo fica de fora: so interessa o que o seletor pede a ele (P4 e quem transmite pelo servidor)
 const started: StreamOptions[] = [];
-let startImpl: () => Promise<void> = async () => { };
+let startImpl: () => Promise<unknown> = async () => { };
 const actionsPath = require.resolve("@plugins/telinha/actions");
 const realActions = require(actionsPath);
 require.cache[actionsPath]!.exports = {
@@ -386,6 +386,81 @@ describe("Enviar por", () => {
         assert.deepEqual([opened, asked], [1, 3]);
         await transmit(modal);
         assert.equal(started[0].via, "server");
+    });
+
+    describe("cheio, com a captura pelo programa ligada", () => {
+        const FULL = "Servidor cheio: esta live vai direto do seu PC.";
+
+        beforeEach(() => {
+            settings.store.programCapture = true;
+            settings.store.liveServerInfo = { via: "server" };
+        });
+
+        test("\"Pelo servidor\" continua escolhido, com a dica, e transmite no proprio clique, direto", async () => {
+            const modal = await openPicker();
+            await answer(busy(FRIEND_ID));
+            assert.ok(modal.text().includes(FULL) && !modal.text().includes("Servidor ocupado"));
+            assert.deepEqual([serverOption().disabled, viaSelect()!.value], [false, "server"]);
+            assert.ok(modal.text().includes(DIRECT_SUBTITLE));
+            modal.click("Transmitir");
+            assert.deepEqual(started.map(o => o.via), ["full"], "sem nenhuma espera entre o clique e a captura");
+            await settle();
+            assert.deepEqual(toasts, [{ text: "Telinha: transmissão iniciada", variant: "success" }]);
+            assert.equal(settings.store.liveServerInfo.via, "server");
+        });
+
+        test("\"Direto\" tambem e escolha: sem dica, e fica lembrado", async () => {
+            const modal = await openPicker();
+            await answer(busy(FRIEND_ID));
+            choose("direct");
+            assert.ok(!modal.text().includes(FULL));
+            await transmit(modal);
+            assert.deepEqual([started[0].via, settings.store.liveServerInfo.via], [undefined, "direct"]);
+        });
+
+        test("clicou esperando a resposta, ou ele encheu so ao comecar: vai direto, sem erro, e o aviso nao diz que foi pelo servidor", async () => {
+            const waiting = await openPicker();
+            await transmit(waiting);
+            await answer(busy(FRIEND_ID));
+            assert.deepEqual(started.map(o => o.via), ["full"]);
+
+            startImpl = async () => "direct";
+            const late = await openPicker();
+            await answer(state());
+            await transmit(late);
+            assert.deepEqual(started.map(o => o.via), ["full", "server"]);
+            assert.deepEqual(toasts.map(t => t.text), ["Telinha: transmissão iniciada", "Telinha: transmissão iniciada"]);
+            assert.equal(settings.store.liveServerInfo.via, "server");
+        });
+
+        test("a espera pela resposta conta no prazo do programa: a hora que vai e a do clique", async t => {
+            const modal = await openPicker();
+            let now = 50_000;
+            t.mock.method(performance, "now", () => now);
+            await transmit(modal);
+            now += 2500;
+            await answer(busy(FRIEND_ID));
+            assert.deepEqual(started.map(o => o.clickedAt), [50_000]);
+        });
+
+        test("esvaziou com a tela aberta: volta a ser pelo servidor; \"Atualizar lista\" tambem pergunta", async () => {
+            const modal = await openPicker();
+            await answer(busy(FRIEND_ID));
+            modal.click("Atualizar lista");
+            await settle();
+            assert.equal(asked, 2);
+            await answer(state());
+            assert.ok(modal.text().includes(CHOSEN) && modal.text().includes(SERVER_SUBTITLE));
+            await transmit(modal);
+            assert.equal(started[0].via, "server");
+        });
+
+        test("o que nao e servidor cheio continua como hoje", async () => {
+            const modal = await openPicker();
+            await answer(new ServerError("naoLiberado"));
+            assert.ok(modal.text().includes("Você não está liberado neste servidor."));
+            assert.deepEqual([serverOption().disabled, viaSelect()!.value], [true, "direct"]);
+        });
     });
 
     test("dois avisos seguidos com as respostas trocadas: vale a do ultimo", async () => {

@@ -5,12 +5,14 @@
  */
 
 // telinha-live.exe: captura uma tela ou janela e codifica UMA vez em H.265 na placa de video. Sem janela, sem icone, sem
-// console. O video vai para o servidor (--server), para um arquivo (--out) ou e descartado.
+// console. O video vai para o servidor (--server), para um arquivo (--out) ou e descartado. A mesma captura tambem pode ir, sem
+// codificar, para outro processo (--images).
 //
 // Uso:
 //     telinha-live.exe --source window:<HWND> | screen@<x>,<y> | screen:<indice ou HMONITOR>
 //                      [--max-height 720|1080|1440] [--fps 60] [--kbps 12000] [--seconds <n>]
 //                      [--out arquivo.h265] [--stats] [--parent <pid>] [--server [--stun <ipv4 ou nome>:<porta>]] [--speed 0..100]
+//                      [--images <pid>]
 //     telinha-live.exe --version
 //
 // screen@x,y e o monitor que tem esse ponto, em pixels reais (aceita negativo): e o unico jeito de dizer a tela certa, porque
@@ -18,11 +20,20 @@
 // --server abre uma porta UDP, diz as rotas deste PC e espera o comando connect. So codifica com o servidor respondendo: 3 s sem
 // resposta, segura; 15 s, encerra. --stun soma as rotas o endereco publico dessa porta: o servidor da live precisa dele quando quem
 // transmite esta em outra casa. Sem resposta em 1 s, vao so as locais.
+// --images poe as imagens em texturas que o processo <pid> le direto da placa (images.h), quando o comando images mandar. Sem
+// --server, e so isso que ele faz: nao abre o codificador, nem precisa de placa que tenha um, e o --out fica vazio.
 // O quadro que sai tem um tamanho so, do comeco ao fim: 1280x720, 1920x1080 ou 2560x1440, pelo --max-height.
 //
 // Eventos no stdout e comandos no stdin, uma linha JSON cada (ver control.h):
 //     {"ev":"ready",...}  {"ev":"stats",...}  {"ev":"size",...}  {"ev":"bitrate",...}
 //     {"ev":"routes","list":"<ip>:<porta>,..."}  {"ev":"net","state":"connected|silent|back|lost|bye"}     so com --server
+//     {"ev":"textures","set":1,"handles":"<n>,...","w":...,"h":...,"vendor":...,"device":...,"twins":0}     so com --images: o conjunto 1,
+//                                                                   antes da primeira imagem dele. Os handles valem no <pid>
+//                                                                   ate o conjunto seguinte ou o fim, e os numeros voltam:
+//                                                                   "image" de outro conjunto e para ignorar. `twins`: quantas
+//                                                                   outras placas do PC tem este mesmo codigo
+//     {"ev":"image","set":1,"i":2,"n":...,"at":...}                 a placa terminou a textura 2: e de quem recebe, ate o "free". `at`:
+//                                                                   hora da imagem, em us do QPC, sempre para a frente
 //     {"ev":"end","reason":"seconds|stop|source-closed|parent-gone|stdout-closed|out-closed|server-gone|server-bye",...}
 //     {"ev":"error","stage":"...","hr":"0x...","text":"..."}     e o programa acaba (codigo 1). Abrir de novo resolve quando a
 //                                                                   etapa e gpu-lost (a placa reiniciou) ou encoder-stuck.

@@ -139,3 +139,71 @@ export const screen = {
 };
 
 export const ipcMain = { handle() { }, on() { }, removeHandler() { } };
+
+/** One texture of the fake sharedTexture: who still holds it, as Electron counts (this process, and the page once it answered). */
+export class FakeTexture {
+    main = true;
+    page = false;
+    freed = false;
+    /** subtle.release() calls: the only way to free what a reloaded page took along; tells nobody */
+    forced = 0;
+    readonly subtle = {
+        release: () => {
+            this.forced++;
+            this.freed = true;
+        }
+    };
+
+    constructor(readonly options: { textureInfo: any; allReferencesReleased?: () => void; }) { }
+
+    release() {
+        if (!this.main) throw new Error("not found");
+        this.main = false;
+        this.check();
+    }
+
+    /** the page closed its last VideoFrame */
+    pageRelease() {
+        this.page = false;
+        this.check();
+    }
+
+    private check() {
+        if (this.main || this.page || this.freed) return;
+        this.freed = true;
+        this.options.allReferencesReleased?.();
+    }
+}
+
+/** A sendSharedTexture still without an answer. answer() = the page imported it; expire() = Electron's 1 s is over. */
+export interface FakeSend { tex: FakeTexture; frame: unknown; args: any[]; answer(): void; expire(): void; }
+
+/** Electron's experimental sharedTexture, main process side. A test plays the page: sends[n].answer(), then tex.pageRelease(). */
+export const sharedTexture = {
+    imported: [] as FakeTexture[],
+    sends: [] as FakeSend[],
+    /** replace to make the import throw */
+    importImpl: null as (() => void) | null,
+    importSharedTexture(options: FakeTexture["options"]) {
+        sharedTexture.importImpl?.();
+        const tex = new FakeTexture(options);
+        sharedTexture.imported.push(tex);
+        return tex;
+    },
+    sendSharedTexture({ frame, importedSharedTexture: tex }: { frame: unknown; importedSharedTexture: FakeTexture; }, ...args: unknown[]) {
+        return new Promise<void>((resolve, reject) => {
+            sharedTexture.sends.push({
+                tex, frame, args,
+                answer: () => {
+                    tex.page = true;
+                    resolve();
+                },
+                expire: () => reject(new Error("transfer shared texture timed out"))
+            });
+        });
+    },
+    reset() {
+        sharedTexture.imported.length = sharedTexture.sends.length = 0;
+        sharedTexture.importImpl = null;
+    }
+};

@@ -223,6 +223,14 @@ export const settings = definePluginSettings({
         hidden: (): boolean => !serverSendSupported() || !settings.store.liveServer,
         component: () => liveServerListElement()
     },
+    // core/programCapture.ts diz se serve neste PC; lida no comeco de cada transmissao
+    programCapture: {
+        type: OptionType.BOOLEAN,
+        displayName: "Captura pelo programa do Telinha (em teste)",
+        description: "O programa do Telinha captura a tela uma vez só, e a mesma imagem serve para o servidor e para quem recebe direto do seu PC. Se o servidor lotar, quem chega depois recebe direto, sozinho. Vale na próxima transmissão.",
+        default: false,
+        hidden: () => !serverSendSupported()
+    },
     // a ultima escolha de "Enviar por" (ui/SourcePickerModal.tsx) e o que se sabe do servidor salvo (core/server/owner.ts);
     // nao aparece na pagina
     liveServerInfo: {
