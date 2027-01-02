@@ -232,7 +232,7 @@ class ProgramLive implements ServerLive {
             }, this.notice);
         } catch (e) {
             this.stop();
-            throw new Error(this.startErrorText(e));
+            throw new Error(this.startErrorText(e), { cause: e });
         } finally {
             signal.removeEventListener("abort", cancel);
         }

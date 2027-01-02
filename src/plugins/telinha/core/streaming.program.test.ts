@@ -5,7 +5,7 @@
  */
 
 // A live direta com a imagem do telinha-live.exe (core/directProgram.ts + core/streaming.ts): abrir, a captura do Chromium de
-// reserva no mesmo clique, as quedas, e trocar de fonte. O
+// reserva no mesmo clique, as quedas, trocar de fonte, o servidor ja cheio ao comecar. O
 // nucleo de verdade, com o programa, o servidor, a ponte das imagens e o gerador de mentira.
 // Rodar:  pnpm test:file src/plugins/telinha/core/streaming.program.test.ts  (todos: pnpm test:unit)
 
@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, test, type TestContext } from "node:te
 import { changeStreamQuality, getLocalPreviewStream } from "@plugins/telinha/actions";
 import { setServerLinkOpener } from "@plugins/telinha/core/server/availability";
 import { openTunnelLink } from "@plugins/telinha/core/server/link";
+import { getState } from "@plugins/telinha/store";
 import { installWebAudio } from "@test/fakes/audio";
 import { pluginSettings } from "@test/fakes/vencord";
 import { captureStream, type FakeRTCPeerConnection } from "@test/fakes/webrtc";
@@ -174,7 +175,7 @@ describe("a live direta pelo programa", () => {
     });
 
     test("ligada: so o programa captura, so com as imagens, e quem assiste recebe a imagem dele", async () => {
-        await startStreaming(screenOptions());
+        assert.equal(await startStreaming(screenOptions()), "direct");
         await watch("peerA", "Bia");
         await playing(3);
 
@@ -539,8 +540,47 @@ describe("a live direta pelo programa", () => {
         assert.ok(sender("peerA").track === images.tracks[1]);
     });
 
+    // #endregion
+    // #region "Pelo servidor" com ele cheio ao comecar
+
+    for (const motivo of ["ocupado", "cheio"]) {
+        test(`o servidor responde "${motivo}" ao comecar: vai direto, sozinha, sem erro`, async () => {
+            server.refuse = { iniciar: motivo };
+            assert.equal(await startStreaming(screenOptions({ via: "server" })), "direct");
+            await watch("peerA", "Bia");
+            assert.deepEqual([captures(), rt.lastError, !!local().program, !!local().server, getState().local?.qualityLock ?? null], [0, null, true, false, null]);
+            assert.deepEqual(program.started.at(-1), ONLY_IMAGES);
+            assert.ok(sender("peerA").track === images.tracks.at(-1));
+            assert.match(pathLines().at(-1)!, /^Captura pelo programa: live direta, porque o servidor está cheio, com a imagem do programa \(/);
+        });
+    }
+
+    test("o seletor ja sabia que ele esta cheio: nem pergunta, e o log diz por que foi direto", async () => {
+        await startStreaming(screenOptions({ via: "full" }));
+        assert.deepEqual([server.asked, order], [[], ["abre 5"]]);
+        assert.match(pathLines()[0], /^Captura pelo programa: live direta, porque o servidor está cheio, /);
+    });
+
+    test("cheio e sem o programa servir: direto, com a captura do Chromium", async () => {
+        page.TelinhaImages!.problem = "sem sharedTexture";
+        server.refuse = { iniciar: "cheio" };
+        assert.equal(await startStreaming(screenOptions({ via: "server" })), "direct");
+        assert.equal(pathLines().at(-1), "Captura pelo programa: live direta, porque o servidor está cheio, com a captura do Chromium (sem sharedTexture)");
+        assert.deepEqual([captures(), rt.lastError], [1, null]);
+    });
+
+    test("conta nao liberada, servidor fora do ar, ou a opcao desligada: o erro de hoje, e nada captura", async () => {
+        for (const [reason, on] of [["naoLiberado", true], ["fora", true], ["ocupado", false], ["cheio", false]] as const) {
+            pluginSettings.set("programCapture", on);
+            server.refuse = { iniciar: reason };
+            await assert.rejects(startStreaming(screenOptions({ via: "server" })), /Clique em Transmitir para mandar direto do seu PC\.$/, reason);
+            assert.deepEqual([rt.local, captures()], [null, 0], reason);
+            assert.match(rt.lastError ?? "", /Clique em Transmitir/, reason);
+        }
+    });
+
     test("o servidor livre: pelo servidor, e o log e o diagnostico dizem", async () => {
-        await startStreaming(screenOptions({ via: "server" }));
+        assert.equal(await startStreaming(screenOptions({ via: "server" })), "server");
         assert.deepEqual(pathLines(), ["Captura pelo programa: live pelo servidor"]);
         assert.ok(captureBoostDiagnostics().includes("captura pelo programa: ligada; última live: pelo servidor"));
     });

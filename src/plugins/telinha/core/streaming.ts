@@ -48,7 +48,7 @@ import { errorText, log, logThrottled, notePrivateTitle } from "./log";
 import { getNative, type TelinhaNative } from "./nativeApi";
 import { containedCount, containPeerConnection, isContained, renegotiate, type SendPlan } from "./peerConnection";
 import { me, sendPresence } from "./presence";
-import { noteLivePath } from "./programCapture";
+import { fullGoesDirect, noteLivePath } from "./programCapture";
 import { CaptureMonitor } from "./quality/captureMonitor";
 import { isQuality, QUALITIES, RESOLUTION_WIDTH, sourceSizeNote } from "./quality/choice";
 import { QualityController } from "./quality/controller";
@@ -517,7 +517,8 @@ async function captureWithChromium(native: TelinhaNative, source: CaptureSource,
 
 const HWACCEL_OFF_TEXT = "A aceleração de hardware do Discord está desligada: sem ela, o Telinha não transmite. Ligue em Configurações > Avançado > Aceleração de hardware (o Discord reinicia).";
 
-export async function startStreaming(opts: StreamOptions): Promise<void> {
+/** Devolve por onde ela foi: com o servidor cheio, nem sempre pelo que foi pedido. */
+export async function startStreaming(opts: StreamOptions): Promise<"server" | "direct"> {
     if (starting) {
         // vai para lastError como as outras recusas (a barra e o seletor de fonte mostram o motivo); a partida em curso o limpa ao terminar
         const msg = "A transmissão já está sendo iniciada.";
@@ -569,10 +570,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
         // ("Tela 1"): so a linha abaixo, que a regra da linha da captura ja cobre
         if (kind === "window") notePrivateTitle(source.name);
         // no ar o caminho nao muda: trocar a fonte de uma live pelo servidor ja parou no qualityLockOf
-        if (!onAir && opts.via === "server") {
-            await startServerLive(source, kind, opts, chosenAccess);
-            return;
-        }
+        if (!onAir && opts.via === "server" && await startServerLive(source, kind, opts, chosenAccess)) return "server";
 
         /**
          * Trocando: o que impede a troca agora. De novo, antes do audio da tela (que toma o lugar do audio no ar: screenAudio.ts →
@@ -609,14 +607,15 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
                 } : undefined,
                 before: onAir?.program
             }, programHooks(kind));
+            const full = !onAir && (opts.via ?? "direct") !== "direct" ? ", porque o servidor está cheio" : "";
             if (typeof opened === "string") {
                 late = undefined;
                 audioCutText = null;
-                noteLivePath(`direta, com a captura do Chromium (${opened})`);
+                noteLivePath(`direta${full}, com a captura do Chromium (${opened})`);
             } else {
                 program = opened;
                 log.info(`Iniciando transmissão: ${kind === "screen" ? "tela" : "janela"} "${source.name}" em ${opts.quality} ${opts.withAudio ? "com" : "sem"} áudio, pelo programa do Telinha`);
-                noteLivePath(`direta, com a imagem do programa (${program.describe()})`);
+                noteLivePath(`direta${full}, com a imagem do programa (${program.describe()})`);
             }
         }
 
@@ -781,6 +780,7 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
             stopStreaming("o acerto do tamanho dos quadros parou");
             setLastError(EVEN_FAILED_TEXT);
         });
+        return "direct";
     } catch (e) {
         // o rt.local ainda nao e desta captura: o stopCapture nunca vai parar o acerto dela
         if (even && rt.local?.even !== even) even.stop();
@@ -801,8 +801,11 @@ export async function startStreaming(opts: StreamOptions): Promise<void> {
     }
 }
 
-/** Live nova pelo servidor (core/server/live.ts): a captura e a imagem sao do programa dela, entao nada da captura daqui roda. */
-async function startServerLive(source: CaptureSource, kind: "screen" | "window", { quality, withAudio }: StreamOptions, chosenAccess: AccessChoice | null) {
+/**
+ * Live nova pelo servidor (core/server/live.ts): a captura e a imagem sao do programa dela, entao nada da captura daqui roda.
+ * false = ele esta cheio, e a live vai direto deste PC.
+ */
+async function startServerLive(source: CaptureSource, kind: "screen" | "window", { quality, withAudio }: StreamOptions, chosenAccess: AccessChoice | null): Promise<boolean> {
     log.info(`Iniciando transmissão: ${kind === "screen" ? "tela" : "janela"} "${source.name}" em ${quality} ${withAudio ? "com" : "sem"} áudio, pelo servidor`);
     serverStart = new AbortController();
     try {
@@ -822,6 +825,10 @@ async function startServerLive(source: CaptureSource, kind: "screen" | "window",
             direct: sendDirectFromServer,
             ...programHooks(kind)
         });
+        return true;
+    } catch (e) {
+        if (!fullGoesDirect((e as Error).cause)) throw e;
+        return false;
     } finally {
         serverStart = null;
     }

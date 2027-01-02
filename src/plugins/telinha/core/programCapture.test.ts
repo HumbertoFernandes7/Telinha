@@ -16,8 +16,8 @@ import { settings } from "@plugins/telinha/settings";
 import { installNative, type NativeEnv } from "@test/fakes/native";
 import { pluginSettings } from "@test/fakes/vencord";
 
-import { noteLivePath, programCaptureDiagnostics, programCaptureProblem, programGpuServes, refuseProgramCapture, resetProgramCaptureForTests } from "./programCapture";
-import type { PageImages } from "./server/types";
+import { fullGoesDirect, noteLivePath, programCaptureDiagnostics, programCaptureProblem, programGpuServes, refuseProgramCapture, resetProgramCaptureForTests } from "./programCapture";
+import { type PageImages, ServerError } from "./server/types";
 
 const AMD = "placa de vídeo AMD, ainda não testada";
 const page = globalThis as { TelinhaImages?: PageImages; };
@@ -70,6 +70,13 @@ test("placa AMD: pelo ambiente, e pelo nome da que o programa abriu, que vale at
         assert.equal(programGpuServes(gpu), false, gpu);
         assert.equal(await programCaptureProblem(), AMD);
     }
+});
+
+test("so o servidor cheio, com a opcao ligada, manda a live direto", () => {
+    const answers = [new ServerError("ocupado", "1"), new ServerError("cheio"), new ServerError("naoLiberado"), new ServerError("semResposta"), "free", undefined];
+    assert.deepEqual(answers.map(fullGoesDirect), [true, true, false, false, false, false]);
+    pluginSettings.load({});
+    assert.deepEqual(answers.map(fullGoesDirect), answers.map(() => false));
 });
 
 test("o diagnostico diz por onde foi a ultima live; desligada, nem existe", () => {

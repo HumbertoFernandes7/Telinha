@@ -10,6 +10,7 @@ import { FormSwitch } from "@components/FormSwitch";
 import { Paragraph } from "@components/Paragraph";
 import { clearLastError, getScreenAudioStatus, isPipeWireSource, listSources, noGpuSendText, recaptureLock, screenAudioSupported, startStreaming, stopStreaming } from "@plugins/telinha/actions";
 import { discordHwAccelSetting } from "@plugins/telinha/core/hwAccel";
+import { fullGoesDirect } from "@plugins/telinha/core/programCapture";
 import { HINT_2K, qualityOf, splitQuality } from "@plugins/telinha/core/quality/choice";
 import { onScreenAudioHelperProblem, refreshScreenAudioChromium, type ScreenAudioChromium, screenAudioFlagState } from "@plugins/telinha/core/screenAudioChromium";
 import { askAvailability, openServerLink, type ServerAnswer, serverProblem, serverStartError, type ServerVia } from "@plugins/telinha/core/server/availability";
@@ -196,11 +197,14 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
     const lockFor = (source: CaptureSource | null) => switching && live && source ? recaptureLock(live.qualityLock, source.id === live.source.id) : null;
     const lock = lockFor(selected);
 
-    const serverDown = availability instanceof ServerError;
+    // cheio, mas com a opcao que manda direto deste PC quem nao coube: pode ser escolhido
+    const serverFull = fullGoesDirect(availability);
+    const serverDown = availability instanceof ServerError && !serverFull;
     const shownVia: ServerVia = serverAnswer && !serverDown ? via : "direct";
     let viaHint: string | null = null;
     if (availability === "checking") viaHint = "Conferindo o servidor…";
     else if (serverDown) viaHint = serverProblem(availability);
+    else if (shownVia === "server" && serverFull) viaHint = "Servidor cheio: esta live vai direto do seu PC.";
     else if (shownVia === "server") {
         const owner = settings.store.liveServerInfo?.dono?.nome;
         viaHint = `A imagem sai uma vez do seu PC e passa pelo servidor${owner ? ` de ${owner}` : ""}.`;
@@ -208,7 +212,7 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
 
     const refresh = () => {
         // o que impedia pode ter passado com a tela aberta
-        if (serverLink && serverDown) {
+        if (serverLink && (serverDown || serverFull)) {
             setAvailability("checking");
             setServerAnswer(askAvailability(serverLink));
         }
@@ -233,27 +237,28 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
         }
         setStarting(true);
         setStartError(null);
-        const byServer = shownVia === "server";
+        let byServer = shownVia === "server" && !serverFull;
         try {
             // so o caminho pelo servidor espera: no direto, a captura tem que sair do proprio clique
             if (byServer) {
                 const answer = await serverAnswer!;
                 if (closed.current) return;
-                if (answer !== "free") throw new Error(serverStartError(answer));
+                if (fullGoesDirect(answer)) byServer = false;
+                else if (answer !== "free") throw new Error(serverStartError(answer));
             }
             serverStarting.current = byServer && !getState().local;
-            await startStreaming({
+            const went = await startStreaming({
                 source,
                 quality: qualityOf(resolution, fps),
                 withAudio: audio && ((source.kind !== "screen" && !isPipeWireSource(source.id)) || screenAudioReady),
                 ...(switching ? {} : { access, ...(access === "password" ? { password } : {}) }),
-                ...(byServer ? { via: "server" as const } : {})
+                ...(shownVia === "server" ? { via: byServer ? "server" : "full" } : {})
             });
             serverStarting.current = false;
             // lembrada so quando da para escolher: com o servidor ocupado ou mudo, o "Direto" nao foi escolha
-            if (byServer || availability === "free") settings.store.liveServerInfo = { ...settings.plain.liveServerInfo, via: shownVia };
+            if (shownVia === "server" || availability === "free" || serverFull) settings.store.liveServerInfo = { ...settings.plain.liveServerInfo, via: shownVia };
             modalProps.onClose();
-            const started = byServer ? "Telinha: transmissão iniciada pelo servidor" : "Telinha: transmissão iniciada";
+            const started = byServer && went !== "direct" ? "Telinha: transmissão iniciada pelo servidor" : "Telinha: transmissão iniciada";
             showToast({ text: switching ? "Telinha: transmissão trocada" : started, variant: "success" });
         } catch (e) {
             serverStarting.current = false;
@@ -330,7 +335,7 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
             title={switching ? "Trocar o que você transmite" : "Transmitir com Telinha"}
             subtitle={switching
                 ? "Quem está assistindo passa a ver a nova tela ou janela."
-                : shownVia === "server"
+                : shownVia === "server" && !serverFull
                     ? "Escolha o que seus amigos na call vão ver. A imagem vai uma vez para o servidor, que repassa a eles."
                     : "Escolha o que seus amigos na call vão ver. A imagem vai direto do seu PC para o deles, sem servidor."}
             notice={startError ? { message: `Não foi possível começar a transmissão: ${startError}`, type: "critical" } : undefined}

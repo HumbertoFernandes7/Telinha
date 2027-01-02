@@ -11,7 +11,7 @@ import { settings } from "@plugins/telinha/settings";
 
 import { log } from "./log";
 import { serverSendSupported } from "./server/availability";
-import type { PageImages } from "./server/types";
+import { type PageImages, ServerError } from "./server/types";
 import { environment } from "./stuckEncoder";
 
 /** Uma RX 9070 XT derrubou o Discord no 2o codificador H.265 (30/11/2026): AMD fica de fora ate ser testada. */
@@ -42,6 +42,11 @@ export function programGpuServes(gpu: string): boolean {
     if (!/\b(AMD|Radeon)\b/i.test(gpu)) return true;
     refuseProgramCapture(AMD_TEXT);
     return false;
+}
+
+/** O servidor da live esta cheio, e isso nao impede a live: ela vai direto deste PC, com quem chegar depois. */
+export function fullGoesDirect(answer: unknown): boolean {
+    return !!settings.store.programCapture && answer instanceof ServerError && (answer.motivo === "ocupado" || answer.motivo === "cheio");
 }
 
 /** Por onde a live foi, e por que: uma linha no log e no diagnostico. */

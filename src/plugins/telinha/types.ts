@@ -149,8 +149,11 @@ export interface StreamOptions {
     access?: AccessMode;
     /** com access "password": a senha desta transmissao (so na memoria; esquecida quando ela acaba) */
     password?: string;
-    /** por onde o video vai; ausente = "direct" (trocando de fonte com a transmissao no ar, o caminho nao muda) */
-    via?: "direct" | "server";
+    /**
+     * por onde o video vai; ausente = "direct" (trocando de fonte com a transmissao no ar, o caminho nao muda). "full" = o
+     * servidor foi o escolhido e esta cheio: vai direto
+     */
+    via?: "direct" | "server" | "full";
 }
 
 export type ViewerStatus = "connecting" | "waiting-first-frame" | "playing" | "ended" | "error";
