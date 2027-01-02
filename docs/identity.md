@@ -152,8 +152,8 @@ Não impede:
   admitida, não vê a presença, não recebe a transmissão nem respostas, o que ela manda (presença, pedidos,
   stream) é ignorado, sai da lista de peers e vira só um alerta "Uma conexão apresentou uma prova de identidade
   falsa de Ana — ignorada". Log uma vez (sem IPs).
-- **`requireVerifiedIdentity`** ("Exigir identidade verificada", **ligada por padrão**, escondida sem Client
-  ID), vale para "Quem pode assistir: Todos da call": quem não está verificado e está no seu canal de voz continua
+- **`requireVerifiedIdentity`** ("Exigir identidade verificada", **ligada por padrão**; na página do
+  plugin, só aparece para quem já a desligou), vale para "Quem pode assistir: Todos da call": quem não está verificado e está no seu canal de voz continua
   vendo a sua presença, mas o pedido para assistir cai em Permitir/Recusar, e o pedido mostra "não verificado".
   **Desligada**: não verificado funciona como na v0.1.0. Mudar a opção no meio da transmissão não derruba quem já
   assiste. Os outros modos de "Quem pode assistir" (v0.2.0, `core/access.ts`): "Só meus amigos do Discord" só
@@ -262,14 +262,15 @@ Dois PCs (ou duas contas) com este build, no mesmo canal de voz. Ter "Copiar dia
    Se der `invalid_client`: ligar **Public Client** no portal. Se der erro de escopo: testar
    `OAUTH_SCOPES = ["openid", "identify"]`.
 2. **Página do plugin**: "Identidade no Discord: autorizado" + **Desvincular**; "Exigir identidade verificada"
-   aparece ligada.
+   não aparece (ligada, o padrão).
 3. **Verificado**: com os dois autorizados, cada um vê o outro com "✔ verificado" em "Quem está transmitindo"
    e "Quem está assistindo"; a dica da etiqueta TELINHA diz "(identidade verificada)"; assistir funciona sem
    pedido de aprovação (transmitindo com "Quem pode assistir: Todos da call").
 4. **Não verificado**: no PC B, **Desvincular** e sair/entrar na call. A vê B como "não verificado"; B ainda
    vê A transmitindo; B pede para assistir → A recebe "B quer assistir · não verificado" com Permitir/Recusar
    (em "Todos da call"); Permitir → B assiste; Recusar → B vê a recusa.
-5. **Opção desligada**: em A, desligar "Exigir identidade verificada" → B (não verificado) assiste direto,
+5. **Opção desligada**: em A, desligar "Exigir identidade verificada" (no padrão ela fica fora da página: no console do
+   Discord, `Vencord.Settings.plugins.Telinha.requireVerifiedIdentity = false`) → B (não verificado) assiste direto,
    como na v0.1.0. Religar.
 6. **Autorizar no meio da call**: B autoriza com os dois na call → em A, B passa de "não verificado" para
    "✔ verificado" sem reconectar (ação "identity").

@@ -154,7 +154,6 @@ describe("o que aparece na pagina", () => {
     const WINDOWS = "Mozilla/5.0 (Windows NT 10.0)";
     // [chave, valor diferente do padrao, padrao]
     const HIDDEN_AT_DEFAULT = [
-        ["groupPassword", "senha", ""],
         ["rejectOutsiders", false, true],
         ["requireVerifiedIdentity", false, true],
         ["autoQuality", false, true],
@@ -184,12 +183,19 @@ describe("o que aparece na pagina", () => {
 
     test("instalacao nova no Windows: a lista e a ordem (os componentes se escondem sozinhos)", t => {
         t.mock.getter(navigator, "userAgent", () => WINDOWS);
-        assert.equal(shown().join(), "playSounds,captureByProgram,codec,codecStatus,liveServer,autoUpdate,shareDiagnostics");
+        assert.equal(shown().join(), "playSounds,captureByProgram,codec,codecStatus,liveServer,autoUpdate,shareDiagnostics,groupPassword");
     });
 
     test("instalacao nova no Linux: sem as opcoes da live pelo servidor", t => {
         t.mock.getter(navigator, "userAgent", () => "Mozilla/5.0 (X11; Linux x86_64)");
-        assert.equal(shown().join(), "playSounds,codec,codecStatus,autoUpdate,shareDiagnostics");
+        assert.equal(shown().join(), "playSounds,codec,codecStatus,autoUpdate,shareDiagnostics,groupPassword");
+    });
+
+    test("a senha do grupo fica na pagina mesmo vazia: quem entra num grupo com senha so tem ali para digita-la", () => {
+        for (const values of [{}, { groupPassword: "" }]) {
+            onDisk(values);
+            assert.equal(isHidden("groupPassword"), false);
+        }
     });
 
     test("no padrao (salvo ou nao) some, e a checagem nao grava nada", () => {

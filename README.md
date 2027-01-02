@@ -199,7 +199,7 @@ Quem transmite clica em **"Ao vivo · N assistindo"**, na barra do Telinha, e v�
 - Por padrão, **só são aceitas pessoas que estão no mesmo canal de voz**.
 - Você escolhe **quem pode assistir** a cada transmissão (todos da call, só amigos do Discord, só quem você aprovar ou com senha), e a **identidade de cada pessoa é conferida pelo próprio Discord**.
 - Você pode **expulsar** quem está assistindo a qualquer momento (**Expulsar**, na lista "Quem está assistindo").
-- Quem já definiu uma **senha do grupo** continua com ela valendo e a vê nas configurações do plugin (todos precisam usar a mesma).
+- Opcional: nas configurações do plugin você pode definir uma **senha do grupo** (todos precisam usar a mesma).
 - Os relays do Nostr só servem para as pessoas se encontrarem (e, na live pelo servidor, para levar a ele um pedido cifrado); eles não recebem seu vídeo.
 - Os **logs do plugin nunca contêm endereços IP**.
 - O servidor do Telinha **não guarda nenhuma live**. O que ele guarda está logo abaixo.

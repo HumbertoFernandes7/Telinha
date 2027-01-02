@@ -38,7 +38,7 @@ export type CodecSetting = "auto" | "h264" | "h265" | "vp8" | "vp9" | "av1";
 const changedKeys = new Set<string>();
 
 /** A opcao esta no padrao (ou nunca foi salva) e por isso fica fora da pagina. Le plain: nao grava o padrao. */
-function untouched(key: "groupPassword" | "rejectOutsiders" | "requireVerifiedIdentity" | "autoQuality" | "jitterCushion" | "gpuCapture" | "gpuPriorityMode"): boolean {
+function untouched(key: "rejectOutsiders" | "requireVerifiedIdentity" | "autoQuality" | "jitterCushion" | "gpuCapture" | "gpuPriorityMode"): boolean {
     if (changedKeys.has(key)) return false;
     const value = (settings.plain as Record<string, unknown> | undefined)?.[key];
     if (value === undefined) return true;
@@ -140,11 +140,11 @@ export const settings = definePluginSettings({
         hidden: () => !isIdentityConfigured(),
         onChange: () => onShareDiagnosticsChanged()
     },
+    // sempre na pagina: quem entra num grupo que ja usa senha so tem este lugar para digita-la
     groupPassword: {
         type: OptionType.STRING,
-        hidden: () => untouched("groupPassword"),
         displayName: "Senha do grupo",
-        description: "Opcional. Criptografa a sinalização e só deixa entrar quem usa a mesma senha. Todos na call precisam usar a mesma; vazio = sem senha.",
+        description: "Opcional: só se conecta a você quem usa a mesma senha, então todos na call precisam da mesma. Vazio: sem senha.",
         default: "",
         placeholder: "(sem senha)",
         onChange: () => onPasswordChanged()
