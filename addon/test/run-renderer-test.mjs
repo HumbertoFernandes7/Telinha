@@ -43,7 +43,7 @@ const commentSafe = s => (String(s).includes("*/") ? null : `/* ${s} */`);
 /**
  * A Discord webpack runtime with one module per Telinha patch, shaped like the real call sites (see the comments in
  * src/plugins/telinha/index.tsx and ui/callView/patches.ts), plus an unrelated module and Discord's jsx runtime.
- *   5001 account panel  `(0,r.jsx)(Panel,{...,userTag:u,occluded:!1})`
+ *   5001 account panel  `(0,r.jsx)(Panel,{...,userTag:u,occluded:!1})` and its settings cog `(0,r.jsx)(k.A,{...,onClick:h,...,"aria-label":...})`
  *   5002 voice user row `(0,r.jsx)(VoiceUserIcons,{...,isHovered:h})`
  *   5003 CallTile       `u.type===ek.lp.USER?(0,r.jsx)("div",{...containerDimensions:{...}}):null,e2,R?null:...`
  *   5005 call-bar volume `{currentVolume:p,...}` + `(0,r.jsx)(c.A,{currentWindow:w,...,onToggleMute:()=>{...toggleLocalMute(g,x)}})`
@@ -51,7 +51,7 @@ const commentSafe = s => (String(s).includes("*/") ? null : `/* ${s} */`);
 const fakeWebpack = finds => `(() => {
     var __webpack_modules__ = {
         // minified like Discord's bundles: the patches' regexes match minified code (no spaces)
-        5001: function(e,t,n){${finds.account}var r=n(5099),P=function Panel(){};e.exports={render:function(u){return(0,r.jsx)(P,{className:"panel",userTag:u,occluded:!1})}}},
+        5001: function(e,t,n){${finds.account}var r=n(5099),P=function Panel(){},k={A:function Cog(){}},s={intl:{string:function(e){return e}},t:{cduTBL:"User Settings"}};e.exports={render:function(u){return(0,r.jsx)(P,{className:"panel",userTag:u,occluded:!1})},cog:function(h,l){return(0,r.jsx)(k.A,{tooltipText:"t",onClick:h,onContextMenu:l,"aria-label":s.intl.string(s.t.cduTBL),icon:(0,r.jsx)("svg",{size:"refresh_sm"})})}}},
         5002: function(e,t,n){${finds.voiceUser}var r=n(5099),I=function VoiceUserIcons(){};e.exports={row:function(u,h){return(0,r.jsx)(I,{disabled:!1,user:u,collapsed:!1,isHovered:h})}}},
         5003: function(e,t,n){var r=n(5099),W={A:function(){}},ek={lp:{USER:"USER"}};function O(){}O.displayName="CallTileOverlay";e.exports={tile:function(u,e2,R){return[u.type===ek.lp.USER?(0,r.jsx)("div",{className:"fx",children:(0,r.jsx)(W.A,{userId:u.user.id,containerDimensions:{width:1,height:2}})}):null,e2,R?null:"overlay"]}}},
         5004: function(e,t,n){e.exports={other:function(){return"untouched"}}},
@@ -71,7 +71,7 @@ const fakeWebpack = finds => `(() => {
 const SPIES = `(() => {
     const p = ${P}; const calls = globalThis.__spyCalls = [];
     const spy = name => ({ jsx: (t, props) => (calls.push([name, "jsx", t?.name]), "SPY:" + name), jsxs: (t, props) => (calls.push([name, "jsxs", t?.name]), "SPY:" + name) });
-    p.panelJsx = spy("panelJsx"); p.voiceUserIconsJsx = spy("voiceUserIconsJsx");
+    p.panelJsx = spy("panelJsx"); p.voiceUserIconsJsx = spy("voiceUserIconsJsx"); p.settingsCogJsx = spy("settingsCogJsx");
     const real = p.renderCallTileStream;
     p.renderCallTileStream = (participant, isUser) => (calls.push(["renderCallTileStream", isUser]), isUser ? "SPY:tile" : real(participant, isUser));
 })();`;
@@ -105,7 +105,7 @@ let finds;
     check("add-on ran via ipc-hook with PluginMeta patched", $("JSON.stringify(__TelinhaAddonBoot)") === JSON.stringify({ via: "ipc-hook", metaPatched: true, metaReason: null }));
     check("registered into Vencord.Plugins.plugins, enabled by default, before webpack", $("JSON.stringify(TelinhaAddon.registrations.Telinha)") === '{"enabled":true,"webpackAlreadyRunning":false}' && $("Vencord.Webpack.wreq === undefined"));
     const queued = queuedPatches($);
-    check("4 patches queued in Vencord's patch list (account panel, voice user row, call tile, call-bar volume)", queued.length === 4, queued);
+    check("5 patches queued in Vencord's patch list (account panel, voice user row, call tile, call-bar volume, settings cog)", queued.length === 5, queued);
     finds = {
         account: commentSafe(queued.find(q => q.match[0].includes("userTag"))?.find),
         voiceUser: commentSafe(queued.find(q => q.match[0].includes("isHovered"))?.find)
@@ -121,6 +121,7 @@ let finds;
     runScript(p.context, fakeWebpack(finds), "https://discord.com/assets/web.fake0001.js");
     check("Vencord adopted the fake Discord webpack instance", $("Vencord.Webpack.wreq === __fakeWreq"));
     check("PATCH APPLIED account panel: jsx routed through $self.panelJsx", $(`__fakeWreq(5001).render("TAG")`) === "SPY:panelJsx");
+    check("PATCH APPLIED settings cog: jsx routed through $self.settingsCogJsx", $(`__fakeWreq(5001).cog(() => { }, () => { })`) === "SPY:settingsCogJsx");
     check("PATCH APPLIED voice user row: jsx routed through $self.voiceUserIconsJsx", $(`__fakeWreq(5002).row({ id: "1" }, true)`) === "SPY:voiceUserIconsJsx");
     const tile = JSON.parse($(`JSON.stringify(__fakeWreq(5003).tile({ type: "USER", user: { id: "42" } }, "E2", false))`));
     check("PATCH APPLIED call tile: $self.renderCallTileStream inserted right after the tile content", tile[1] === "E2" && tile[2] === "SPY:tile" && tile[3] === "overlay", tile);

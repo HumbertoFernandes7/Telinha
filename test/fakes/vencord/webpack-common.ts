@@ -30,7 +30,7 @@ export {
     ChannelRouter, ChannelRTCStore, ChannelStore, FluxDispatcher, NavigationRouter, PopoutActions, PopoutWindowStore, RelationshipStore,
     SelectedChannelStore, UserStore, VoiceStateStore
 } from "./stores";
-export { closeAllModals, closeModal, Menu, Modal, OAuth2AuthorizeModal, openModal, openModalLazy, Select, showToast, Tooltip } from "./ui";
+export { closeAllModals, closeModal, ContextMenuApi, Menu, Modal, OAuth2AuthorizeModal, openModal, openModalLazy, Select, showToast, Tooltip } from "./ui";
 
 type AnyStore = { addChangeListener(fn: () => void): void; removeChangeListener(fn: () => void): void; };
 

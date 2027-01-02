@@ -113,7 +113,7 @@ Ainda falta:
 
 O instalador registra o que fez em `%APPDATA%\Telinha\logs\installer.log`.
 
-**Atualização automática**: o Telinha se atualiza sozinho. Ao abrir o Discord (e a cada 6 horas), ele procura uma versão nova no GitHub, baixa em segundo plano e confere se o arquivo é exatamente o publicado. A versão nova só entra quando o Discord reinicia, nunca no meio de uma transmissão: aparece o aviso "Telinha X.Y.Z pronto", com **Reiniciar agora** ou **Depois**. Se a versão nova não iniciar direito, o Telinha volta sozinho para a anterior. Para só ser avisado, desligue **"Atualizar automaticamente"** nas configurações do Telinha (Configurações → Vencord → Plugins → Telinha), onde também ficam a versão instalada e o botão **"Procurar atualização"**. Também dá para atualizar rodando o `TelinhaInstaller.exe` mais novo e escolhendo **Atualizar ou reparar**.
+**Atualização automática**: o Telinha se atualiza sozinho. Ao abrir o Discord (e a cada 6 horas), ele procura uma versão nova no GitHub, baixa em segundo plano e confere se o arquivo é exatamente o publicado. A versão nova só entra quando o Discord reinicia, nunca no meio de uma transmissão: aparece o aviso "Telinha X.Y.Z pronto", com **Reiniciar agora** ou **Depois**. Se a versão nova não iniciar direito, o Telinha volta sozinho para a anterior. Para só ser avisado, desligue **"Atualizar automaticamente"** nas configurações do Telinha (clique na engrenagem ao lado do seu nome → **Configurações do Telinha**), onde também ficam a versão instalada e o botão **"Procurar atualização"**. Também dá para atualizar rodando o `TelinhaInstaller.exe` mais novo e escolhendo **Atualizar ou reparar**.
 
 **Para desinstalar**: rode o `TelinhaInstaller.exe` de novo e clique em **Desinstalar**. O Vencord volta **exatamente como estava antes** de você instalar o Telinha.
 
@@ -166,7 +166,7 @@ Na hora de transmitir, escolha uma destas opções:
 - **Só quem eu aprovar**: cada pedido espera o seu **Permitir** ou **Recusar**.
 - **Com senha**: digite ou gere uma senha só para aquela transmissão (ela nunca fica salva) e passe para os amigos por mensagem. Quem errar 5 vezes fica bloqueado até a transmissão acabar. A senha não trafega pela rede: o Telinha só troca uma prova dela.
 
-Dá para mudar durante a transmissão, na barra do Telinha (**"Quem assiste: … Mudar"**); quem já está assistindo continua. Quem vai assistir vê o modo de cada transmissão: 🔒 com senha, 👥 só amigos, ✋ com aprovação. O padrão fica nas configurações do Telinha, em **"Quem pode assistir (padrão)"**.
+Dá para mudar durante a transmissão, na barra do Telinha (**"Quem assiste: … Mudar"**); quem já está assistindo continua. Quem vai assistir vê o modo de cada transmissão: 🔒 com senha, 👥 só amigos, ✋ com aprovação.
 
 ### Identidade verificada
 
@@ -191,12 +191,12 @@ Quem transmite clica em **"Ao vivo · N assistindo"**, na barra do Telinha, e v�
 
 **Jogos:** use o modo **borderless / sem bordas**. Em tela cheia exclusiva a imagem pode aparecer preta.
 
-**Live travando com jogo pesado:** as opções **"Captura pela placa de vídeo"** (Windows 11 24H2 ou mais novo; vale depois de reiniciar o Discord) e **"Prioridade da captura na placa de vídeo"** (padrão **Tempo real**: enquanto você transmite, o Telinha pede ao serviço do Discord a prioridade máxima na placa de vídeo, como o Discord original; o jogo pode perder alguns fps; vale na próxima transmissão; sem administrador na maioria dos PCs) vêm ligadas, e a linha abaixo delas diz se deu certo. Se preferir, ajuste ou desligue nas configurações do Telinha. Com a captura pela placa de vídeo ligada, se a placa de vídeo reiniciar (driver, notebook trocando de placa), a transmissão para; é só transmitir de novo.
+**Live travando com jogo pesado:** as opções **"Captura pela placa de vídeo"** (Windows 11 24H2 ou mais novo; vale depois de reiniciar o Discord) e **"Prioridade da captura na placa de vídeo"** (padrão **Tempo real**: enquanto você transmite, o Telinha pede ao serviço do Discord a prioridade máxima na placa de vídeo, como o Discord original; o jogo pode perder alguns fps; vale na próxima transmissão; sem administrador na maioria dos PCs) já vêm ligadas: não precisa mexer em nada (elas só aparecem nas configurações do Telinha para quem já tinha mudado o valor). Com a captura pela placa de vídeo ligada, se a placa de vídeo reiniciar (driver, notebook trocando de placa), a transmissão para; é só transmitir de novo.
 
 ## Privacidade
 
 - **Conexão direta significa que quem está na call pode ver o IP das outras pessoas.** Use só com quem você confia.
-- Por padrão, **só são aceitas pessoas que estão no mesmo canal de voz** (configuração **"Recusar quem não está na call"**).
+- Por padrão, **só são aceitas pessoas que estão no mesmo canal de voz**.
 - Você escolhe **quem pode assistir** a cada transmissão (todos da call, só amigos do Discord, só quem você aprovar ou com senha), e a **identidade de cada pessoa é conferida pelo próprio Discord**.
 - Você pode **expulsar** quem está assistindo a qualquer momento (**Expulsar**, na lista "Quem está assistindo").
 - Opcional: nas configurações do plugin você pode definir uma **senha do grupo** (todos precisam usar a mesma).
@@ -258,7 +258,7 @@ Pode, de preferência em modo borderless (tela cheia exclusiva pode aparecer pre
 Não: ele não altera os arquivos do Vencord. Só troca o pequeno `app.asar` do Discord (o que o Vencord colocou lá) por um que também carrega o Telinha, e guarda uma cópia do original em `%APPDATA%\Telinha\backup`. Rodar o `TelinhaInstaller.exe` de novo e clicar em **Desinstalar** devolve o do Vencord exatamente como estava. Se o Discord não abrir, tente **Desinstalar**; se nem isso resolver, reinstale o Vencord oficial em [vencord.dev/download](https://vencord.dev/download/).
 
 **A imagem engasga ou fica borrada de vez em quando. O que dá para fazer?**
-Com a placa de vídeo codificando (H.264), um soluço curto da internet não muda mais a resolução nem o fps: a imagem pode ficar mais borrada por um momento e volta sozinha. Com VP9 (pelo processador), ela pode encolher um pouco por um instante, sem virar câmera lenta. A qualidade só desce quando o problema dura, e só volta a subir depois de um tempo estável. Quem assiste tem a opção **"Colchão contra engasgos"** (padrão 0,2 s): a imagem chega um pouco atrasada, mas não engasga em soluços da internet. Se aparecer o aviso de que a sua conexão passa pelo **Teredo** (um túnel lento do Windows), desligue-o: menu Iniciar → digite `cmd` → botão direito → **Executar como administrador** → cole `netsh interface teredo set state disabled` e aperte Enter. Quem usa **Radmin VPN**, **Hamachi** ou **Tailscale** não precisa desligar: o Telinha evita o caminho por dentro dessas VPNs (que pode ser bem mais lento) sempre que existe outro, e só usa a VPN se a conexão normal não abrir.
+Com a placa de vídeo codificando (H.264), um soluço curto da internet não muda mais a resolução nem o fps: a imagem pode ficar mais borrada por um momento e volta sozinha. Com VP9 (pelo processador), ela pode encolher um pouco por um instante, sem virar câmera lenta. A qualidade só desce quando o problema dura, e só volta a subir depois de um tempo estável. Quem assiste já conta com um **colchão contra engasgos** de 0,2 s: a imagem chega um pouco atrasada, mas não engasga em soluços da internet. Se aparecer o aviso de que a sua conexão passa pelo **Teredo** (um túnel lento do Windows), desligue-o: menu Iniciar → digite `cmd` → botão direito → **Executar como administrador** → cole `netsh interface teredo set state disabled` e aperte Enter. Quem usa **Radmin VPN**, **Hamachi** ou **Tailscale** não precisa desligar: o Telinha evita o caminho por dentro dessas VPNs (que pode ser bem mais lento) sempre que existe outro, e só usa a VPN se a conexão normal não abrir.
 
 **Deu problema. E agora?**
 Nas configurações do plugin, clique em **"Copiar diagnóstico"** e mande o texto para quem compartilhou o Telinha com você ou para o autor (Humberto, [@HumbertoFernandes7](https://github.com/HumbertoFernandes7)). Os logs não contêm IPs. As Issues do GitHub não são usadas neste repositório.

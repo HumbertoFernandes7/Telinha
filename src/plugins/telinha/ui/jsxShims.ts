@@ -4,15 +4,16 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Our two Discord patches don't rewrite the props or children of the element they decorate: they only swap the jsx
+// These Discord patches don't rewrite the props or children of the element they decorate: they only swap the jsx
 // function (`(0,r.jsx)(X,{...})` → `(0,$self.panelJsx.jsx)(X,{...})`) for one of these shims, which renders the
-// original element unchanged plus a sibling. Keeping the call's arguments untouched is what lets other plugins'
-// patches on the same modules (SpotifyControls on the account panel, RoleColorEverywhere on voice user names)
-// still match, whichever plugin is patched first.
+// original element unchanged plus a sibling (or, for the settings cog, with our click). Keeping the call's arguments
+// untouched is what lets other plugins' patches on the same modules (SpotifyControls on the account panel,
+// RoleColorEverywhere on voice user names) still match, whichever plugin is patched first.
 
 import { React } from "@webpack/common";
-import type { ElementType, Key, ReactElement } from "react";
+import type { ElementType, Key, MouseEvent, ReactElement } from "react";
 
+import { openSettingsMenu } from "./menus";
 import { VoiceBar } from "./VoiceBar";
 import { noteVoiceRowRender, VoiceUserTag } from "./VoiceUserTag";
 
@@ -53,4 +54,18 @@ function voiceUserIcons(type: ElementType, props: Record<string, unknown>, key?:
 export const voiceUserIconsJsx: JsxRuntime = {
     jsx: voiceUserIcons,
     jsxs: voiceUserIcons
+};
+
+function settingsCog(type: ElementType, props: Record<string, unknown>, key?: Key) {
+    const { onClick } = props;
+    const next = typeof onClick === "function"
+        ? { ...props, onClick: (event: MouseEvent<HTMLElement>) => openSettingsMenu(event, () => onClick(event)) }
+        : props;
+    return React.createElement(type, key == null ? next : { ...next, key });
+}
+
+/** Settings cog of the account panel: a click (or Enter/Space) asks which settings to open; right-click stays Discord's */
+export const settingsCogJsx: JsxRuntime = {
+    jsx: settingsCog,
+    jsxs: settingsCog
 };

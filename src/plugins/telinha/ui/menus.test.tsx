@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-// Testes dos menus (ui/menus.tsx): as entradas do Telinha na caixa de ferramentas do Vencord (renderToolboxActions) e o item
-// no menu de contexto de um usuario do Discord (userContextMenuPatch), renderizados com o Menu falso (role="menu"/"menuitem")
+// Testes dos menus (ui/menus.tsx): as entradas do Telinha na caixa de ferramentas do Vencord (renderToolboxActions), o item
+// no menu de contexto de um usuario do Discord (userContextMenuPatch) e o menu da engrenagem (openSettingsMenu), renderizados com o Menu falso (role="menu"/"menuitem")
 // e clicados como a pessoa clicaria. O estado vem do store; as acoes que mexem no nucleo (parar, expulsar, assistir) rodam
 // dentro de uma call de verdade, como no harness. Nao entra no build (nada importa este arquivo).
 // Rodar:  pnpm test:file src/plugins/telinha/ui/menus.test.tsx  (todos: pnpm test:unit)
@@ -13,18 +13,19 @@
 import "@test/fakes/dom";
 
 import assert from "node:assert/strict";
-import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
 
 import { getState, resetState, setState } from "@plugins/telinha/store";
 import type { RemotePeer, TelinhaState } from "@plugins/telinha/types";
 import { closeAllViewers } from "@plugins/telinha/ui/viewerWindows";
 import { eventually } from "@test/fakes/clock";
 import { act, fireEvent, render, screen, settle } from "@test/fakes/render";
-import { caughtErrors, FRIEND_ID, ME_ID, Menu, modals, OTHER_ID, pluginSettings, PopoutActions, resetVencordFakes, SelectedChannelStore, toasts, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
+import { caughtErrors, contextMenu as openedMenu, ContextMenuApi, FRIEND_ID, ME_ID, Menu, modals, OTHER_ID, pluginModalImpl, pluginSettings, PopoutActions, resetVencordFakes, SelectedChannelStore, toasts, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
 import { type Call, friendArrives, goLive, joinCall } from "@test/helpers/wpc-session";
+import type { Plugin } from "@utils/types";
 import { createElement, type ReactElement } from "react";
 
-import { renderToolboxActions, userContextMenuPatch } from "./menus";
+import { openSettingsMenu, renderToolboxActions, setSettingsMenuPlugin, userContextMenuPatch } from "./menus";
 
 const EMPTY: TelinhaState = { inRoom: true, channelId: VOICE_CHANNEL_ID, peers: [], local: null, viewing: {}, lastError: null, blocked: [], identityAlerts: [] };
 const LOCAL = { source: { id: "screen:0:0", name: "Tela", kind: "screen" as const }, quality: "1080p60" as const, hasAudio: false, startedAt: 0, viewers: [] as string[], access: "all" as const };
@@ -182,6 +183,81 @@ describe("menu de contexto de um usuario", () => {
         contextMenu(FRIEND_ID);
         assert.deepEqual(items(), ["Assistir transmissão Telinha", "Expulsar da sua transmissão Telinha"]);
         assert.equal(screen.getAllByRole("group").length, 1);
+    });
+});
+
+describe("menu da engrenagem do painel da conta", () => {
+    const openDiscord = mock.fn();
+    const boom = () => {
+        throw new Error("quebrou");
+    };
+
+    beforeEach(() => {
+        openDiscord.mock.resetCalls();
+        setSettingsMenuPlugin({ name: "Telinha" } as Plugin);
+    });
+    afterEach(() => setSettingsMenuPlugin(null));
+
+    /** Clica na engrenagem (em x=250, y=900 na tela) e desenha o menu que abriu, como a camada de menus do Discord faz. */
+    function clickCog() {
+        render(<button onClick={e => openSettingsMenu(e, openDiscord)}>engrenagem</button>);
+        const cog = screen.getByRole("button", { name: "engrenagem" });
+        cog.getBoundingClientRect = () => new DOMRect(250, 900, 32, 32);
+        fireEvent.click(cog);
+        if (openedMenu.current) render(<>{openedMenu.current.render()}</>);
+    }
+
+    test("abre logo acima da engrenagem, com as duas escolhas, e nada mais abre antes de escolher", () => {
+        clickCog();
+        assert.deepEqual(items(), ["Configurações do Discord", "Configurações do Telinha"]);
+        const { x, y, options } = openedMenu.current!;
+        assert.deepEqual({ x, y, options }, { x: 250, y: 892, options: { position: "top", align: "left" } });
+        assert.equal(openDiscord.mock.callCount(), 0);
+        assert.equal(modals.list().length, 0);
+    });
+
+    test("'Configurações do Discord' faz o clique original", () => {
+        clickCog();
+        fireEvent.click(item("Configurações do Discord"));
+        assert.equal(openDiscord.mock.callCount(), 1);
+        assert.equal(modals.list().length, 0);
+    });
+
+    test("'Configurações do Telinha' abre a pagina do plugin", () => {
+        clickCog();
+        fireEvent.click(item("Configurações do Telinha"));
+        render(<>{modals.element()}</>);
+        assert.ok(screen.getByRole("heading", { name: "Telinha" }));
+        assert.equal(openDiscord.mock.callCount(), 0);
+    });
+
+    test("com o plugin parado: clique original, sem menu", () => {
+        setSettingsMenuPlugin(null);
+        clickCog();
+        assert.equal(openDiscord.mock.callCount(), 1);
+        assert.equal(openedMenu.current, null);
+    });
+
+    test("o menu nao abre, ou a pagina do plugin falha: clique original", t => {
+        t.mock.method(pluginModalImpl, "open", boom);
+        clickCog();
+        fireEvent.click(item("Configurações do Telinha"));
+        assert.equal(openDiscord.mock.callCount(), 1);
+
+        openedMenu.current = null;
+        t.mock.method(ContextMenuApi, "openContextMenu", boom);
+        fireEvent.click(screen.getByRole("button", { name: "engrenagem" }));
+        assert.equal(openDiscord.mock.callCount(), 2);
+    });
+
+    test("o menu quebra ao desenhar: fecha e faz o clique original, sem derrubar o Discord", t => {
+        t.mock.method(console, "error", () => { });
+        t.mock.method(Menu, "Menu", boom);
+        clickCog();
+        assert.equal(openDiscord.mock.callCount(), 1);
+        assert.equal(openedMenu.current, null);
+        assert.equal(caughtErrors.length, 1);
+        caughtErrors.length = 0;
     });
 });
 
