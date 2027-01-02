@@ -81,6 +81,9 @@ Tudo em `banda.go`, conferido uma vez por segundo:
   espera o dobro: 20 s, 40, até 160, e depois um degrau a cada 10 s. Longe dele, o ritmo normal: um soluço de Wi-Fi corta em
   qualquer teto, e não pode segurar a live embaixo. A espera volta ao começo com 6 s no teto cheio, 5 min sem corte, um corte
   em outro teto, ou quando alguém sai da live.
+- **Mais de uma live perdendo:** se uma corta (acima de 10%) no mesmo segundo em que outra perde 2% ou mais, o limite é do
+  aparelho, como o Wi-Fi dele. A outra também desce, até 20% abaixo do teto da mais alta, e as duas guardam o mesmo limite e
+  sobem juntas. Quem perde há 3 s com as outras bem tem a internet ruim: esse corte é só dela.
 - **Tela parada, menu, saguão:** a perda só é medida a cada 200 pacotes; até lá o teto não mexe e ninguém sai pelo que já
   passou. E o teto só sobe no segundo em que a entrada usou pelo menos metade dele.
 - **Quem transmite ignora o teto:** acima de 1,5 vez ele, na média de 3 s, a live acaba (`semBanda`). Conta tudo o que o programa

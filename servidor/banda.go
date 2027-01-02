@@ -46,6 +46,8 @@ const (
 	dobrasMax  = 4
 	semCorte   = 5 * time.Minute // e a espera volta ao comeco
 
+	perdaPropria = 3 // segundos perdendo sem nenhuma outra live perder: o problema e so desta
+
 	passaDoTeto = 1.5
 )
 
@@ -137,10 +139,16 @@ func (m *medida) resume(agora time.Time) (perda float64, alta, fraca bool) {
 	return m.perdaPct, m.altos >= relatosAltos, !m.fracaDesde.IsZero() && agora.Sub(m.fracaDesde) >= tempoFraco
 }
 
-// banda e a conta que live.segundo faz a cada segundo. So ele mexe nela; os atomicos tambem sao lidos de fora.
+// banda e a conta que live.segundo faz a cada segundo. So ele mexe nela; os atomicos tambem sao lidos de fora, e `junto` e
+// escrito por outra live.
 type banda struct {
 	corte    atomic.Int64  // o teto que a perda pede, em bps; 0 = nenhum
 	perdaPct atomic.Uint64 // na entrada, antes dos reenvios; guardada como taxa.mbps
+
+	// o corte que vale para mais de uma live (ver juntas)
+	perdendo atomic.Int64           // o teto, em bps, do ultimo segundo em que a perda pode ser das outras tambem; 0 = nao foi
+	junto    atomic.Pointer[aperto] // deixado por quem cortou, para o proximo segundo desta
+	sozinha  int                    // segundos perdendo sem nenhuma outra perder
 
 	mandados, faltou int64                              // na entrada, ate o comeco da janela
 	comumEm          time.Time                          // a ultima vez em que a perda nao era de um amigo so
@@ -151,6 +159,12 @@ type banda struct {
 	dobras           int                                // da espera para subir, perto dele
 	lista            []*espectador                      // a do segundo anterior
 	uso              [3]struct{ entrou, cabia float64 } // dos 3 ultimos segundos
+}
+
+// aperto e o que as lives que perdem juntas passam a saber: onde o aparelho nao aguentou, pelo teto da mais alta delas.
+type aperto struct {
+	teto   float64
+	dobras int
 }
 
 // segundo fecha as contas do segundo que passou, cuida da banda e repete o teto, que pode ter se perdido no caminho.
@@ -212,6 +226,31 @@ func (b *banda) perda() float64 { return math.Float64frombits(b.perdaPct.Load())
 // doi diz se este teto fica perto do ultimo em que uma subida deu em corte.
 func (b *banda) doi(teto float64) bool { return math.Abs(teto-b.doeu) <= margem*b.doeu }
 
+// juntas sao as outras lives que perdem ao mesmo tempo que esta: o limite e do aparelho, como o Wi-Fi dele. Cada uma cortando
+// por si, a que visse a perda primeiro pagava pelas outras, e nenhuma aprendia o limite, porque ele mudava com o que as outras
+// subiam. Quem perde enquanto as outras estao bem tem a internet ruim: esse corte e so dela.
+func (l *live) juntas(perde bool) (v []*live) {
+	b := &l.banda
+	if perde {
+		for _, o := range l.s.todas() {
+			if o != l && o.banda.perdendo.Load() > 0 {
+				v = append(v, o)
+			}
+		}
+		if len(v) == 0 {
+			b.sozinha++
+		}
+	} else {
+		b.sozinha = 0
+	}
+	if !perde || b.sozinha >= perdaPropria {
+		b.perdendo.Store(0)
+		return nil
+	}
+	b.perdendo.Store(int64(l.tetoMbps() * 1e6))
+	return v
+}
+
 // cuidaDaPerda separa dois problemas. Perda na entrada, ou em mais da metade dos amigos, e de todos: o teto desce. Perda
 // em menos que isso e da internet de quem perde: o teto nao mexe, e quem nao acompanha sai.
 func (l *live) cuidaDaPerda(agora time.Time) {
@@ -257,6 +296,12 @@ func (l *live) cuidaDaPerda(agora time.Time) {
 	if b.espera > 0 {
 		b.espera--
 	}
+	teto, juntas := l.tetoMbps(), l.juntas(mediu && b.perda() >= perdaBaixa || turvos*2 > n)
+	if x := b.junto.Swap(nil); x != nil { // com a mesma memoria, elas sobem e cortam juntas, e a mais baixa alcanca a outra
+		b.comumEm, b.boas, b.calmas, b.espera = agora, 0, 0, entreDescidas
+		b.doeu, b.dobras, b.subiuEm = x.teto, x.dobras, time.Time{}
+		l.baixaDe(x.teto, "outra live perde junto")
+	}
 	// no teto cheio so depois de logoDepois: se ele e que nao cabe, o corte ainda vem
 	if b.corte.Load() == 0 && agora.Sub(b.subiuEm) > logoDepois || agora.Sub(b.comumEm) >= semCorte {
 		b.dobras = 0
@@ -266,8 +311,10 @@ func (l *live) cuidaDaPerda(agora time.Time) {
 		b.comumEm, b.boas, b.calmas = agora, 0, 0
 		if b.espera == 0 {
 			b.espera = entreDescidas
+			for _, o := range juntas {
+				teto = max(teto, float64(o.banda.perdendo.Load())/1e6)
+			}
 			if agora.Sub(b.subiuEm) <= logoDepois {
-				teto := l.tetoMbps()
 				if !b.doi(teto) {
 					b.dobras = 0
 				} else if teto <= b.doeu { // um degrau acima nao dobra: o de antes coube
@@ -280,6 +327,9 @@ func (l *live) cuidaDaPerda(agora time.Time) {
 				motivo = fmt.Sprintf("%.0f%% de perda na entrada", b.perda())
 			}
 			l.baixa(motivo)
+			for _, o := range juntas {
+				o.banda.junto.Store(&aperto{teto, b.dobras})
+			}
 		}
 	case ruins*2 > n: // um segundo ruim so nao corta, mas tambem nao e hora de subir
 		b.boas = 0
@@ -315,9 +365,12 @@ func (l *live) cuidaDaPerda(agora time.Time) {
 	}
 }
 
-func (l *live) baixa(motivo string) {
+func (l *live) baixa(motivo string) { l.baixaDe(l.tetoMbps(), motivo) }
+
+// baixaDe desce para 20% abaixo de `teto`, se ja nao esta la.
+func (l *live) baixaDe(teto float64, motivo string) {
 	antes := l.tetoMbps()
-	if novo := max(pisoTeto, antes*desceTeto); novo < antes {
+	if novo := max(pisoTeto, teto*desceTeto); novo < antes {
 		l.banda.corte.Store(int64(novo * 1e6))
 		l.diz("teto de %.1f para %.1f Mbps: %s", antes, novo, motivo)
 	}
