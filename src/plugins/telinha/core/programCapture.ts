@@ -21,6 +21,8 @@ const AMD_TEXT = "placa de vídeo AMD, ainda não testada";
 let refused: string | null = null;
 /** por onde foi a ultima live, e por que */
 let lastPath = "nenhuma live nesta partida";
+/** os codificadores da pagina morreram (notePageEncodersDead) */
+let encodersDead = false;
 
 /** Por que a captura pelo programa nao serve agora; null = serve. Consultada uma vez por transmissao. Nunca rejeita. */
 export async function programCaptureProblem(): Promise<string | null> {
@@ -44,6 +46,17 @@ export function programGpuServes(gpu: string): boolean {
     return false;
 }
 
+/**
+ * Os codificadores da pagina morreram: uma imagem do programa solta cedo demais corta o canal dela com a placa de video, e
+ * eles so voltam com o Discord reiniciado (prova de 02/01/2027). Nem a placa nem o formato tem culpa.
+ */
+export function notePageEncodersDead() {
+    encodersDead = true;
+    refuseProgramCapture("os codificadores de vídeo do Discord pararam todos juntos");
+}
+
+export const pageEncodersDead = () => encodersDead;
+
 /** O servidor da live esta cheio, e isso nao impede a live: ela vai direto deste PC, com quem chegar depois. */
 export function fullGoesDirect(answer: unknown): boolean {
     return !!settings.store.programCapture && answer instanceof ServerError && (answer.motivo === "ocupado" || answer.motivo === "cheio");
@@ -65,4 +78,5 @@ export function programCaptureDiagnostics(): string | null {
 export function resetProgramCaptureForTests() {
     refused = null;
     lastPath = "nenhuma live nesta partida";
+    encodersDead = false;
 }

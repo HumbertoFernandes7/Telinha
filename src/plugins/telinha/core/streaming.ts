@@ -48,7 +48,7 @@ import { errorText, log, logThrottled, notePrivateTitle } from "./log";
 import { getNative, type TelinhaNative } from "./nativeApi";
 import { containedCount, containPeerConnection, isContained, renegotiate, type SendPlan } from "./peerConnection";
 import { me, sendPresence } from "./presence";
-import { fullGoesDirect, noteLivePath } from "./programCapture";
+import { fullGoesDirect, noteLivePath, notePageEncodersDead, pageEncodersDead } from "./programCapture";
 import { CaptureMonitor } from "./quality/captureMonitor";
 import { isQuality, QUALITIES, RESOLUTION_WIDTH, sourceSizeNote } from "./quality/choice";
 import { QualityController } from "./quality/controller";
@@ -274,6 +274,8 @@ export const MUTED_MS = 6000;
  * ainda leva alguns segundos para sair de "connected": sem isto, uma queda curta pareceria o encoder mudo.
  */
 const LINK_ALIVE_MS = 4500;
+/** Com um envio mudo (MUTED_MS), nenhum outro codificando ha este tempo = os codificadores da pagina morreram (encodersDead). */
+const ENCODERS_DEAD_MS = 2000;
 /** Outro envio pela placa com quadro novo ate este tempo atras esta saudavel (checkStall: placa cheia, nao travada). */
 const HEALTHY_SEND_MS = 3000;
 /** Quanto a troca de codec por renegociacao espera a resposta do outro lado, e de quanto em quanto confere (switchByOffer). */
@@ -2321,6 +2323,11 @@ function checkStall(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
         fallBack(peerId, local, send, chooseCodec(rt.peers.get(peerId)?.presence?.caps, settings.store.codec as CodecSetting, { ...getLocalCaps(), h264HwEncode: false, h264HwOff: true }), why);
         return;
     }
+    // quem chega depois tambem nao comeca: a placa e o formato nao podem ficar marcados por isso
+    if (pageEncodersDead()) {
+        containStuck(peerId, local, send, `${why}; ${ENCODERS_DEAD_TEXT}`, "muted");
+        return;
+    }
     if (shortListFor(local)) {
         if (otherSendHealthy(peerId, local)) {
             containStuck(peerId, local, send, why, "full");
@@ -2372,10 +2379,21 @@ function checkMuted(peerId: PeerId, local: LocalCapture, send: ViewerSend, enc: 
     const hwOnly = hwOnlyOfMime(enc.mimeType);
     const name = hwOnly ? HW_ONLY_LABEL[hwOnly] : "H.264";
     const what = `O ${name} para ${peerLabel(peerId)} parou no meio: nada novo saiu em ${Math.round((now - w.since) / 1000)} s`;
+    if (!pageEncodersDead() && encodersDead(local, now)) notePageEncodersDead();
     // varios que param juntos (a placa reiniciou) contam como uma falha so (stuckEncoder.ts → SAME_FAILURE_MS)
-    const failure = hwOnly ? hwOnlyFailureText(name, noteHwOnlySendFailure(hwOnly, what), null) : `${noteH264Fallback()}ª falha do H.264 da placa nesta sessão`;
+    const failure = pageEncodersDead() ? ENCODERS_DEAD_TEXT : hwOnly ? hwOnlyFailureText(name, noteHwOnlySendFailure(hwOnly, what), null) : `${noteH264Fallback()}ª falha do H.264 da placa nesta sessão`;
     containStuck(peerId, local, send, `${what}, com a conexão no ar e a captura entregando quadros (${delivered} quadros da captura, ${encoded} codificados, `
         + `encoder ${enc.implementation || "não informado pelo Chromium"}; ${failure})`, "muted");
+}
+
+const ENCODERS_DEAD_TEXT = "os codificadores de vídeo do Discord pararam todos juntos, e a placa não leva a culpa";
+
+/** Nenhum envio codifica, com a imagem do programa chegando a pagina (programCapture.ts → notePageEncodersDead). */
+function encodersDead(local: LocalCapture, now: number): boolean {
+    return !!local.even && !local.captureTrack && [...local.viewers].every(id => {
+        const movedAt = sends.get(id)?.encoded?.movedAt;
+        return movedAt == null || now - movedAt >= ENCODERS_DEAD_MS;
+    });
 }
 
 /**

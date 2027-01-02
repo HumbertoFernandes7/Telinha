@@ -5,7 +5,7 @@
  */
 
 // A live direta com a imagem do telinha-live.exe (core/directProgram.ts + core/streaming.ts): abrir, a captura do Chromium de
-// reserva no mesmo clique, as quedas, trocar de fonte, o servidor ja cheio ao comecar. O
+// reserva no mesmo clique, as quedas, trocar de fonte, o servidor ja cheio ao comecar e os codificadores da pagina que morrem. O
 // nucleo de verdade, com o programa, o servidor, a ponte das imagens e o gerador de mentira.
 // Rodar:  pnpm test:file src/plugins/telinha/core/streaming.program.test.ts  (todos: pnpm test:unit)
 
@@ -13,7 +13,7 @@ import "@test/fakes/dom";
 import "@test/helpers/test-server-build";
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, test, type TestContext } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test, type TestContext } from "node:test";
 
 import { changeStreamQuality, getLocalPreviewStream } from "@plugins/telinha/actions";
 import { setServerLinkOpener } from "@plugins/telinha/core/server/availability";
@@ -21,19 +21,22 @@ import { openTunnelLink } from "@plugins/telinha/core/server/link";
 import { getState } from "@plugins/telinha/store";
 import { installWebAudio } from "@test/fakes/audio";
 import { pluginSettings } from "@test/fakes/vencord";
-import { captureStream, type FakeRTCPeerConnection } from "@test/fakes/webrtc";
+import { captureStream, DEFAULT_VIDEO_CODECS, EncoderSim, type FakeRTCPeerConnection, negotiatedCodecs, rtpCapabilities } from "@test/fakes/webrtc";
 import { CLOSED, FakeImages, page } from "@test/helpers/program-images";
 import { ended, FakeProgram, FakeServer, ready, routes, TOKEN } from "@test/helpers/server-live";
 import {
-    connectViewer, createRig, destroyRig, enterCall, leaveCall, logMark, screenOptions, seconds, type StreamingRig, streamsTo, turns, videoSenderOf, windowOptions
+    connectViewer, createRig, destroyRig, enterCall, leaveCall, logMark, repliesTo, screenOptions, seconds, type StreamingRig, streamsTo, turns, videoSenderOf, windowOptions
 } from "@test/helpers/wpb-streaming";
 
 import { captureBoostDiagnostics } from "./captureBoost";
+import { getLocalCaps, setH265ProbeOk } from "./codec";
 import { getPc, rt } from "./context";
+import { isContained } from "./peerConnection";
 import { resetProgramCaptureForTests } from "./programCapture";
 import { resetProgramTrackForTests } from "./programTrack";
 import { resetScreenAudioChromiumForTests } from "./screenAudioChromium";
-import { startStreaming, stopStreaming } from "./streaming";
+import { H264_STALL_MS, MUTED_MS, QUALITY_LOCK_STARTING, startStreaming, stopStreaming } from "./streaming";
+import { h265ProbeRecord, resetHwOnlySendFailuresForTests } from "./stuckEncoder";
 
 const WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) discord/1.0";
 const RTX = { gpu: "NVIDIA GeForce RTX 3070" };
@@ -73,6 +76,151 @@ function installProgram(rig: StreamingRig) {
         return captureStream({ audio: !!constraints.audio });
     };
 }
+
+const NVENC_HEVC = "MediaFoundationVideoEncodeAccelerator (NVIDIA HEVC Encoder MFT)";
+const H265: RTCRtpCodec = { mimeType: "video/H265", clockRate: 90000, sdpFmtpLine: "level-id=123;profile-id=1;tier-flag=0;tx-mode=SRST" };
+
+// primeiro no arquivo: os codificadores deste PC sao vistos uma vez por processo, e aqui tem de haver o H.265 da placa
+describe("os codificadores da pagina morrem com a imagem do programa chegando", () => {
+    let rig: StreamingRig;
+    let since: () => string[];
+    let seq = 0;
+    const MUTED_S = MUTED_MS / 1000;
+    const H265_OK = { at: new Date(2026, 10, 2).getTime(), env: {}, verdict: "ok", detail: "30 pacotes de 30 quadros", codec: "hvc1.1.6.L123.B0" };
+    const userAgent = Object.getOwnPropertyDescriptor(navigator, "userAgent");
+
+    before(async () => {
+        Object.defineProperty(navigator, "userAgent", { configurable: true, value: WINDOWS });
+        rig = createRig({
+            beforeSession: rtc => {
+                rtpCapabilities.sender = { ...rtpCapabilities.sender, video: [...DEFAULT_VIDEO_CODECS, H265] };
+                rtpCapabilities.receiver = { ...rtpCapabilities.receiver, video: [...DEFAULT_VIDEO_CODECS, H265] };
+                rtc.mediaCapabilities.hwEncode = rtc.mediaCapabilities.hwDecode = ["42001f", "h265"];
+                pluginSettings.load({ hwH265Probe: H265_OK });
+            }
+        });
+        for (let i = 0; i < 200 && !getLocalCaps().h265ProbeOk; i++) await turns(1);
+        await enterCall(rig, []);
+        for (const [key, value] of Object.entries({ autoQuality: false, requireVerifiedIdentity: false, codec: "h265" })) pluginSettings.set(key, value);
+    });
+
+    after(async () => {
+        await destroyRig(rig);
+        pluginSettings.reset();
+        if (userAgent) Object.defineProperty(navigator, "userAgent", userAgent);
+        else delete (navigator as { userAgent?: string; }).userAgent;
+    });
+
+    beforeEach(() => {
+        installProgram(rig);
+        pluginSettings.set("programCapture", true);
+        pluginSettings.set("hwH265Probe", H265_OK);
+        setH265ProbeOk(true);
+        resetHwOnlySendFailuresForTests();
+        since = logMark();
+    });
+
+    afterEach(async () => {
+        stopStreaming();
+        await turns();
+        resetProgramTrackForTests();
+        resetProgramCaptureForTests();
+        images.remove();
+    });
+
+    async function watcher(name: string, rates: Partial<EncoderSim["rates"]> = {}) {
+        const peerId = `m${name}`;
+        const pc = await connectViewer(rig, peerId, String(850_000_000_000_000_000n + BigInt(++seq)), name, { h264HwDecode: true, hwDecode: { v: 1, h265: true } });
+        rig.room.receive("watch", { op: "start" }, peerId);
+        await turns();
+        const sender = videoSenderOf(pc)!;
+        sender.params.codecs = negotiatedCodecs([H265]);
+        const sim = new EncoderSim({ mimeType: "video/H265", implementation: NVENC_HEVC, powerEfficient: true, ...rates });
+        sender.stats = () => sim.stats().map(s => (s.type === "candidate-pair" ? { ...s, responsesReceived: Math.floor(performance.now() / 2500) } : s));
+        return { peerId, contained: () => isContained(pc as unknown as RTCPeerConnection), mute: () => sim.set({ fps: 0, kbps: 0 }) };
+    }
+
+    async function playing(n: number) {
+        for (let i = 0; i < n; i++) {
+            for (let f = 0; f < 10; f++) images.frame();
+            await seconds(rig);
+        }
+    }
+
+    const suspect = () => (pluginSettings.get("hwH265Probe") as { suspect?: unknown; }).suspect;
+    const DEAD = "Captura pelo programa: não serve até o Discord reiniciar (os codificadores de vídeo do Discord pararam todos juntos)";
+
+    test("todos param juntos: cada um com o aviso de reiniciar, a placa e o H.265 sem culpa, e a proxima live pelo Chromium", async () => {
+        await startStreaming(screenOptions());
+        const a = await watcher("ana");
+        const b = await watcher("beto");
+        await playing(3);
+        a.mute();
+        b.mute();
+        await playing(MUTED_S + 1);
+        assert.deepEqual([a.contained(), b.contained(), since().filter(l => l === DEAD).length], [true, true, 1]);
+        assert.deepEqual([repliesTo(rig.room, a.peerId).at(-1), repliesTo(rig.room, b.peerId).at(-1)], [{ op: "stuck" }, { op: "stuck" }]);
+        assert.match(getState().lastError ?? "", /ana.*beto.*reiniciar o Discord/);
+        assert.ok(since().some(l => l.includes("pararam todos juntos, e a placa não leva a culpa)")), since().join("\n"));
+        assert.ok(since().some(l => l.includes(" · imagem do programa (tela 1920x1080) · envios no ar: ")));
+
+        // quem chega depois tambem nao comeca: a placa nao fica marcada por isso
+        const c = await watcher("caio", { fps: 0, kbps: 0 });
+        await playing(H264_STALL_MS / 1000 + 1);
+        assert.deepEqual([c.contained(), repliesTo(rig.room, c.peerId).at(-1)], [true, { op: "stuck" }]);
+        assert.deepEqual([suspect(), h265ProbeRecord()?.verdict, getLocalCaps().h265ProbeOk, getLocalCaps().h264HwStuck ?? false], [undefined, "ok", true, false]);
+
+        stopStreaming();
+        await startStreaming(screenOptions());
+        assert.equal(order.at(-1), "Chromium");
+    });
+
+    test("um envio comecou enquanto o programa novo abria: a troca e recusada, e a live de antes volta com a imagem e o som", async () => {
+        const audio = installWebAudio();
+        const sounds: unknown[] = [];
+        const stops: number[] = [];
+        Object.assign(rig.native.telinha, {
+            startScreenAudio: async (sourceId: string) => ({ ok: true, id: sounds.push(sourceId), sampleRate: 48000, channels: 2 }),
+            readScreenAudio: () => new Promise(() => { }),
+            stopScreenAudio: async (id: number) => void stops.push(id)
+        });
+        await startStreaming(screenOptions({ withAudio: true }));
+        const before = rt.local;
+        const release = images.hold();
+        const switching = assert.rejects(startStreaming({ source: GAME, quality: "1080p60", withAudio: true }), new RegExp(QUALITY_LOCK_STARTING.slice(0, 40)));
+        await turns(20);
+        const a = await watcher("ana", { fps: 0, kbps: 0 });
+        release();
+        await switching;
+        await turns(20);
+        assert.ok(rt.local === before);
+        assert.deepEqual([order, program.started.at(-1).source], [["abre 5", "fecha 5", "abre 6", "fecha 6", "abre 7"], "screen:0:0"]);
+        assert.ok(videoSenderOf(getPc(a.peerId) as unknown as FakeRTCPeerConnection)!.track === images.tracks.at(-1));
+        assert.deepEqual([sounds, stops], [["screen:0:0"], []], "o som dela nem parou");
+        stopStreaming();
+        audio.restore();
+    });
+
+    test("um para e outro segue: e o envio dele, como hoje", async () => {
+        await startStreaming(screenOptions());
+        const a = await watcher("ana");
+        await watcher("beto");
+        await playing(3);
+        a.mute();
+        await playing(MUTED_S + 1);
+        assert.deepEqual([a.contained(), !!suspect(), since().includes(DEAD)], [true, true, false]);
+    });
+
+    test("todos param com a captura do Chromium: como hoje", async () => {
+        pluginSettings.set("programCapture", false);
+        await startStreaming(screenOptions());
+        const a = await watcher("ana");
+        await playing(3);
+        a.mute();
+        await playing(MUTED_S + 1);
+        assert.deepEqual([a.contained(), !!suspect(), since().some(l => l.includes("pararam todos juntos"))], [true, true, false]);
+    });
+});
 
 describe("a live direta pelo programa", () => {
     let rig: StreamingRig;
