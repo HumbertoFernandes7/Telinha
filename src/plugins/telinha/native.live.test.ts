@@ -10,15 +10,18 @@
 // Rodar:  pnpm test:file src/plugins/telinha/native.live.test.ts
 
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { afterEach, describe, test } from "node:test";
 
 import { eventually, flushPromises } from "@test/fakes/clock";
-import { desktopCapturer, fakeSource, ipcEvent, screen } from "@test/fakes/electron";
+import { app, desktopCapturer, fakeSource, ipcEvent, screen, sharedTexture } from "@test/fakes/electron";
 import { liveHost, READY, readyLine } from "@test/helpers/live-program";
 import { feed } from "@test/helpers/wpd-audio";
 
 import type { LiveStart } from "./core/server/types";
-import { listSources, liveServerCall, readLive, resetDisplayMedia, sendLive, startLive, stopLive, waitLive } from "./native";
+import {
+    imageGot, imagesReport, listSources, liveServerCall, readLive, resetDisplayMedia, sendLive, startImages, startLive, stopImages, stopLive, waitLive
+} from "./native";
 
 const defaults = screen.displays;
 const ev = ipcEvent();
@@ -147,4 +150,29 @@ describe("ligacao com o programa", () => {
     test("o build normal recusa falar com o servidor", async () => {
         await assert.rejects(liveServerCall(ev, 8787, "token", "{}"), /só existe no build de teste/);
     });
+});
+
+test("as imagens: para a pagina que pediu, e so ela diz o que recebeu", async t => {
+    const { spawned } = liveHost(t);
+    app.gpuInfo = { auxAttributes: { glRenderer: "ANGLE (NVIDIA, RTX 3070 (0x00002484) Direct3D11 vs_5_0 ps_5_0, D3D11)" }, gpuDevice: [{ active: true, vendorId: 1, deviceId: 0x2484 }] };
+    t.after(() => sharedTexture.reset());
+    const starting = startLive(ev, { source: "window:1234:0", maxHeight: 1080, fps: 60, server: false });
+    await flushPromises();
+    await feed(spawned[0], readyLine());
+    const live = await starting;
+    assert.ok(live.ok);
+
+    const page = { sender: Object.assign(new EventEmitter(), { mainFrame: {} }) } as any;
+    const images = startImages(page, live.id, null);
+    await flushPromises();
+    await feed(spawned[0], '{"ev":"textures","set":1,"handles":"8","w":1280,"h":720,"vendor":1,"device":9348}\n{"ev":"image","set":1,"i":0,"n":0,"at":5}\n');
+    assert.deepEqual(await images, { ok: true, w: 1280, h: 720 });
+    const [{ frame, args }] = sharedTexture.sends;
+    assert.equal(frame, page.sender.mainFrame);
+    imageGot({ sender: {} } as any, args[0], "used");
+    assert.equal(imagesReport(ev).delivered, 0);
+    imageGot(page, args[0], "used");
+    assert.equal(imagesReport(ev).delivered, 1);
+    stopImages(ev);
+    assert.equal(imagesReport(ev).on, false);
 });

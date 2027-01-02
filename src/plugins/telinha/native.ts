@@ -24,8 +24,9 @@ import { type LiveWeightReport, type LiveWeightStart, readLiveWeightMain, startL
 import { type ScreenAudioChromiumStatus, screenAudioChromiumStatusMain } from "./core/screenAudioChromiumMain";
 import { deviceFitsSource, isValidLoopbackDevice, LOOPBACK_WITHOUT_CHROME } from "./core/screenAudioDevice";
 import { type ScreenAudioFlagStatus, screenAudioFlagStatusMain, setScreenAudioFlagMain } from "./core/screenAudioFlagMain";
+import { imageGotMain, imagesReportMain, startImagesMain, stopImagesMain } from "./core/server/imagesMain";
 import { liveServerCallMain, readLiveMain, sendLiveMain, startLiveMain, stopLiveMain, waitLiveMain } from "./core/server/liveMain";
-import type { LiveCommand, LiveEvent, LiveStart, StartLiveOptions } from "./core/server/types";
+import type { ImagesReport, ImagesStart, LiveCommand, LiveEvent, LiveStart, StartLiveOptions } from "./core/server/types";
 import { getWindowProcessInfo } from "./nativeWindowPid";
 import { RELAY_URLS } from "./protocol";
 
@@ -451,6 +452,32 @@ export function stopLive(_: IpcMainInvokeEvent, id?: number): void {
 /** So no build de teste: uma mensagem ao servidor da live, pelo tunel em 127.0.0.1. */
 export function liveServerCall(_: IpcMainInvokeEvent, port: number, token: string, body: string): Promise<{ status: number; body: string; }> {
     return liveServerCallMain(port, token, body);
+}
+
+// #endregion
+
+// #region as imagens do telinha-live.exe na pagina (core/server/imagesMain.ts; do outro lado, addon/loader/preload-images.js)
+
+/**
+ * Liga as imagens do programa `id` (aberto com `images`) para a pagina que pediu. `pageProblem`: o que ela ve em
+ * window.TelinhaImages?.problem (null = pronta; undefined = o preload nao carregou). `ok: false` = este PC nao serve, com o
+ * motivo. Depois de ligado, o fim aparece no imagesReport (`on`, `reason`).
+ */
+export function startImages(event: IpcMainInvokeEvent, id: number, pageProblem?: string | null): Promise<ImagesStart> {
+    return startImagesMain(event.sender, id, pageProblem);
+}
+
+export function stopImages(_: IpcMainInvokeEvent): void {
+    stopImagesMain();
+}
+
+export function imagesReport(_: IpcMainInvokeEvent): ImagesReport {
+    return imagesReportMain();
+}
+
+/** So o preload-images.js chama: recebeu a textura `key`, e o que fez dela. */
+export function imageGot(event: IpcMainInvokeEvent, key: number, fate: string): void {
+    imageGotMain(event.sender, key, fate);
 }
 
 // #endregion

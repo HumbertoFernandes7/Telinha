@@ -126,6 +126,7 @@ let relays = [];
     check("window chain Vencord -> Telinha(dormant) -> Electron", JSON.stringify(r.window?.ctorChain).startsWith('["BrowserWindow(vencord)","BrowserWindow(telinha)"'), r.window?.ctorChain);
     check("window still listed by getAllWindows()", r.window?.listedByGetAllWindows);
     check("window preload = Vencord's (fallback dormant)", r.window?.preload === join(t.dist, "preload.js") && !a.preloadFallback, r.window?.preload);
+    check("preload-images.js registered next to it (Windows)", a.images?.registered === (process.platform === "win32"), a.images);
     check("DISCORD_PRELOAD = Discord's original preload", r.window?.env.DISCORD_PRELOAD === join(t.res, "_app.asar", "mainScreenPreload.js"));
     check("real Vencord preload ran Discord's preload", r.preload?.discordPreloadRan);
     check("ONE executeJavaScript: Vencord renderer then Telinha", r.preload?.executedScripts === 1 && r.preload?.hasVencordRenderer && r.preload?.hasAddonRenderer && r.preload?.addonAfterVencord, r.preload);

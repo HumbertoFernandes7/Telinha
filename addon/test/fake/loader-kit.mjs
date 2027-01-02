@@ -85,7 +85,7 @@ export function loaderPayload({ version = "0.1.0", commit = "base0100", manifest
     const files = {
         "main.js": realLoaderFile("main.js"), "stub-template.js": realLoaderFile("stub-template.js"), "addon.json": JSON.stringify(m),
         "payload.js": realLoaderFile("payload.js"), "updater.js": realLoaderFile("updater.js"), "register.js": realLoaderFile("register.js"),
-        "preload.js": realLoaderFile("preload.js"), "telinha.renderer.js": "globalThis.__telinhaRenderer = 1;\n", "telinha.main.js": FAKE_NATIVES,
+        "preload.js": realLoaderFile("preload.js"), "preload-images.js": realLoaderFile("preload-images.js"), "telinha.renderer.js": "globalThis.__telinhaRenderer = 1;\n", "telinha.main.js": FAKE_NATIVES,
         ...replace, ...extra
     };
     return makePayload({ version, commit, drop, extra: files });

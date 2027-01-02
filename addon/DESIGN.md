@@ -273,6 +273,7 @@ addon/
   loader/payload.js         pure helpers: PluginMeta patch, renderer wrapper, CSP merge
   loader/register.js        renderer: late plugin registration (initPluginManager equivalent)
   loader/preload.js         fallback B preload
+  loader/preload-images.js  page side of the pictures telinha-live.exe captures (registerPreloadScript)
   installer/asar.js, install.js     status/install/uninstall (refuses real paths without --real; refuses if Discord runs)
   build/build-addon.mjs    build + smoke an unchanged Vencord plugin folder as addon payload
   test/run-main-test.mjs    S1-S5 + installer, real Vencord patcher/preload/renderer, fake electron + fake trees
