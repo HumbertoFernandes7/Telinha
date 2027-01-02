@@ -8,6 +8,7 @@
 
 #include <winsock2.h>
 
+#include <d3d11on12.h>
 #include <mfapi.h>
 
 #include <cmath>
@@ -442,6 +443,33 @@ void TestEvents() {
     unsigned long long encoded = 0, repeated = 0, fps = 0;
     Expect(JsonUInt(line, "encoded", encoded) && encoded == 51 && JsonUInt(line, "repeated", repeated) && repeated == 50, "total com repetidas", line);
     Expect(line.find("\"fps\":") != std::string::npos && sscanf_s(line.c_str() + line.find("\"fps\":"), "\"fps\":%llu", &fps) == 1 && fps < 10, "fps sem as repetidas", line);
+}
+
+/** A placa reiniciando no meio, numa placa por software que se deixa derrubar: o D3D11 por cima do D3D12. */
+void TestGpuLost() {
+    winrt::com_ptr<IDXGIFactory4> factory;
+    winrt::com_ptr<IDXGIAdapter> warp;
+    winrt::com_ptr<ID3D12Device5> below;
+    winrt::com_ptr<ID3D12CommandQueue> queue;
+    Check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())), "teste-placa");
+    Check(factory->EnumWarpAdapter(IID_PPV_ARGS(warp.put())), "teste-placa");
+    Check(D3D12CreateDevice(warp.get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(below.put())), "teste-placa");
+    const D3D12_COMMAND_QUEUE_DESC desc = {};
+    Check(below->CreateCommandQueue(&desc, IID_PPV_ARGS(queue.put())), "teste-placa");
+    IUnknown* const queues[] = { queue.get() };
+    Gpu gpu;
+    Check(D3D11On12CreateDevice(below.get(), 0, nullptr, 0, queues, 1, 0, gpu.device.put(), gpu.context.put(), nullptr), "teste-placa");
+
+    const auto stage = [&](bool fails) -> std::string {
+        try {
+            return gpu.Watch([&] { return fails ? throw StageError{ "convert-view", E_FAIL } : "nada"; });
+        } catch (const StageError& e) {
+            return e.stage;
+        }
+    };
+    Expect(stage(false) == "nada" && stage(true) == "convert-view", "erro com a placa boa", stage(true));
+    below->RemoveDevice();
+    Expect(stage(true) == "gpu-lost", "erro com a placa reiniciada", stage(true));
 }
 
 /** O outro lado das imagens: outra placa (o Discord), que so tem os handles que o aviso disse. */
@@ -977,6 +1005,7 @@ int wmain(int argc, wchar_t** argv) {
         TestOptions();
         TestJson();
         TestConverter();
+        TestGpuLost();
         TestImages();
         TestEvents();
         TestPublicRoute();

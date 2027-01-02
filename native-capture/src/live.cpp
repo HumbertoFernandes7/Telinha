@@ -63,7 +63,7 @@ void Live::Open() {
 void Live::Run() {
     control_.Start();
     Open();
-    const char* reason = Loop();
+    const char* reason = gpu_.Watch([this] { return Loop(); });
     // o que ja estava na placa termina de sair
     const Hns limit = Now() + kFlushMs * kHnsPerMs;
     while (!inFlight_.empty() && Now() < limit) {
