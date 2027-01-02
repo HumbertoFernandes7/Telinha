@@ -33,7 +33,14 @@ const COLOR = { primaries: "bt709", transfer: "srgb", matrix: "rgb", range: "ful
 type Textures = Extract<LiveImageEvent, { ev: "textures"; }>;
 type Image = Extract<LiveImageEvent, { ev: "image"; }>;
 interface Gpu { vendor: number; device: number; }
-interface ImageSet { id: number; handles: Buffer[]; w: number; h: number; }
+interface ImageSet {
+    id: number;
+    handles: Buffer[];
+    w: number;
+    h: number;
+    /** performance.now() da 1a imagem dele na pagina */
+    openedAt?: number;
+}
 
 /** O programa aberto. */
 interface Link {
@@ -308,6 +315,9 @@ function onArrived(s: Sent) {
     if (s.arrived) return;
     s.arrived = true;
     const now = performance.now();
+    // a 1a sempre leva ~0,5 s, com o Electron abrindo a primeira textura, e as que sairam nesse meio tempo esperam junto
+    s.set.openedAt ??= now;
+    if (s.at < s.set.openedAt) return;
     const ms = Math.round(now - s.at);
     s.report.worstMs = Math.max(s.report.worstMs, ms);
     if (ms <= SLOW_MS) return;

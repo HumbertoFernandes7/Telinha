@@ -24,7 +24,8 @@ if (window.top === window && /^https:\/\/(?:[a-z0-9-]+\.)*discord\.com\//i.test(
         try {
             if (take && fate !== "late") frame = texture.getVideoFrame();
         } catch { }
-        // from here on only the frame (and the page's copies of it) holds the picture
+        // from here on only the frame (and the page's copies of it) holds the picture. After a freeze of more than 1 s the console
+        // shows "Shared texture ... not found": Electron's own, for a delivery it had given up on, and nothing stays held
         texture.release();
         if (frame) {
             try {

@@ -574,6 +574,25 @@ describe("a pagina se foi", () => {
 
 // regra e: a pagina travada para a imagem, e nao ha conserto; as contas decidem se este caminho serve
 describe("o atraso", () => {
+    test("a 1a imagem espera o Electron abrir a primeira textura, e as que sairam nesse tempo esperam junto: nada disso e atraso, e ligar de novo recomeca", async t => {
+        const clock = useFakeClock(t);
+        const host = liveHost(t);
+        for (const round of [0, 1]) {
+            sharedTexture.sends.length = 0;
+            const { proc, page } = await openImages(t, host);
+            await feed(proc, image(1, 0));
+            clock.tick(200);
+            await feed(proc, image(1, 1));
+            clock.tick(300);
+            for (const n of [0, 1]) got(page, sharedTexture.sends[n]);
+            assert.deepEqual([imagesReportMain().delivered, imagesReportMain().worstMs, imagesReportMain().stalls], [2, 0, 0], `${round}`);
+            await feed(proc, image(1, 2));
+            clock.tick(101);
+            got(page, sharedTexture.sends[2]);
+            assert.deepEqual([imagesReportMain().worstMs, imagesReportMain().stalls], [101, 1]);
+        }
+    });
+
     test("o pior caso, e quantas vezes passou de 100 ms: as que esperavam a mesma travada contam uma vez", async t => {
         const clock = useFakeClock(t);
         const { proc, page } = await openImages(t);
@@ -583,6 +602,8 @@ describe("o atraso", () => {
             got(page, sends[n], fate);
             sends[n].answer();
         };
+        await feed(proc, image(1, 5));
+        got(page, sends.shift()!);
         await feed(proc, image(1, 0));
         clock.tick(100);
         receive(0);
@@ -604,17 +625,19 @@ describe("o atraso", () => {
         sends[4].expire();
         await flushPromises();
         receive(4, "late");
-        assert.deepEqual(imagesReportMain(), { on: true, reason: null, received: 5, delivered: 4, late: 1, discarded: 0, worstMs: 2500, stalls: 2 });
+        assert.deepEqual(imagesReportMain(), { on: true, reason: null, received: 6, delivered: 5, late: 1, discarded: 0, worstMs: 2500, stalls: 2 });
     });
 
     test("sem o aviso do preload, a resposta do Electron tambem conta a chegada", async t => {
         const clock = useFakeClock(t);
-        const { proc } = await openImages(t);
+        const { proc, page } = await openImages(t);
+        await feed(proc, image(1, 1));
+        got(page, sharedTexture.sends[0]);
         await feed(proc, image(1, 0));
         clock.tick(150);
-        sharedTexture.sends[0].answer();
+        sharedTexture.sends[1].answer();
         await flushPromises();
         assert.deepEqual([imagesReportMain().worstMs, imagesReportMain().stalls], [150, 1]);
-        assert.equal(sharedTexture.sends[0].tex.main, false);
+        assert.equal(sharedTexture.sends[1].tex.main, false);
     });
 });
