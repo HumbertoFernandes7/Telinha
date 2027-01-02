@@ -73,10 +73,10 @@ export function resetProgramTrackForTests() {
 
 /**
  * Liga as imagens do programa `id`, aberto com `images` (native.startLive), e as entrega numa faixa. null = este PC nao serve
- * (ja logou uma linha com o motivo): fica a captura do Chromium. Nunca lanca. A ponte e uma so: a faixa anterior para de receber
- * aqui, sem onFail. Parar a faixa nao fecha o programa.
+ * (ja logou uma linha com o motivo): fica a captura do Chromium. "closed" = o programa fechou antes de elas ligarem. Nunca lanca.
+ * A ponte e uma so: a faixa anterior para de receber aqui, sem onFail. Parar a faixa nao fecha o programa.
  */
-export async function startProgramTrack(id: number, env: CaptureCopyEnv = browserEnv()): Promise<EvenTrack | null> {
+export async function startProgramTrack(id: number, env: CaptureCopyEnv = browserEnv()): Promise<EvenTrack | "closed" | null> {
     release?.();
     const pageImages = (globalThis as any).TelinhaImages as PageImages | undefined;
     const st: EvenTrackStats = { frames: 0, intact: 0, painted: 0, written: 0, dropped: 0, failed: 0, rejected: 0, paintMs: 0, paintMax: 0, source: null, out: null };
@@ -157,7 +157,10 @@ export async function startProgramTrack(id: number, env: CaptureCopyEnv = browse
         // antes do pedido: a primeira imagem pode chegar antes da resposta dele
         pageImages?.receive(take);
         const started = await getNative().startImages(id, pageImages?.problem);
-        if (!started.ok) return unavailable(started.reason);
+        if (!started.ok) {
+            unavailable(started.reason);
+            return started.closed ? "closed" : null;
+        }
         if (stopped) return unavailable("outra transmissão tomou o lugar");
         const size = report.size = { width: started.w, height: started.h };
         multiple = screenMultiple(size, size);

@@ -197,11 +197,28 @@ describe("ligar", () => {
         await flushPromises();
         assert.equal(imagesReportMain().reason, null);
         clock.tick(1);
-        assert.match(reasonOf(await starting), /não respondeu/);
+        assert.deepEqual(await starting, { ok: false, reason: "o programa não respondeu ao pedido das imagens", closed: false });
         assert.deepEqual(commands(proc), [ON], "desligar antes da resposta confundiria a dele com a do proximo pedido");
         await feed(proc, textures(1) + image(1, 0));
         assert.deepEqual(commands(proc), [ON, OFF]);
         assert.equal(sharedTexture.imported.length, 0);
+    });
+
+    test("o programa fecha antes de responder: a resposta diz que foi isso", async t => {
+        const ways: [string, (p: FakeChildProcess, id: number) => unknown][] = [
+            ["a janela fechou", p => feed(p, line({ ev: "end", reason: "source-closed" }))],
+            ["a placa reiniciou", p => feed(p, line({ ev: "error", stage: "gpu-lost", hr: "0x887A0005", text: "a placa sumiu" }))],
+            ["morreu", p => p.exit(1)],
+            ["parado", (_, id) => stopLiveMain(id)]
+        ];
+        for (const [name, close] of ways) await t.test(name, async t => {
+            const { proc, id, page } = await openProgram(t);
+            const starting = startImagesMain(asPage(page), id, null);
+            await flushPromises();
+            await close(proc, id);
+            assert.deepEqual(await starting, { ok: false, reason: "o programa da live fechou", closed: true });
+            assert.deepEqual(await startImagesMain(asPage(page), id, null), { ok: false, reason: "o programa da live não está aberto com as imagens", closed: true });
+        });
     });
 
     test("parar e pedir de novo antes da resposta: um pedido so ao programa, e a resposta serve ao novo", async t => {

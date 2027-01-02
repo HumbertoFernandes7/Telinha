@@ -92,7 +92,7 @@ function setup({ w = 1920, h = 1080, problem = null as string | null } = {}) {
 /** Ligada, com os motivos do onFail em `reasons`. */
 async function live(opts?: Parameters<typeof setup>[0]) {
     const s = setup(opts);
-    const even = (await startProgramTrack(7, s.env))!;
+    const even = await startProgramTrack(7, s.env) as EvenTrack;
     const reasons: string[] = [];
     even.onFail(r => reasons.push(r));
     return { ...s, s, even, reasons, generator: s.generators[0] };
@@ -156,7 +156,7 @@ describe("imagens do programa: ligar", () => {
             early = [s.push(), s.push()];
             return { ok: true, w: 1920, h: 1080 };
         };
-        const even = (await startProgramTrack(7, s.env))!;
+        const even = await startProgramTrack(7, s.env) as EvenTrack;
         assert.deepEqual(early.map(f => f.closed), [true, false]);
         assert.ok(s.generators[0].writes.length === 1 && s.generators[0].writes[0].frame === early[1]);
         await flushPromises();
@@ -188,6 +188,14 @@ describe("imagens do programa: ligar", () => {
             assert.equal(programTrackDiagnostics(), `imagens do programa da live: não ligaram (${why})`);
         });
     }
+
+    test("o programa fechou antes de elas ligarem: diz que foi isso, e não que este PC não serve", async () => {
+        const s = setup();
+        s.answer = async () => ({ ok: false, reason: "o programa da live fechou", closed: true });
+        assert.ok(await startProgramTrack(7, s.env) === "closed");
+        assert.equal(s.take, null);
+        assert.equal(programTrackDiagnostics(), "imagens do programa da live: não ligaram (o programa da live fechou)");
+    });
 
     test("o problema do preload vai no pedido, e sem env vale o navegador de verdade", async () => {
         const s = setup({ problem: "sem sharedTexture" });
@@ -357,7 +365,7 @@ describe("imagens do programa: a ponte é uma só", () => {
     test("outra faixa liga: a anterior para de receber, sem falha, e pará-la depois não desliga a nova", async t => {
         const clock = useFakeClock(t);
         const first = await live();
-        const next = (await startProgramTrack(8, first.env))!;
+        const next = await startProgramTrack(8, first.env) as EvenTrack;
         assert.deepEqual(first.calls(), [["startImages", 7, null], ["stopImages"], ["startImages", 8, null]]);
         first.push();
         await clock.tickAsync(1000);

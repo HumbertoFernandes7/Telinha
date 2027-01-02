@@ -45,6 +45,8 @@ const OTHER_LIVE = "fedcba9876543210";
 /** como o programa abre: com o servidor, e so com as imagens */
 const WHOLE = { source: "screen:0:0", maxHeight: 1080, fps: 60, kbps: 12_000, images: true };
 const SPARE = { source: "screen:0:0", maxHeight: 1080, fps: 60, server: false, images: true };
+/** o programa fechou antes de as imagens ligarem. Se ele so morre, esta resposta chega antes de a leitura dizer */
+const CLOSED: ImagesStart = { ok: false, reason: "o programa da live fechou", closed: true };
 const page = globalThis as { TelinhaImages?: PageImages; MediaStreamTrackGenerator?: unknown; };
 
 /** As imagens do programa ate a pagina: o preload, os natives e o gerador. */
@@ -607,10 +609,11 @@ describe("o servidor da live lotou", () => {
         const release = images.hold();
         await watch("peerA");
         server.refuse = { todos: "fora" };
-        program.die();
-        await turns();
         images.answer = async () => ({ ok: true, w: 1920, h: 1080 });
-        release({ ok: false, reason: "o programa da live fechou" });
+        release(CLOSED);
+        await turns();
+        assert.deepEqual([images.starts, serverReplies("peerA").length, [...local().viewers]], [[5], 0, ["peerA"]], "so espera o proximo");
+        program.die();
         await turns();
         assert.deepEqual([program.started, images.starts, kinds("peerA")], [[WHOLE, SPARE], [5, 6], ["screen: video"]]);
         const before = invites("peerA");
@@ -646,7 +649,7 @@ describe("o servidor da live lotou", () => {
             assert.deepEqual([program.started.length, images.starts], [2, [5, 5]]);
             images.answer = async () => ({ ok: true, w: 1920, h: 1080 });
             images.report = { ...images.report, on: true };
-            release({ ok: false, reason: "o programa da live fechou" });
+            release(CLOSED);
             await turns();
             if (opening) {
                 assert.equal(images.starts.length, 2, "o que ainda abre nao recebe o pedido");
@@ -891,6 +894,21 @@ describe("o servidor da live lotou", () => {
         await playing();
         assert.equal(rt.local, null);
         assert.match(rt.lastError!, /^O programa da live parou/);
+    });
+
+    test("o programa cai enquanto as imagens ligam, ja sem o servidor: a live espera o proximo, em vez de acabar", async () => {
+        await onAir();
+        server.refuse = {};
+        await watch("peerA");
+        const release = images.hold();
+        server.live = OTHER_LIVE;
+        await playingUntil(() => images.starts.length === 1, 4);
+        images.answer = async () => ({ ok: true, w: 1920, h: 1080 });
+        release(CLOSED);
+        await turns();
+        program.die();
+        await turns();
+        assert.deepEqual([program.started, images.starts, kinds("peerA")], [[WHOLE, SPARE, SPARE], [6, 7], ["screen: video"]]);
     });
 
     // #endregion

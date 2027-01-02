@@ -67,8 +67,11 @@ export type LiveImageEvent =
 
 export type ImageCommand = { cmd: "images"; on: 0 | 1; } | { cmd: "free"; set: number; i: number; };
 
-/** `w` e `h`: o tamanho das imagens. `reason`: por que este PC nao serve (fica a captura do Chromium). */
-export type ImagesStart = { ok: true; w: number; h: number; } | { ok: false; reason: string; };
+/**
+ * `w` e `h`: o tamanho das imagens. `reason`: por que este PC nao serve (fica a captura do Chromium). `closed`: foi so o programa
+ * que fechou, o que nao diz nada do PC; a leitura (readLive) pode so dizer isso depois.
+ */
+export type ImagesStart = { ok: true; w: number; h: number; } | { ok: false; reason: string; closed?: boolean; };
 
 /** As imagens desde o ultimo startImages. `late` + `discarded` nunca chegaram a quem usa. */
 export interface ImagesReport {

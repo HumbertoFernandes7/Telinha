@@ -128,11 +128,11 @@ function watchGpu() {
 
 // #region ligar e desligar
 
-function turnOff(reason: string) {
+function turnOff(reason: string, closed = false) {
     if (user) {
         report.on = false;
         report.reason = reason;
-        user.settle({ ok: false, reason });
+        user.settle({ ok: false, reason, closed });
         user = null;
     }
     // ligado mas sem resposta ainda: o desligar vai quando ela chegar (onTextures)
@@ -162,7 +162,7 @@ function linkTo(id: number): Link | null {
         },
         onClosing() {
             link = null;
-            turnOff("o programa da live fechou");
+            turnOff("o programa da live fechou", true);
         }
     });
     // nao e ele que esta aberto: o outro, se houver, segue ligado a este modulo e ainda pode mandar imagem
@@ -179,9 +179,9 @@ export async function startImagesMain(page: WebContents, id: number, pageProblem
     asker = page;
     const own = report = newReport();
     stallEnd = 0;
-    const no = (reason: string): ImagesStart => {
+    const no = (reason: string, closed = false): ImagesStart => {
         own.reason = reason;
-        return { ok: false, reason };
+        return { ok: false, reason, closed };
     };
 
     if (pageProblem !== null) return no(typeof pageProblem === "string" ? `a página do Discord não recebe imagens (${pageProblem.slice(0, 200)})` : preloadMissing());
@@ -193,7 +193,7 @@ export async function startImagesMain(page: WebContents, id: number, pageProblem
     if (mine !== turn) return no("as imagens foram paradas antes de ligar");
     if (typeof gpu === "string") return no(gpu);
     const to = linkTo(id);
-    if (!to) return no("o programa da live não está aberto com as imagens");
+    if (!to) return no("o programa da live não está aberto com as imagens", true);
 
     return new Promise(resolve => {
         const timer = setTimeout(() => turnOff("o programa não respondeu ao pedido das imagens"), ANSWER_TIMEOUT_MS);

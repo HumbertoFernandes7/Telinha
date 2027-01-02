@@ -186,6 +186,8 @@ class ProgramLive implements ServerLive {
     /** as imagens ligadas, e a vez em que estao ligando: uma so para todos */
     private even: EvenTrack | null = null;
     private turning: Promise<void> | null = null;
+    /** o programa que fechou antes de elas ligarem: a leitura pode ainda nao ter dito */
+    private closing: number | undefined;
     /** performance.now() de quando elas pararam sozinhas por ultimo */
     private fellAt = -Infinity;
 
@@ -838,7 +840,7 @@ class ProgramLive implements ServerLive {
     /** As imagens para quem recebe direto. Nao ligam neste PC: o "cheio" de sempre para todos ou, sem o servidor, o fim da live. */
     private async feedDirect() {
         // de novo se o programa fechou enquanto ligavam, e ja ha outro
-        while (this.id !== undefined && this.ready && this.images && !this.even && this.direct.size) {
+        while (this.id !== undefined && this.id !== this.closing && this.ready && this.images && !this.even && this.direct.size) {
             this.turning ??= this.startImages(this.id).finally(() => {
                 this.turning = null;
             });
@@ -852,7 +854,7 @@ class ProgramLive implements ServerLive {
             }
             return;
         }
-        // elas vem com o programa, que ainda abre
+        // elas vem com o programa, que ainda abre, ou com o proximo
         if (this.images) return;
         if (this.alone) return this.hooks.ended("as imagens do programa pararam", ENDED_TEXT.program);
         for (const [peerId, { live, n }] of [...this.direct]) {
@@ -863,7 +865,8 @@ class ProgramLive implements ServerLive {
 
     private async startImages(id: number) {
         const even = await startProgramTrack(id);
-        // o programa fechou enquanto ligava, o que nao diz nada deste PC
+        // o programa fechou enquanto ligava, o que nao diz nada deste PC: elas ligam no proximo
+        if (even === "closed") return void (this.closing = id);
         if (this.id !== id) return even?.stop();
         if (!even) {
             this.images = false;
