@@ -84,6 +84,102 @@ func TestVariasNaLista(t *testing.T) {
 	}
 }
 
+// A conta do teto, com os amigos conectados de cada live. Com uma só ela é a de sempre, seja qual for o peso.
+func TestVariasTeto(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		peso   float64
+		amigos []int
+		teto   float64
+	}{
+		{0.5, []int{0, 0}, 16.36}, {0.5, []int{1, 1}, 16.36}, {0.5, []int{2, 1}, 11.69}, {0.5, []int{3, 1}, 9.09}, {0.5, []int{2, 2}, 9.09},
+		{0.5, []int{1, 1, 1}, 10.23}, {0.5, []int{1, 2, 1}, 8.18},
+		{0, []int{1, 1}, 20}, {0, []int{2, 1}, 13.64}, {1, []int{1, 1}, 13.64},
+		{0.5, []int{0}, 20}, {0.5, []int{1}, 20}, {0.5, []int{2}, 20}, {0.5, []int{3}, 13.64}, {0.5, []int{4}, 10.23}, {0.5, []int{5}, 8.18}, {10, []int{5}, 8.18},
+	} {
+		s := &servidor{cfg: config{totalMbps: 45, liveMbps: 20, maxEspectadores: 5, pesoEntrada: c.peso}}
+		var lives []*live
+		for _, n := range c.amigos {
+			l := liveDeMentira(s, "", "")
+			lista := []*espectador{{}} // um que não consegue conectar não muda o teto de ninguém
+			for range n {
+				e := &espectador{}
+				e.conectado.Store(true)
+				lista = append(lista, e)
+			}
+			l.lista.Store(&lista)
+			lives = append(lives, l)
+		}
+		s.lives.Store(&lives)
+		for i, l := range lives {
+			if v := arredonda(l.tetoCheio()); v != c.teto {
+				t.Errorf("peso %v, amigos %v: o teto da %dª é %v, esperado %v", c.peso, c.amigos, i+1, v, c.teto)
+			}
+		}
+		if n := c.amigos[0]; len(lives) == 1 && lives[0].tetoCheio() != min(20, 45/cabecalhos/float64(max(1, n))) {
+			t.Errorf("sozinha com %d: %v", n, lives[0].tetoCheio())
+		}
+		// a que acabou ainda faz a conta uma vez, e continua dentro dela
+		resto := lives[1:]
+		s.lives.Store(&resto)
+		if v := arredonda(lives[0].tetoCheio()); v != c.teto {
+			t.Errorf("peso %v, amigos %v: fora da lista, o teto da 1ª é %v, esperado %v", c.peso, c.amigos, v, c.teto)
+		}
+	}
+}
+
+// Quem entra ou sai de uma live muda o teto de todas na hora, sem esperar o segundo seguinte.
+func TestVariasAvisaTodas(t *testing.T) {
+	t.Parallel()
+	s, url := sobe(t, func(c *config) { c.pesoEntrada = 0.5 })
+	ana, bia := liveDeMentira(s, "", nomeLive), liveDeMentira(s, "bia", outraLive)
+	s.lives.Store(&[]*live{ana, bia})
+	tetos := func() [2]float64 { return [2]float64{ana.ent.(*entradaFalsa).mbps(), bia.ent.(*entradaFalsa).mbps()} }
+	vem := func(oque string, quer float64) {
+		t.Helper()
+		espera(t, oque, 10*time.Second, func() bool { return tetos() == [2]float64{quer, quer} })
+	}
+	ja := func(oque string, quer float64) {
+		t.Helper()
+		if v := tetos(); v != [2]float64{quer, quer} {
+			t.Errorf("%s: %v, esperado %v nas duas", oque, v, quer)
+		}
+	}
+	pede := func(nome string) (*amigo, string) {
+		a, o := ofertaDeAmigo(t, "H265r")
+		return a, fala(t, url, "entrar", campos{"amigo": nome, "oferta": o}).Resposta
+	}
+	entra(t, url, "caio")
+	vem("o primeiro amigo da Ana conectar", 16.36)
+	entra(t, url, "davi")
+	vem("o segundo conectar", 11.69)
+	pede("eva")
+	s.avisaTetos()
+	ja("a Eva não consegue conectar", 11.69)
+	davi, resposta := pede("davi")
+	ja("o Davi voltou, e a conexão nova ainda não fechou", 16.36)
+	responde(t, davi, resposta)
+	vem("o Davi conectar de novo", 11.69)
+	fala(t, url, "tirar", campos{"amigo": "davi"})
+	ja("o Davi saiu", 16.36)
+	if bia.encerra(fimEncerrada); tetos()[0] != 20 {
+		t.Errorf("a live da Bia acabou, e o teto da Ana é %v", tetos()[0])
+	}
+
+	// e a que começa já nasce com o dela
+	ana.encerra(fimEncerrada)
+	l, _, err := s.inicia(titular{"caio", ""}, nomeLive, nil, h265Programa, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := l.ent.(*entradaUDP)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.tetoKbps != 20000 {
+		t.Errorf("a live começou com o teto em %d kbps", e.tetoKbps)
+	}
+}
+
 func acabou(l *live) bool {
 	select {
 	case <-l.fim:

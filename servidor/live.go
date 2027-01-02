@@ -102,12 +102,13 @@ func (s *servidor) temLive(t titular) bool {
 }
 
 // poeNoAr é a única porta de entrada da lista. A live já vem pronta, porque dali em diante os outros a leem. É chamada com
-// s.mu tomado.
+// s.mu tomado, e o primeiro teto dela sai daqui: antes de estar na lista, a conta das outras não a veria.
 func (s *servidor) poeNoAr(l *live) error {
 	if len(s.todas()) > 0 {
 		return errOcupado
 	}
 	s.lives.Store(&[]*live{l})
+	s.avisaTetos()
 	return nil
 }
 
@@ -240,9 +241,25 @@ func (l *live) tetoMbps() float64 {
 	return l.tetoCheio()
 }
 
-// tetoCheio é o total do servidor dividido por quem assiste, sem passar do teto da live.
+// tetoCheio é o total do servidor dividido por quem assiste, somando todas as lives, sem passar do teto da live.
 func (l *live) tetoCheio() float64 {
-	return min(l.s.cfg.liveMbps, l.s.cfg.totalMbps/cabecalhos/float64(max(1, l.conectados())))
+	cheio, _ := l.tetos()
+	return cheio
+}
+
+// tetos é o tetoCheio e o que ele seria sem as outras lives. Só conta quem já conectou: um amigo que tenta e não consegue não
+// pode baixar a imagem de ninguém. O total já desconta o que uma live gasta do Wi-Fi para entrar, e cada uma além dela pesa
+// pesoEntrada. Esta conta sempre, mesmo fora da lista: o último segundo dela pode rodar depois do fim.
+func (l *live) tetos() (cheio, sozinha float64) {
+	divide := func(custo float64) float64 { return min(l.s.cfg.liveMbps, l.s.cfg.totalMbps/cabecalhos/custo) }
+	dela := float64(max(1, l.conectados()))
+	custo := dela
+	for _, o := range l.s.todas() {
+		if o != l {
+			custo += float64(max(1, o.conectados())) + l.s.cfg.pesoEntrada
+		}
+	}
+	return divide(custo), divide(dela)
 }
 
 // transmite põe uma live no ar e devolve a resposta SDP.
@@ -319,7 +336,6 @@ func (s *servidor) inicia(de titular, nome string, rotas []netip.AddrPort, video
 	}
 	e.desistiu, e.amigos = l.pedeQuadroCompleto, l.conectados
 	e.caiu = func(string) { l.encerra(fimSemPrograma) } // o texto que a entrada manda so tem esta causa
-	l.avisaTeto()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -342,6 +358,7 @@ func (l *live) encerra(motivo string) {
 		l.s.mu.Lock()
 		ficam := slices.DeleteFunc(slices.Clone(l.s.todas()), func(x *live) bool { return x == l })
 		l.s.lives.Store(&ficam)
+		l.s.avisaTetos()
 		todos := l.espectadores()
 		l.lista.Store(&[]*espectador{})
 		// ainda com a trava: um "iniciar" que ache a vaga livre ja os encontra na fila, e os limpa
@@ -416,7 +433,7 @@ func (s *servidor) entra(l *live, oferta string, quem identidade) (id, resposta 
 				if e.amigo != "" {
 					l.avisa("amigoEntrou", "amigo", e.amigo)
 				}
-				l.avisaTeto()
+				s.avisaTetos()
 				l.pedeQuadroCompleto()
 			}
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
@@ -515,7 +532,7 @@ func (l *live) poe(e *espectador) error {
 	nova := append(fica, e)
 	l.lista.Store(&nova)
 	if len(sai) > 0 {
-		l.avisaTeto()
+		l.s.avisaTetos()
 	}
 	l.s.mu.Unlock()
 	for _, x := range sai {
@@ -532,7 +549,7 @@ func (l *live) tira(e *espectador, motivo string) {
 	if i >= 0 {
 		nova := slices.Delete(slices.Clone(lista), i, i+1)
 		l.lista.Store(&nova)
-		l.avisaTeto()
+		l.s.avisaTetos()
 	}
 	l.s.mu.Unlock()
 	_ = e.pc.Close()
@@ -655,6 +672,13 @@ func (l *live) mandaPLI() {
 // avisaTeto diz a quem transmite quanto pode mandar. É o que mantém o total dentro do limite do Wi-Fi quando entra mais
 // um, sem renegociar nada.
 func (l *live) avisaTeto() { l.ent.teto(l.tetoMbps() * 1e6) }
+
+// avisaTetos é para quando muda quem assiste ou quem está no ar: a parte de cada live depende de todas.
+func (s *servidor) avisaTetos() {
+	for _, l := range s.todas() {
+		l.avisaTeto()
+	}
+}
 
 // mede chama segundo (banda.go) enquanto a live durar.
 func (l *live) mede() {

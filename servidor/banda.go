@@ -171,11 +171,16 @@ func (l *live) segundo(agora time.Time, passou time.Duration) {
 
 // entraDemais diz se quem transmite ignora o teto: na media de 3 s, mais de 1,5 vez o que cabia. Vale o teto sem o corte
 // da perda: passar so dele nao tira nada da casa, e num corte fundo os reenvios de quem obedece chegariam perto do limite.
-// Cada segundo conta com o teto dele: cinco amigos podem entrar de uma vez, e o teto de agora nao valia antes.
+// Cada segundo conta com o teto dele: cinco amigos podem entrar de uma vez, e o teto de agora nao valia antes. Do programa
+// conta tudo, e nao so o video: uma enxurrada de sondas atrapalha igual as outras lives.
 func (l *live) entraDemais(passou time.Duration) bool {
-	b, cheio, s := &l.banda, l.tetoCheio(), passou.Seconds()
+	b, cheio, s, entrada := &l.banda, l.tetoCheio(), passou.Seconds(), &l.entrada
+	if e, ok := l.ent.(*entradaUDP); ok {
+		entrada = &e.chegou
+		entrada.fecha(passou)
+	}
 	copy(b.uso[:], b.uso[1:])
-	b.uso[2].entrou, b.uso[2].cabia = l.entrada.valor()*s, cheio*s
+	b.uso[2].entrou, b.uso[2].cabia = entrada.valor()*s, cheio*s
 	var entrou, cabia float64
 	for _, u := range b.uso {
 		entrou += u.entrou
@@ -319,14 +324,21 @@ func (l *live) baixa(motivo string) {
 	}
 }
 
+// levanta sobe o corte um degrau, e o esquece quando ele passa do teto cheio. Menos quando o teto cheio esta baixo por causa
+// das outras lives: o corte e o que se sabe da internet desta, e sem ele a imagem estragaria toda vez que uma outra saisse.
 func (l *live) levanta(agora time.Time) {
 	corte := l.banda.corte.Load()
 	if corte == 0 {
 		return
 	}
+	cheio, sozinha := l.tetos()
+	if cheio < sozinha && float64(corte) >= cheio*1e6 {
+		l.banda.boas = 0 // os segundos bons aqui embaixo nao provam que cabe mais do que o corte
+		return
+	}
 	l.banda.subiuEm = agora
 	corte = int64(float64(corte) * sobeTeto)
-	if cheio := l.tetoCheio(); float64(corte) >= cheio*1e6 {
+	if cheio == sozinha && float64(corte) >= cheio*1e6 {
 		corte = 0
 		log.Printf("teto de volta a %.1f Mbps", cheio)
 	}

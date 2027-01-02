@@ -41,9 +41,10 @@ node teste/ponte.mjs servidor.log ssh -T usuario@192.168.0.50 "./telinha-servido
 
 | Opção | Padrão | |
 |---|---|---|
-| `-max-espectadores` | 5 | quantos assistem ao mesmo tempo |
+| `-max-espectadores` | 5 | quantos assistem ao mesmo tempo. Os canais são 12, ou o dobro disto num aparelho maior |
 | `-total-mbps` | 45 | quanto o aparelho envia, somando todos |
 | `-live-mbps` | 20 | teto da live |
+| `-peso-entrada` | 0,5 | quanto cada Mbps que entra tira do que o aparelho envia, da segunda live em diante (no cabo, 0). Ainda não muda nada: só cabe uma live |
 | `-interface` | vazio | no lugar de `-ip`: usa o IPv4 dela e sai se ele mudar |
 | `-stun` | vazio | servidor STUN (`endereço:porta`), para quem assiste de fora de casa |
 | `-http`, `-porta-video` | `127.0.0.1:8787`, 8788 | `0.0.0.0` é recusado; `-` (só com `-modo-teste`) fala pela entrada e saída do programa |
@@ -73,7 +74,8 @@ Tudo em `banda.go`, conferido uma vez por segundo:
   em outro teto, ou quando alguém sai da live.
 - **Tela parada, menu, saguão:** a perda só é medida a cada 200 pacotes; até lá o teto não mexe e ninguém sai pelo que já
   passou. E o teto só sobe no segundo em que a entrada usou pelo menos metade dele.
-- **Quem transmite ignora o teto:** acima de 1,5 vez ele, na média de 3 s, a live acaba (`semBanda`).
+- **Quem transmite ignora o teto:** acima de 1,5 vez ele, na média de 3 s, a live acaba (`semBanda`). Conta tudo o que o programa
+  manda, e não só o vídeo.
 
 O log diz cada descida do teto, com o motivo, e quem saiu. No `/estado`: `teto_mbps` abaixo de `teto_sem_perda_mbps` é corte
 por perda; `perda_entrada_pct` é a de quem transmite; em cada amigo, `perda_pct`, `reenvio_mbps`, `reenvio_negado` e

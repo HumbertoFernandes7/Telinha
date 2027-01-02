@@ -34,6 +34,7 @@ type config struct {
 	maxEspectadores int
 	totalMbps       float64
 	liveMbps        float64
+	pesoEntrada     float64       // o que cada live além da primeira gasta para entrar, em amigos
 	modoTeste       bool          // liga o POST /mensagem, o WHIP, o WHEP e a pagina
 	prazoConectar   time.Duration // 0: o padrao
 	interfaceRede   string        // vazio: o endereço veio em -ip e não é vigiado
@@ -61,6 +62,7 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 	f.IntVar(&c.maxEspectadores, "max-espectadores", 5, "quantos podem assistir ao mesmo tempo")
 	f.Float64Var(&c.totalMbps, "total-mbps", 45, "quanto o aparelho envia no total, somando todos")
 	f.Float64Var(&c.liveMbps, "live-mbps", 20, "teto da live, com folga de gente")
+	f.Float64Var(&c.pesoEntrada, "peso-entrada", 0.5, "quanto cada Mbps que entra tira do que sai, da segunda live em diante (no cabo, 0)")
 	f.StringVar(&c.stun, "stun", "", "servidor STUN (endereço:porta), para quem assiste de fora de casa; vazio desliga")
 	f.BoolVar(&c.modoTeste, "modo-teste", false, "liga as mensagens por POST, o WHIP, o WHEP e a página (só em 127.0.0.1)")
 	f.StringVar(&c.dados, "dados", "", "pasta feita pelo comando prepara (padrão "+pastaDados+"); não convive com -modo-teste")
@@ -121,6 +123,10 @@ func leConfig(args []string, ambiente func(string) string) (config, error) {
 	}
 	if c.maxEspectadores < 1 || c.totalMbps/cabecalhos < pisoMbps || c.liveMbps < 1 {
 		return c, fmt.Errorf("limites inválidos: ao menos 1 espectador, total de %.1f Mbps e live de 1 Mbps", pisoMbps*cabecalhos)
+	}
+
+	if !(c.pesoEntrada >= 0 && c.pesoEntrada <= 10) { // assim o NaN também não passa
+		return c, errors.New("-peso-entrada: de 0 a 10")
 	}
 
 	token := ambiente("TELINHA_TOKEN")

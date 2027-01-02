@@ -1399,6 +1399,23 @@ func TestCanalLugares(t *testing.T) {
 	confere("3 s depois, o mais parado de todos", 8, velho)
 }
 
+// Num aparelho que atende mais gente cabem mais canais: 2 por espectador.
+func TestCanaisDoAparelhoMaior(t *testing.T) {
+	t.Parallel()
+	b := comAcesso(t, func(c *config) { c.maxEspectadores = 10 })
+	for i := range 21 {
+		c, err := b.p.reserva(titular{strconv.Itoa(i), "x"})
+		if (err == nil) != (i < 20) {
+			t.Fatalf("o canal %d: %v", i+1, err)
+		}
+		if err == nil {
+			b.p.mu.Lock()
+			c.dados = &webrtc.DataChannel{} // aberto: não conta como esperando
+			b.p.mu.Unlock()
+		}
+	}
+}
+
 // Uma pessoa só não ocupa os 12: o quinto canal dela fecha outro, e nunca o de quem está com a live no ar.
 func TestCanaisPorPessoa(t *testing.T) {
 	t.Parallel()

@@ -29,7 +29,7 @@ const (
 	maxOfertaCanal     = 8 << 10
 	maxCandidatosCanal = 12
 
-	maxCanais            = 12 // somando os que ainda não abriram
+	maxCanais            = 12 // somando os que ainda não abriram; num aparelho maior, 2 por espectador (reserva)
 	maxCanaisPorConta    = 4  // abertos
 	maxEsperando         = 8  // ligaram e ainda não abriram o canal
 	maxEsperandoPorConta = 2
@@ -375,7 +375,7 @@ func (p *portaria) reserva(t titular) (*canal, error) {
 			return nil, errMuitos
 		}
 	}
-	if sai == nil && !passa && (len(todos) >= maxEsperando || len(p.canais) >= maxCanais) {
+	if sai == nil && !passa && (len(todos) >= maxEsperando || len(p.canais) >= max(maxCanais, 2*p.s.cfg.maxEspectadores)) {
 		if sai = parado(todos); sai == nil && len(dela) < maxEsperandoPorConta {
 			// quem ainda não tem os 2 dela toma um dos emprestados, mesmo recente: senão as cópias de só 2 contas enchem a espera
 			quantos := map[string]int{}
