@@ -33,6 +33,7 @@ import { pendingRealtimeStop, realtimeTestActive, recoverDiscordGpuBoost, startR
 import { evenTrackDiagnostics } from "./evenTrack";
 import { errorText, log } from "./log";
 import { getNativeOrNull } from "./nativeApi";
+import { programTrackDiagnostics } from "./programTrack";
 
 const GPU_CAPTURE = "Captura pela placa de vídeo";
 const GPU_PRIORITY = "Prioridade da captura na placa de vídeo";
@@ -464,7 +465,7 @@ export function captureBoostNeedsRestart(): boolean {
 export function captureBoostDiagnostics(): string {
     try {
         const capture = [gpuCaptureDiagnostics(gpuCapture), evenTrackDiagnostics(), captureCopyDiagnostics()].filter(Boolean).join("; ");
-        return `${capture}\n${gpuPriorityDiagnostics()}`;
+        return [capture, programTrackDiagnostics(), gpuPriorityDiagnostics()].filter(Boolean).join("\n");
     } catch (e) {
         return `captura pela placa de vídeo: diagnóstico indisponível (${e instanceof Error ? e.message : String(e)})`;
     }
