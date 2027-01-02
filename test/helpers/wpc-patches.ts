@@ -20,10 +20,14 @@ export interface PatchLike {
 /** The `$self` text Vencord substitutes: how a patched module reaches the plugin object. */
 export const SELF = "Vencord.Plugins.plugins[\"Telinha\"]";
 
-/** Vencord's canonicalizeMatch, for the `\i` macro (the `#{intl::KEY}` macro is not used by the Telinha patches' matches). */
+/** Discord's hash of each message key the patches' matches use (Vencord computes it: src/utils/intlHash.ts). */
+const INTL_HASH: Record<string, string> = { USER_SETTINGS: "cduTBL" };
+
+/** Vencord's canonicalizeMatch, for the `\i` and `#{intl::KEY}` macros. */
 export function canonicalizeMatch(match: string | RegExp): string | RegExp {
     if (typeof match === "string") return match;
-    const source = match.source.replaceAll(/(\\*)\\i/g, (all, leading: string) =>
+    const intl = match.source.replaceAll(/#{intl::(\w+)}/g, (_, key: string) => `(?:\\.${INTL_HASH[key]})`);
+    const source = intl.replaceAll(/(\\*)\\i/g, (all, leading: string) =>
         leading.length % 2 === 0 ? `${leading}(?:[A-Za-z_$][\\w$]*)` : all.slice(1));
     return new RegExp(source, match.flags);
 }

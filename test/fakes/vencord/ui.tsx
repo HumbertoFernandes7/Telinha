@@ -260,6 +260,28 @@ export const Menu = {
     MenuControlItem: ({ id, label }: { id: string; label?: string; }) => <div role="menuitem" id={id}>{label}</div>
 };
 
+interface MenuEvent {
+    pageX: number;
+    pageY: number;
+    stopPropagation(): void;
+    preventDefault(): void;
+}
+
+/** The open context menu (Discord shows one at a time): where, with which options, and `render()` to draw it. */
+export const contextMenu: { current: { x: number; y: number; options?: object; render(): ReactNode; } | null; } = { current: null };
+
+/** Discord's context menu actions: the menu opens at the event's point. Clicking an item does not close it here. */
+export const ContextMenuApi = {
+    openContextMenu(event: MenuEvent, render: (props: object) => ReactNode, options?: object) {
+        event.stopPropagation();
+        event.preventDefault();
+        contextMenu.current = { x: event.pageX, y: event.pageY, options, render: () => render({}) };
+    },
+    closeContextMenu() {
+        contextMenu.current = null;
+    }
+};
+
 // #endregion
 
 // #region Tooltip
@@ -303,4 +325,5 @@ export function OAuth2AuthorizeModal(props: Record<string, unknown>) {
 export function resetUi() {
     toasts.length = 0;
     modals.reset();
+    contextMenu.current = null;
 }

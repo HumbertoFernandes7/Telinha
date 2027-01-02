@@ -6,23 +6,25 @@
 
 // Testes dos "shims" de jsx que os patches do Discord chamam no lugar de `(0,r.jsx)(X,{...})` (ui/jsxShims.ts): cada um
 // desenha o elemento ORIGINAL sem mexer nas props e um irmao do Telinha: a barra acima do painel da conta e a etiqueta na
-// linha de cada usuario do canal de voz. Renderizados de verdade (React + happy-dom). Nao entra no build (nada importa
+// linha de cada usuario do canal de voz; na engrenagem do painel, so o clique muda (abre o menu). Renderizados de verdade (React + happy-dom). Nao entra no build (nada importa
 // este arquivo).
 // Rodar:  pnpm test:file src/plugins/telinha/ui/jsxShims.test.tsx  (todos: pnpm test:unit)
 
 import "@test/fakes/dom";
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 
 import { resetState, setState } from "@plugins/telinha/store";
 import type { RemotePeer, TelinhaState } from "@plugins/telinha/types";
 import { closeAllViewers } from "@plugins/telinha/ui/viewerWindows";
-import { act, render, screen } from "@test/fakes/render";
-import { caughtErrors, FRIEND_ID, resetVencordFakes, SelectedChannelStore, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
+import { act, fireEvent, render, screen } from "@test/fakes/render";
+import { caughtErrors, contextMenu, FRIEND_ID, resetVencordFakes, SelectedChannelStore, VOICE_CHANNEL_ID } from "@test/fakes/vencord";
+import type { Plugin } from "@utils/types";
 import type { ReactElement } from "react";
 
-import { panelJsx, voiceUserIconsJsx } from "./jsxShims";
+import { panelJsx, settingsCogJsx, voiceUserIconsJsx } from "./jsxShims";
+import { setSettingsMenuPlugin } from "./menus";
 import { formatVoiceTagDiagnostics } from "./VoiceUserTag";
 
 const EMPTY: TelinhaState = { inRoom: true, channelId: VOICE_CHANNEL_ID, peers: [], local: null, viewing: {}, lastError: null, blocked: [], identityAlerts: [] };
@@ -126,5 +128,35 @@ describe("voiceUserIconsJsx: a etiqueta TELINHA na linha do usuario", () => {
         const withoutUser = (text: string) => Number(/sem usuário: (\d+)/.exec(text)?.[1]);
         assert.equal(rows(after) - rows(before), 2);
         assert.equal(withoutUser(after) - withoutUser(before), 1);
+    });
+});
+
+describe("settingsCogJsx: a engrenagem do painel da conta", () => {
+    beforeEach(() => setSettingsMenuPlugin({ name: "Telinha" } as Plugin));
+    afterEach(() => setSettingsMenuPlugin(null));
+
+    for (const fn of ["jsx", "jsxs"] as const) {
+        test(`${fn}: o botao fica como o Discord fez; o clique abre o menu e o botao direito segue do Discord`, () => {
+            const onClick = mock.fn();
+            const onContextMenu = mock.fn();
+            render(settingsCogJsx[fn]("button", { onClick, onContextMenu, className: "engrenagem", "aria-label": "Configurações de usuário" }));
+
+            const cog = screen.getByRole("button", { name: "Configurações de usuário" });
+            assert.equal(cog.className, "engrenagem");
+            fireEvent.contextMenu(cog);
+            assert.equal(onContextMenu.mock.callCount(), 1);
+            assert.equal(contextMenu.current, null);
+            fireEvent.click(cog);
+            assert.ok(contextMenu.current);
+            assert.equal(onClick.mock.callCount(), 0, "as configuracoes do Discord so abrem pela escolha no menu");
+        });
+    }
+
+    test("sem onClick (props inesperadas do Discord) o elemento passa sem mudar; a chave fica", () => {
+        const props = { className: "engrenagem" };
+        const element = settingsCogJsx.jsx("button", props, "k1") as ReactElement;
+        assert.equal(element.key, "k1");
+        assert.deepEqual(element.props, props);
+        assert.equal((settingsCogJsx.jsx("button", props) as ReactElement).key, null);
     });
 });
