@@ -241,6 +241,16 @@ func TestVariasTroca(t *testing.T) {
 	}
 }
 
+// Quem recomeça troca a própria live, e a de outra conta segue no ar.
+func TestVariasRecomeco(t *testing.T) {
+	t.Parallel()
+	b, ana, bia := duasNoAr(t)
+	<-pedeIniciar(b.s, idAna, "aaaaaaaaaaaaaaaa") // o que ela ouve não é daqui: depende de quantas lives cabem
+	if !acabou(ana) || acabou(bia) || b.s.liveDe(bia.titular) != bia {
+		t.Errorf("a Ana recomeçou: a antiga dela acabou %v, a da Bia %v", acabou(ana), acabou(bia))
+	}
+}
+
 // A vaga já é de quem começou quando o servidor pergunta o endereço ao STUN: o "iniciar" de outra conta não espera por ele.
 func TestVariasSTUNMudo(t *testing.T) {
 	t.Parallel()
