@@ -61,6 +61,8 @@ export interface QualityDeps {
     captureSize(): CaptureSize;
     /** movimento na imagem (0..1, do monitor da captura); null = desconhecido */
     motion(): number | null;
+    /** o Chromium esconde o encoder deste espectador (a imagem e a do programa da live): ele e o da placa? Ausente / null = nao esconde */
+    hiddenOnGpu?(peerId: PeerId): boolean | null;
     /** contador de quadros da fonte visto por um sender (alimenta o detector de imagem congelada) */
     sourceFrames(key: string, frames: number): void;
     /**
@@ -652,7 +654,9 @@ export class QualityController {
             const sender = this.deps.sender(v.peerId);
             if (!sender) return null;
             try {
-                return await readSenderSample(sender);
+                const s = await readSenderSample(sender);
+                if (s && s.powerEfficient == null && !s.implementation) s.powerEfficient = this.deps.hiddenOnGpu?.(v.peerId) ?? null;
+                return s;
             } catch {
                 return null;
             }

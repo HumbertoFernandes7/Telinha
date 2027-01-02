@@ -95,6 +95,27 @@ describe("CPU: o encoder nao mantem o fps da fonte", () => {
     });
 });
 
+describe("CPU: o Chromium esconde o encoder (a imagem e a do programa da live)", () => {
+    const hidden = { ...SHORT, hidden: true };
+
+    for (const onGpu of [true, false]) test(`${onGpu ? "e o da placa: a sobrecarga e dela" : "nao se sabe que e o da placa: conta como processador"}`, async t => {
+        const clock = useFakeClock(t);
+        const asked = new Set<string>();
+        const h = qualityHarness(clock, { A: new EncoderSim(hidden) }, { hiddenOnGpu: id => (asked.add(id), onGpu) });
+        await h.join("A");
+        await h.runUntil(8000);
+        assert.deepEqual([h.controller.state?.reason, [...asked]], [onGpu ? "gpu" : "cpu", ["A"]]);
+    });
+
+    test("com o nome ou o powerEfficientEncoder, e o que o Chromium diz", async t => {
+        const clock = useFakeClock(t);
+        const h = qualityHarness(clock, { A: new EncoderSim(SHORT) }, { hiddenOnGpu: () => assert.fail("nao pergunta") });
+        await h.join("A");
+        await h.runUntil(8000);
+        assert.equal(h.controller.state?.reason, "cpu");
+    });
+});
+
 describe("CPU: o WebRTC reduzindo a resolucao por conta propria", () => {
     test("abaixo do degrau por CPU em 2 janelas: desce; o proximo so 15 s depois (o WebRTC demora a desfazer a reducao dele)", async t => {
         const clock = useFakeClock(t);
