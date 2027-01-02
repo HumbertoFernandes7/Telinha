@@ -22,7 +22,7 @@ import { RenderModalProps } from "@vencord/discord-types";
 import { Modal, openModal, Select, showToast, useEffect, useRef, useState } from "@webpack/common";
 
 import { AccessPicker, accessReady } from "./AccessPicker";
-import { cl, defaultAccess, defaultQuality, errorText, FPS_OPTIONS, inVoiceChannel, logger, RESOLUTION_OPTIONS, shareAudioByDefault } from "./common";
+import { cl, defaultAccess, defaultQuality, errorText, FPS_OPTIONS, inVoiceChannel, logger, rememberChoices, RESOLUTION_OPTIONS, shareAudioByDefault } from "./common";
 import { EnableHwAccelButton } from "./WatchGate";
 
 type Kind = CaptureSource["kind"];
@@ -259,6 +259,7 @@ function SourcePickerModal({ modalProps, switching, initialQuality }: { modalPro
             serverStarting.current = false;
             // lembrada so quando da para escolher: com o servidor ocupado ou mudo, o "Direto" nao foi escolha
             if (shownVia === "server" || availability === "free" || serverFull) settings.store.liveServerInfo = { ...settings.plain.liveServerInfo, via: shownVia };
+            rememberChoices({ resolution, fps, audio, ...(switching ? {} : { access }) });
             modalProps.onClose();
             const started = byServer && went !== "direct" ? "Telinha: transmissão iniciada pelo servidor" : "Telinha: transmissão iniciada";
             showToast({ text: switching ? "Telinha: transmissão trocada" : started, variant: "success" });

@@ -77,6 +77,14 @@ export function shareAudioByDefault(): boolean {
     return settings.store.shareAudioByDefault !== false;
 }
 
+/** A live começou: a próxima abre com as mesmas escolhas. Sem `access` (só trocou a fonte), fica o de antes. */
+export function rememberChoices(c: { resolution: Resolution; fps: FrameRate; audio: boolean; access?: AccessMode; }) {
+    settings.store.defaultResolution = c.resolution;
+    settings.store.defaultFps = c.fps;
+    settings.store.shareAudioByDefault = c.audio;
+    if (c.access) settings.store.defaultAccess = c.access;
+}
+
 export function currentUserId(): string | undefined {
     return UserStore.getCurrentUser()?.id;
 }

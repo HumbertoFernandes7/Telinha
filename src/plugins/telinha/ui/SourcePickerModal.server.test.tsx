@@ -288,6 +288,69 @@ describe("Enviar por", () => {
         assert.equal(settings.store.liveServerInfo.via, "direct");
     });
 
+    describe("a ultima escolha volta na proxima transmissao", () => {
+        const selectOf = (value: string) => selects().find(s => s.querySelector(`option[value="${value}"]`))!;
+        const pick = (value: string) => act(() => void fireEvent.change(selectOf(value), { target: { value } }));
+        const sound = () => screen.getByRole("switch") as HTMLInputElement;
+        const shown = () => [selectOf("1440").value, selectOf("30").value, sound().checked, selectOf("friends").value];
+        const noAudio = () => act(() => void fireEvent.click(sound()));
+
+        async function chooseAll() {
+            const modal = await openPicker();
+            pick("720");
+            pick("30");
+            pick("friends");
+            noAudio();
+            return modal;
+        }
+
+        test("resolucao, fps, som e quem pode assistir", async () => {
+            await transmit(await chooseAll());
+            await openPicker();
+            assert.deepEqual(shown(), ["720", "30", false, "friends"]);
+        });
+
+        test("fechar sem transmitir, ou a live que nao comecou, nao muda nada", async () => {
+            const before = ["1080", "60", true, "all"];
+            (await chooseAll()).click("Cancelar");
+            await openPicker();
+            assert.deepEqual(shown(), before);
+            cleanup();
+            modals.reset();
+
+            startImpl = () => Promise.reject(new Error("falhou"));
+            await transmit(await chooseAll());
+            cleanup();
+            modals.reset();
+            await openPicker();
+            assert.deepEqual(shown(), before);
+        });
+
+        test("a senha nao e lembrada, so o modo", async () => {
+            const modal = await openPicker();
+            pick("password");
+            act(() => void fireEvent.change(screen.getByLabelText("Senha desta transmissão"), { target: { value: "pipoca-42" } }));
+            await transmit(modal);
+            assert.ok(!JSON.stringify(settings.plain).includes("pipoca-42"));
+            await openPicker();
+            assert.equal((screen.getByLabelText("Senha desta transmissão") as HTMLInputElement).value, "");
+        });
+
+        test("trocar a fonte no ar lembra a qualidade, nunca quem pode assistir", async () => {
+            pluginSettings.set("defaultAccess", "friends");
+            setState({
+                ...getState(),
+                local: { source: { id: "window:1:0", name: "Outro", kind: "window" }, quality: "1080p60", hasAudio: true, startedAt: 0, viewers: [], access: "all" }
+            });
+            const modal = await openPicker();
+            pick("720");
+            modal.click("Trocar");
+            await settle();
+            assert.equal(started.length, 1);
+            assert.deepEqual([settings.store.defaultResolution, settings.store.defaultAccess], [720, "friends"]);
+        });
+    });
+
     test("duplo clique no cartao respeita o campo", async () => {
         await openPicker();
         await answer(state());
