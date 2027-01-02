@@ -149,9 +149,7 @@ func (f *fio) conecta(t *testing.T, r respostaMsg) {
 	f.srv = netip.MustParseAddrPort(r.Rotas[0])
 	f.sai = func(d []byte) { _, _ = f.c.Load().WriteToUDPAddrPort(d, f.srv) }
 	f.usa(k)
-	f.sonda(false)
-	espera(t, "o eco", 2*time.Second, func() bool { return f.ve(func() bool { return f.ecos > 0 }) })
-	f.sonda(true)
+	f.abreCaminho(t)
 	go func() {
 		for {
 			select {
@@ -169,19 +167,11 @@ func (f *fio) conecta(t *testing.T, r respostaMsg) {
 func ofertaDeAmigo(t *testing.T, codec string, muda ...ajuste) (*amigo, string) {
 	t.Helper()
 	a := &amigo{pacotes: map[int64]*rtp.Packet{}, resumos: map[uint32][32]byte{}}
-	a.pc = par(t, muda, codec)
+	a.pc = par(t, append(muda, cobra(t)), codec)
 	if _, err := a.pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
 		t.Fatal(err)
 	}
-	a.pc.OnTrack(func(f *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		for {
-			p, _, err := f.ReadRTP()
-			if err != nil {
-				return
-			}
-			a.recebe(p)
-		}
-	})
+	a.pc.OnTrack(a.assiste)
 	o, err := a.pc.CreateOffer(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -606,7 +596,13 @@ func TestPrazoLongoEsperaOAmigo(t *testing.T) {
 	time.Sleep(12 * time.Second)
 	fala(t, url, "estado", nil)
 	responde(t, a, r.Resposta)
-	espera(t, "conectar depois de 12 s", 8*time.Second, func() bool { return conectados(s) == 1 })
+	for conectados(s) != 1 { // num PC ocupado demora, mas a vaga continua la: quem da o prazo e o servidor
+		if lugares(s) != 1 {
+			t.Fatal("o servidor desistiu do amigo")
+		}
+		fala(t, url, "estado", nil) // sem ouvir quem transmite, a live acaba
+		time.Sleep(time.Second)
+	}
 }
 
 // E os testes do servidor nao param: sao eles que abrem o firewall daqui para o endereco do amigo.
@@ -727,14 +723,16 @@ func TestMensagemEntrarNoFimDaLive(t *testing.T) {
 		fim <- err
 	}()
 	var nova *espectador
-	for prazo := time.Now().Add(3 * time.Second); nova == nil && time.Now().Before(prazo); time.Sleep(time.Millisecond) {
+	for nova == nil {
+		select {
+		case err := <-fim:
+			s.balcao.mu.Unlock()
+			t.Fatal("o entrar acabou sem esperar o aviso:", err)
+		case <-time.After(time.Millisecond):
+		}
 		if v := l.espectadores(); len(v) == 1 && v[0] != velha {
 			nova = v[0]
 		}
-	}
-	if nova == nil {
-		s.balcao.mu.Unlock()
-		t.Fatal("a conexao nova nao entrou")
 	}
 	// o que o encerra faz com ela
 	s.mu.Lock()

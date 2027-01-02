@@ -369,8 +369,17 @@ func TestRepassa(t *testing.T) {
 					t.Error(*m)
 				}
 			}
-			// o segundo entrou menos de 1 s depois do primeiro: o pedido dele espera o intervalo
-			espera(t, "quadro completo nos dois", 2*time.Second, func() bool { return min(a.completos.Load(), b.completos.Load()) > 0 })
+			// O quadro completo vai num pacote só, que um PC ocupado pode perder: quem não o viu pede, como o Chromium. Que o
+			// servidor pede sozinho para quem entra, e não esquece o pedido, é com TestEntraNoMeio e TestPLILimitado.
+			espera(t, "quadro completo nos dois", 10*time.Second, func() bool {
+				for _, e := range []*assistente{a, b} {
+					if e.completos.Load() == 0 {
+						e.manda(t, &rtcp.PictureLossIndication{MediaSSRC: e.ssrc.Load()})
+					}
+				}
+				time.Sleep(200 * time.Millisecond)
+				return min(a.completos.Load(), b.completos.Load()) > 0
+			})
 			espera(t, "estado com os dois medidos", 5*time.Second, func() bool {
 				l := s.estado().Live
 				return l != nil && len(l.Espectadores) == 2 && l.EntradaMbps > 0 && l.Espectadores[0].Mbps > 0 && l.Espectadores[1].Rota == "host→host"

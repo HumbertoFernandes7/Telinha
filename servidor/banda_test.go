@@ -1116,15 +1116,23 @@ func novoCaboRuim(t *testing.T) (*caboRuim, ajuste) {
 	return r, func(aj *webrtc.SettingEngine, _ *interceptor.Registry) { aj.SetICEUDPMux(mux) }
 }
 
-// navegador faz o que o Chromium faz quando perde pacote: cobra, e relata a perda a cada segundo.
-func navegador(t *testing.T) ajuste {
+// cobra e relata sao o que o Chromium faz quando perde pacote: pede de novo, e conta a perda a cada segundo.
+func cobra(t *testing.T) ajuste {
 	t.Helper()
-	cobra, err1 := nack.NewGeneratorInterceptor(nack.GeneratorInterval(20 * time.Millisecond))
-	relata, err2 := report.NewReceiverInterceptor()
-	if err1 != nil || err2 != nil {
-		t.Fatal(err1, err2)
+	i, err := nack.NewGeneratorInterceptor(nack.GeneratorInterval(20 * time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return func(_ *webrtc.SettingEngine, r *interceptor.Registry) { r.Add(cobra); r.Add(relata) }
+	return func(_ *webrtc.SettingEngine, r *interceptor.Registry) { r.Add(i) }
+}
+
+func relata(t *testing.T) ajuste {
+	t.Helper()
+	i, err := report.NewReceiverInterceptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(_ *webrtc.SettingEngine, r *interceptor.Registry) { r.Add(i) }
 }
 
 func acha(s *servidor, nome string) *espectador {
@@ -1151,7 +1159,7 @@ func TestBandaInternetFraca(t *testing.T) {
 	go f.transmite()
 	entra := func(nome string) (*amigo, *caboRuim) {
 		cabo, noCabo := novoCaboRuim(t)
-		a, o := ofertaDeAmigo(t, "H265r", noCabo, navegador(t))
+		a, o := ofertaDeAmigo(t, "H265r", noCabo, relata(t))
 		responde(t, a, fala(t, url, "entrar", campos{"amigo": nome, "oferta": o}).Resposta)
 		espera(t, "imagem para "+nome, 10*time.Second, func() bool { return a.n() > 10 })
 		return a, cabo
