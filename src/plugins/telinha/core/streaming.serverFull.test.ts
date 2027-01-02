@@ -312,6 +312,25 @@ describe("o servidor da live lotou", () => {
         rig.room.settleStreams();
         await turns();
         assert.deepEqual([kinds("peerA").length, removalsFrom(rig.room, "peerA").length], [2, 1]);
+        assert.equal((local().server as unknown as { sending: Map<string, unknown>; }).sending.size, 0, "e nao guarda o que ja entrou");
+        rig.room.settleStreams();
+    });
+
+    test("saiu e voltou com o som avulso de antes ainda entrando: espera o de agora", async () => {
+        await onAir({ withAudio: true });
+        rig.room.addStreamMode = "manual";
+        await watch("peerA");
+        rig.room.receive("watch", { op: "stop" }, "peerA");
+        await playing();
+        rig.room.receive("watch", { op: "start" }, "peerA");
+        rig.room.settleStreams(true, 1);
+        await turns();
+        offer("peerA", ++lastN);
+        await turns();
+        assert.deepEqual(kinds("peerA"), ["audio: audio", "audio: audio"]);
+        rig.room.settleStreams();
+        await turns();
+        assert.equal(kinds("peerA").at(-1), "screen: audio+video");
         rig.room.settleStreams();
     });
 
@@ -496,6 +515,8 @@ describe("o servidor da live lotou", () => {
         assert.ok(sentTracks("peerB").includes(images.tracks[1]));
     });
 
+    // so sem som: o Trystero de verdade poe as faixas depois de uma espera, e a do som ja estaria la pelo som avulso. Ela sairia junto,
+    // e a pessoa ficaria sem som ate sair. Sao milissegundos, e a sala de mentira poe as faixas na hora: nao da para ver aqui
     test("saiu e voltou, e coube no servidor, com o envio direto ainda entrando: o que chega tarde e tirado", async () => {
         await onAir();
         await watch("peerB");
@@ -889,7 +910,11 @@ describe("o servidor da live lotou", () => {
         assert.deepEqual(program.started, [WHOLE, SPARE]);
         rig.room.receive("watch", { op: "stop" }, "peerA");
         await playing(2);
+        const release = images.hold();
         await watch("peerB");
+        assert.deepEqual([kinds("peerB"), getState().local!.viewers], [[], ["peerB"]], "a barra ja conta com ele");
+        release();
+        await turns();
         assert.deepEqual([kinds("peerB"), program.started.length, images.starts], [["screen: video"], 2, [6, 6]]);
 
         images.fall();
@@ -912,6 +937,21 @@ describe("o servidor da live lotou", () => {
         program.die();
         await turns();
         assert.deepEqual([program.started, images.starts, kinds("peerA")], [[WHOLE, SPARE, SPARE], [6, 7], ["screen: video"]]);
+    });
+
+    test("ela acabou com o som de alguem ainda entrando: quando ele entra, nao acaba tambem com a live seguinte", async () => {
+        await onAir({ withAudio: true });
+        server.refuse = {};
+        rig.room.addStreamMode = "manual";
+        await watch("peerA");
+        images.answer = async () => ({ ok: false, reason: "sem certeza da placa" });
+        server.live = OTHER_LIVE;
+        await playingUntil(() => !rt.local, 4);
+        restartServer();
+        await startStreaming(screenOptions({ via: "server" }));
+        rig.room.settleStreams();
+        await turns();
+        assert.ok(rt.local);
     });
 
     // #endregion

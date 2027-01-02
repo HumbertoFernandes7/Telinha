@@ -701,7 +701,6 @@ class ProgramLive implements ServerLive {
         // a reabertura em andamento para aqui
         this.fail(new StartError("a live foi parada"));
         this.leaveServer();
-        this.direct.clear();
         this.closeProgram();
         for (const t of this.sound.getTracks()) t.stop();
     }
@@ -742,10 +741,14 @@ class ProgramLive implements ServerLive {
 
     private sendAudio(peerId: PeerId) {
         const { room } = rt;
-        this.sending.set(peerId, Promise.all(room!.addStream(this.sound, { target: peerId, metadata: { kind: STREAM_KIND_AUDIO } })).then(() => {
+        const sending: Promise<void> = Promise.all(room!.addStream(this.sound, { target: peerId, metadata: { kind: STREAM_KIND_AUDIO } })).then(() => {
             // saiu enquanto o som era preparado: o removeStream da saida veio antes dele
             if (!this.viewers.has(peerId)) room!.removeStream(this.sound, { target: peerId });
-        }).catch(e => log.warn(`Falha ao mandar o som para ${peerLabel(peerId)}: ${errorText(e)}`)));
+        }).catch(e => log.warn(`Falha ao mandar o som para ${peerLabel(peerId)}: ${errorText(e)}`)).then(() => {
+            // saiu e voltou: a entrada ja e do som seguinte
+            if (this.sending.get(peerId) === sending) this.sending.delete(peerId);
+        });
+        this.sending.set(peerId, sending);
     }
 
     private leftOut(peerId: PeerId, why: string) {

@@ -758,9 +758,7 @@ async function startServerLive(source: CaptureSource, kind: "screen" | "window",
             },
             reply,
             remove: removeFrom,
-            images(even) {
-                if (rt.local?.server) useProgramImages(rt.local, even);
-            },
+            images: even => useProgramImages(rt.local!, even),
             direct: sendDirectFromServer,
             ended(reason, text) {
                 stopStreaming(reason);
