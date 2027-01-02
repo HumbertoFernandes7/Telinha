@@ -13,6 +13,7 @@ struct Gpu {
     winrt::com_ptr<ID3D11DeviceContext> context;
     LUID luid = {};
     UINT vendorId = 0, deviceId = 0;
+    UINT twins = 0;   // outras placas do PC com este mesmo codigo: por ele, nao da para saber qual e qual
     std::string name;
 
     /** `monitor` = onde a fonte esta; `hevc` = so serve uma que codifique H.265. Lanca StageError se nenhuma servir. */
@@ -32,6 +33,12 @@ struct Gpu {
         }
     }
 };
+
+/**
+ * A placa desenha? Um monitor virtual tambem aparece no Windows como placa de video, com o nome e o codigo da que desenha por ele:
+ * num PC com uma RTX 3070 e dois deles, sao tres "RTX 3070". `type`: D3DKMT_ADAPTERTYPE.
+ */
+constexpr bool Draws(UINT type) { return type & 1; }
 
 constexpr int kGpuClassHigh = 4;   // D3DKMT_SCHEDULINGPRIORITYCLASS: 0 idle a 5 realtime
 

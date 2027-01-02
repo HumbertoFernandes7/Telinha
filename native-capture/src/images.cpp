@@ -14,6 +14,7 @@ constexpr UINT kShared = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED
 void Images::Open(const Gpu& gpu, Size canvas, UINT fps, Hns refresh, DWORD target) {
     vendorId_ = gpu.vendorId;
     deviceId_ = gpu.deviceId;
+    twins_ = gpu.twins;
     painter_.emplace(gpu, canvas);
     pacer_.emplace(fps, refresh);
     context_ = gpu.context.as<ID3D11DeviceContext4>();
@@ -53,7 +54,7 @@ void Images::Switch(bool on) {
     }
     const Size canvas = painter_->Canvas();
     JsonLine("textures").Int("set", static_cast<long long>(set_)).Str("handles", handles).Int("w", canvas.w).Int("h", canvas.h)
-        .Int("vendor", vendorId_).Int("device", deviceId_).Send();
+        .Int("vendor", vendorId_).Int("device", deviceId_).Int("twins", twins_).Send();
     if (!latest_) return;
     latest_.composed = latest_.arrived = Now();   // a tela pode estar parada ha minutos: com a hora velha, ela pareceria atrasada por tudo isso
     fresh_ = true;

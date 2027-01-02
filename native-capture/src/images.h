@@ -60,7 +60,7 @@ private:
     void Draw(size_t i);
     void Send(size_t i, Hns time);
 
-    UINT vendorId_ = 0, deviceId_ = 0;
+    UINT vendorId_ = 0, deviceId_ = 0, twins_ = 0;
     std::optional<Painter> painter_;
     std::optional<Pacer> pacer_;
     Repeater repeater_;

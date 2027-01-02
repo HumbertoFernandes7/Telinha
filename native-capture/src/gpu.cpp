@@ -24,6 +24,18 @@ bool Shows(IDXGIAdapter1* adapter, HMONITOR monitor) {
     return false;
 }
 
+/** Sem resposta do Windows, vale como placa de verdade. */
+bool OnlyShows(LUID luid) {
+    D3DKMT_OPENADAPTERFROMLUID open = { luid };
+    if (D3DKMTOpenAdapterFromLuid(&open) < 0) return false;
+    D3DKMT_ADAPTERTYPE type = {};
+    D3DKMT_QUERYADAPTERINFO query = { open.hAdapter, KMTQAITYPE_ADAPTERTYPE, &type, sizeof(type) };
+    const bool known = D3DKMTQueryAdapterInfo(&query) >= 0;
+    const D3DKMT_CLOSEADAPTER close = { open.hAdapter };
+    (void)D3DKMTCloseAdapter(&close);
+    return known && !Draws(type.Value);
+}
+
 /** -1 = o Windows nao respondeu. */
 int GpuClass() {
     D3DKMT_SCHEDULINGPRIORITYCLASS current = {};
@@ -50,10 +62,14 @@ void Gpu::Open(HMONITOR monitor, bool hevc) {
     Check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())), "gpu");
 
     std::vector<winrt::com_ptr<IDXGIAdapter1>> adapters;
+    std::vector<std::pair<UINT, UINT>> codes;
     winrt::com_ptr<IDXGIAdapter1> adapter;
     for (UINT i = 0; SUCCEEDED(factory->EnumAdapters1(i, adapter.put())); i++) {
         DXGI_ADAPTER_DESC1 desc = {};
-        if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) adapters.push_back(adapter);
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && !OnlyShows(desc.AdapterLuid)) {
+            adapters.push_back(adapter);
+            codes.emplace_back(desc.VendorId, desc.DeviceId);
+        }
         adapter = nullptr;
     }
     // a placa do monitor primeiro: na outra, cada quadro atravessaria o barramento
@@ -73,6 +89,7 @@ void Gpu::Open(HMONITOR monitor, bool hevc) {
         luid = desc.AdapterLuid;
         vendorId = desc.VendorId;
         deviceId = desc.DeviceId;
+        twins = static_cast<UINT>(std::count(codes.begin(), codes.end(), std::pair{ vendorId, deviceId })) - 1;
         name = Utf8(desc.Description);
         RaiseGpuPriority();
         return;

@@ -520,6 +520,7 @@ void TestImages() {
     }
     gpu.vendorId = 4318;
     gpu.deviceId = 9348;
+    gpu.twins = 1;
     const Size canvas = discord.canvas = { 256, 144 };
     Images images;
     images.Open(gpu, canvas, 60, kHnsPerSecond / 240, GetCurrentProcessId());
@@ -583,7 +584,7 @@ void TestImages() {
     // ligadas com a tela parada: a ultima imagem sai na hora
     const Hns on = Now();
     std::string line = turnOn();
-    Expect(line.starts_with("{\"ev\":\"textures\",\"set\":1,\"handles\":\"") && line.ends_with("\",\"w\":256,\"h\":144,\"vendor\":4318,\"device\":9348}\n") &&
+    Expect(line.starts_with("{\"ev\":\"textures\",\"set\":1,\"handles\":\"") && line.ends_with("\",\"w\":256,\"h\":144,\"vendor\":4318,\"device\":9348,\"twins\":1}\n") &&
         discord.handles.size() == 6 && discord.Open() == 6, "aviso das texturas", line);
     // e so quando a placa termina, por mais ocupada que ela esteja
     hold();
@@ -948,6 +949,7 @@ void TestJson() {
 /** A classe deste processo no agendador da placa: pedir e ler nao usa a placa. */
 void TestGpuPriority() {
     Expect(RaisesToHigh(0) && RaisesToHigh(2) && RaisesToHigh(3), "sobe quem esta abaixo");
+    Expect(Draws(0x231b) && !Draws(0x342), "monitor virtual nao conta como placa");   // lidos num PC com os dois (02/01/2027)
     Expect(!RaisesToHigh(4) && !RaisesToHigh(5) && !RaisesToHigh(-1), "nunca baixa quem ja esta em HIGH ou REALTIME");
     const std::string before = GpuPriority();
     RaiseGpuPriority();
