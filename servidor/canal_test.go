@@ -1662,7 +1662,7 @@ func FuzzCanal(f *testing.F) {
 		f.Fatal(err)
 	}
 	ana := titular{idAna, "certificado da Ana"}
-	l, _, err := b.s.inicia(ana, nomeLive, nil, formato{nome: "H265", relogio: 90000, fmtp: h265})
+	l, _, err := b.s.inicia(ana, nomeLive, nil, formato{nome: "H265", relogio: 90000, fmtp: h265}, time.Now())
 	if err != nil {
 		f.Fatal(err)
 	}

@@ -172,11 +172,8 @@ func (p *portaria) acompanha(ctx context.Context) {
 // por parado. Acertar a hora do aparelho não conta: o Go mede a diferença pelo relógio que só anda para a frente.
 func (p *portaria) vistoria() {
 	agora := p.agora()
-	l, b := p.s.noAr(), &p.s.balcao
-	b.mu.Lock()
-	calado := agora.Sub(b.ouvido) >= semTransmissor
-	b.mu.Unlock()
-	if l != nil && calado {
+	l := p.s.noAr()
+	if l != nil && agora.Sub(*l.ouvido.Load()) >= semTransmissor {
 		l.encerra(fimSemCanal)
 	}
 	p.fechaOs(func(c *canal) bool {
@@ -504,10 +501,8 @@ func (p *portaria) atende(c *canal, q pedido, agora time.Time) (campos, error) {
 	c.usado = agora
 	dentro := c.recentes.mensagem(q.Op, agora)
 	p.mu.Unlock()
-	if l := p.s.noAr(); l != nil && l.titular == c.titular {
-		p.s.balcao.mu.Lock()
-		p.s.balcao.ouvido = agora
-		p.s.balcao.mu.Unlock()
+	if l := p.s.liveDe(c.titular); l != nil {
+		l.ouvido.Store(&agora)
 	}
 	switch {
 	case q.V != versaoMensagens:

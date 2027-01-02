@@ -57,17 +57,53 @@ type servidor struct {
 	mux    *ice.UniversalUDPMuxDefault
 	desvio *desvio
 
-	mu   sync.Mutex // troca da live e entrada/saída de espectador
-	live *live
+	mu sync.Mutex // entrada e saída de live e de espectador
+	// As que estão no ar, na ordem em que entraram. Como live.lista: trocada inteira, com s.mu, e pode ser lida sem trava.
+	lives atomic.Pointer[[]*live]
 
 	balcao   balcao    // o que as mensagens de quem transmite guardam
 	portaria *portaria // quem chega pelos relays; nil no modo de teste
 }
 
+// todas é a lista como está, e não espera quem a troca. Serve a quem já tem s.mu; os outros usam noAr e liveDe.
+func (s *servidor) todas() []*live {
+	if v := s.lives.Load(); v != nil {
+		return *v
+	}
+	return nil
+}
+
+// noAr é a live no ar, de quem for, enquanto o limite é de uma. Espera s.mu, como liveDe: os avisos do fim saem com ela tomada,
+// e uma resposta no meio deles ainda mostraria a live que eles dizem que acabou.
 func (s *servidor) noAr() *live {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.live
+	if v := s.todas(); len(v) > 0 {
+		return v[0]
+	}
+	return nil
+}
+
+// liveDe é a live de uma pessoa. No modo de teste todas são do titular vazio.
+func (s *servidor) liveDe(t titular) *live {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.todas() {
+		if l.titular == t {
+			return l
+		}
+	}
+	return nil
+}
+
+// poeNoAr é a única porta de entrada da lista. A live já vem pronta, porque dali em diante os outros a leem. É chamada com
+// s.mu tomado.
+func (s *servidor) poeNoAr(l *live) error {
+	if len(s.todas()) > 0 {
+		return errOcupado
+	}
+	s.lives.Store(&[]*live{l})
+	return nil
 }
 
 // entrada e por onde o video chega: o programa de captura (entradaUDP) ou o WHIP (entradaRTC).
@@ -136,6 +172,7 @@ type live struct {
 	video  formato
 	audio  *formato
 	inicio time.Time
+	ouvido atomic.Pointer[time.Time] // a última mensagem de quem transmite; quem confere é a vistoria (canal.go). nil no WHIP
 
 	// A lista é trocada inteira a cada entrada e saída (com s.mu): o repasse lê sem trava, a cada pacote.
 	lista atomic.Pointer[[]*espectador]
@@ -212,21 +249,20 @@ func (s *servidor) transmite(oferta string) (id, resposta string, err error) {
 	l := &live{s: s, id: novoID(), video: video, audio: audio, inicio: time.Now(), fim: make(chan struct{})}
 	l.lista.Store(&[]*espectador{})
 
-	// a vaga é tomada antes da negociação: duas ofertas ao mesmo tempo não viram duas lives
-	s.mu.Lock()
-	if s.live != nil {
-		s.mu.Unlock()
-		return "", "", errOcupado
-	}
 	pc, err := s.novaConexao(true, video, audio, nil)
 	if err != nil {
-		s.mu.Unlock()
 		return "", "", err
 	}
 	ent := &entradaRTC{pc: pc}
 	l.ent = ent
-	s.live = l
+	// a vaga é tomada antes da negociação: duas ofertas ao mesmo tempo não viram duas lives
+	s.mu.Lock()
+	err = s.poeNoAr(l)
 	s.mu.Unlock()
+	if err != nil {
+		ent.fecha()
+		return "", "", err
+	}
 	defer func() {
 		if err != nil {
 			l.encerra("a negociação falhou")
@@ -261,12 +297,13 @@ func (s *servidor) transmite(oferta string) (id, resposta string, err error) {
 	return l.id, resposta, nil
 }
 
-// inicia poe no ar uma live do programa de captura. As chaves vao para ele por quem pediu a live.
-func (s *servidor) inicia(de titular, nome string, rotas []netip.AddrPort, video formato) (*live, chaves, error) {
+// inicia poe no ar uma live do programa de captura. As chaves vao para ele por quem pediu a live, e `ouvido` e quando pediu.
+func (s *servidor) inicia(de titular, nome string, rotas []netip.AddrPort, video formato, ouvido time.Time) (*live, chaves, error) {
 	k, agora := novasChaves(), time.Now()
 	e := novaEntrada(k, rotas, agora)
 	l := &live{s: s, titular: de, id: nome, ent: e, video: video, inicio: agora, fim: make(chan struct{})}
 	l.lista.Store(&[]*espectador{})
+	l.ouvido.Store(&ouvido)
 	somaSeq, somaHora := l.numera.assume(agora)
 	l.seq.comecou, l.seq.maior = true, somaSeq-1 // a sessao comeca no 0: o que faltar antes do primeiro a chegar e perda
 	e.recebe = func(p *rtp.Packet, reenvio bool, bytes int) {
@@ -281,13 +318,13 @@ func (s *servidor) inicia(de titular, nome string, rotas []netip.AddrPort, video
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.live != nil {
-		return nil, chaves{}, errOcupado
-	}
 	if err := s.desvio.poe(e); err != nil {
 		return nil, chaves{}, err
 	}
-	s.live = l
+	if err := s.poeNoAr(l); err != nil {
+		e.fecha()
+		return nil, chaves{}, err
+	}
 	go e.roda()
 	go l.mede()
 	log.Printf("live no ar pelo programa de captura: %s (%s)", video.nome, video.fmtp)
@@ -298,9 +335,8 @@ func (s *servidor) inicia(de titular, nome string, rotas []netip.AddrPort, video
 func (l *live) encerra(motivo string) {
 	l.encerrar.Do(func() {
 		l.s.mu.Lock()
-		if l.s.live == l {
-			l.s.live = nil
-		}
+		ficam := slices.DeleteFunc(slices.Clone(l.s.todas()), func(x *live) bool { return x == l })
+		l.s.lives.Store(&ficam)
 		todos := l.espectadores()
 		l.lista.Store(&[]*espectador{})
 		// ainda com a trava: um "iniciar" que ache a vaga livre ja os encontra na fila, e os limpa
@@ -318,14 +354,13 @@ func (l *live) encerra(motivo string) {
 
 // assiste põe mais um espectador na live e devolve a resposta SDP.
 func (s *servidor) assiste(oferta string) (id, resposta string, err error) {
-	return s.entra(oferta, identidade{})
+	return s.entra(s.liveDe(titular{}), oferta, identidade{})
 }
 
-// entra e o assiste de quem se identificou: a conexao nova do mesmo amigo derruba a antiga.
-func (s *servidor) entra(oferta string, quem identidade) (id, resposta string, err error) {
+// entra e o assiste de quem se identificou: a conexao nova do mesmo amigo derruba a antiga. l pode ser nil, ou ter acabado.
+func (s *servidor) entra(l *live, oferta string, quem identidade) (id, resposta string, err error) {
 	s.mu.Lock()
-	l := s.live
-	if l == nil {
+	if !slices.Contains(s.todas(), l) {
 		err = errSemLive
 	} else {
 		err = l.cabe(quem) // de novo em poe: aqui é só para não montar uma conexão à toa
@@ -398,7 +433,7 @@ func (s *servidor) entra(oferta string, quem identidade) (id, resposta string, e
 	})
 	if resposta, err = s.responde(e.pc); err != nil {
 		s.mu.Lock()
-		if s.live != l { // o fim da live fechou a conexao no meio
+		if !slices.Contains(s.todas(), l) { // o fim da live fechou a conexao no meio
 			err = errSemLive
 		}
 		s.mu.Unlock()
@@ -456,7 +491,7 @@ func (l *live) cabe(quem identidade) error {
 // poe confere os limites e põe o espectador na lista, no lugar das conexoes antigas do mesmo amigo.
 func (l *live) poe(e *espectador) error {
 	l.s.mu.Lock()
-	if l.s.live != l {
+	if !slices.Contains(l.s.todas(), l) {
 		l.s.mu.Unlock()
 		return errSemLive
 	}

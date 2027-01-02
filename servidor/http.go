@@ -113,9 +113,7 @@ func codigoDoErro(err error) int {
 }
 
 func (s *servidor) paraLive(id string) bool {
-	s.mu.Lock()
-	l := s.live
-	s.mu.Unlock()
+	l := s.liveDe(titular{})
 	if l == nil || l.id != id {
 		return false
 	}
@@ -124,9 +122,7 @@ func (s *servidor) paraLive(id string) bool {
 }
 
 func (s *servidor) paraEspectador(id string) bool {
-	s.mu.Lock()
-	l := s.live
-	s.mu.Unlock()
+	l := s.liveDe(titular{})
 	if l == nil {
 		return false
 	}
@@ -139,11 +135,12 @@ func (s *servidor) paraEspectador(id string) bool {
 	return true
 }
 
+// encerra acaba com todas as lives: o servidor vai parar.
 func (s *servidor) encerra(motivo string) {
 	s.mu.Lock()
-	l := s.live
+	todas := s.todas()
 	s.mu.Unlock()
-	if l != nil {
+	for _, l := range todas {
 		l.encerra(motivo)
 	}
 }

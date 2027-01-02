@@ -319,9 +319,13 @@ func naPraca(t *testing.T, relays []*relayFalso, faz func(t *testing.T, p *praca
 
 // poeLive deixa uma live no ar só de nome: é o que os relays perguntam.
 func (b *bancada) poeLive(l *live) {
+	v := []*live{l}
+	if l == nil {
+		v = nil
+	}
 	b.s.mu.Lock()
 	defer b.s.mu.Unlock()
-	b.s.live = l
+	b.s.lives.Store(&v)
 }
 
 // pedido é um "ligar" como o plugin publica. A oferta vazia basta para ter resposta: um erro.

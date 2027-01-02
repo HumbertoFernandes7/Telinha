@@ -50,7 +50,7 @@ func novaCasa(t *testing.T, amigos int) *casa {
 	c := &casa{t: t, s: &servidor{cfg: config{totalMbps: 45, liveMbps: 20, maxEspectadores: 5}}, ent: &entradaFalsa{}, agora: inicioRede}
 	c.l = &live{s: c.s, ent: c.ent, fim: make(chan struct{})}
 	c.l.lista.Store(&[]*espectador{})
-	c.s.live = c.l
+	c.s.lives.Store(&[]*live{c.l})
 	for range amigos {
 		c.entra()
 	}
@@ -883,7 +883,7 @@ func TestBandaAchaAInternetDoAmigo(t *testing.T) {
 // Quem transmite muito acima do teto perde a live em 3 s. Abaixo de 1,5 vez, ou por um instante, nao.
 func TestBandaEntradaAcimaDoTeto(t *testing.T) {
 	t.Parallel()
-	acabou := func(c *casa) bool { return c.s.live == nil }
+	acabou := func(c *casa) bool { return c.s.noAr() == nil }
 	passa := func(c *casa, mbps float64) {
 		if !acabou(c) {
 			c.segundo(mbps, 0, make([]float64, len(c.l.espectadores()))...)
@@ -1136,12 +1136,11 @@ func relata(t *testing.T) ajuste {
 }
 
 func acha(s *servidor, nome string) *espectador {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.live == nil {
+	l := s.noAr()
+	if l == nil {
 		return nil
 	}
-	for _, e := range s.live.espectadores() {
+	for _, e := range l.espectadores() {
 		if e.amigo == nome {
 			return e
 		}

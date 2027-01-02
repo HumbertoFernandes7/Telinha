@@ -210,9 +210,7 @@ func fechada(a *amigo) func() bool {
 }
 
 func lugares(s *servidor) int {
-	s.mu.Lock()
-	l := s.live
-	s.mu.Unlock()
+	l := s.noAr()
 	if l == nil {
 		return -1
 	}
@@ -220,9 +218,7 @@ func lugares(s *servidor) int {
 }
 
 func conectados(s *servidor) int {
-	s.mu.Lock()
-	l := s.live
-	s.mu.Unlock()
+	l := s.noAr()
 	if l == nil {
 		return -1
 	}
@@ -651,8 +647,8 @@ func TestMensagemFimNaoCaiNaFilaDaNova(t *testing.T) {
 	s, url := sobe(t, nil)
 	fala(t, url, "iniciar", pedidoIniciar(nil))
 	var nova respostaMsg
+	l := s.noAr()
 	s.mu.Lock()
-	l := s.live
 	l.ent = aoFechar{l.ent, func() {
 		nova = fala(t, url, "iniciar", pedidoIniciar(campos{"live": "fedcba9876543210"}))
 	}}
@@ -674,9 +670,7 @@ func TestMensagemRotasFiltradas(t *testing.T) {
 	if r.Op != "pronto" {
 		t.Fatalf("iniciar: %s %s", r.Op, r.Motivo)
 	}
-	s.mu.Lock()
-	rotas := s.live.ent.(*entradaUDP).rotas
-	s.mu.Unlock()
+	rotas := s.noAr().ent.(*entradaUDP).rotas
 	if want := []netip.AddrPort{netip.MustParseAddrPort("192.168.0.5:5000")}; !slices.Equal(rotas, want) {
 		t.Errorf("rotas: %v", rotas)
 	}
@@ -707,19 +701,17 @@ func TestMensagemEntrarNoFimDaLive(t *testing.T) {
 	comPrograma(t, url)
 	_, o := ofertaDeAmigo(t, "H265r")
 	quem := identidade{amigo: "ana"}
-	if _, _, err := s.entra(o, quem); err != nil {
+	if _, _, err := s.entra(s.noAr(), o, quem); err != nil {
 		t.Fatal(err)
 	}
-	s.mu.Lock()
-	l := s.live
-	s.mu.Unlock()
+	l := s.noAr()
 	velha := l.espectadores()[0]
 
 	// com a fila de avisos presa, a conexao nova para depois de entrar na lista, ao avisar a saida da velha
 	s.balcao.mu.Lock()
 	fim := make(chan error, 1)
 	go func() {
-		_, _, err := s.entra(o, quem)
+		_, _, err := s.entra(s.noAr(), o, quem)
 		fim <- err
 	}()
 	var nova *espectador
@@ -736,7 +728,7 @@ func TestMensagemEntrarNoFimDaLive(t *testing.T) {
 	}
 	// o que o encerra faz com ela
 	s.mu.Lock()
-	s.live = nil
+	s.lives.Store(nil)
 	s.mu.Unlock()
 	_ = nova.pc.Close()
 	s.balcao.mu.Unlock()

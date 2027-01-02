@@ -391,9 +391,7 @@ func TestRepassa(t *testing.T) {
 func TestPLILimitado(t *testing.T) {
 	s, url := sobe(t, nil)
 	x := transmite(t, url, "H265", 5*time.Millisecond)
-	s.mu.Lock()
-	l := s.live
-	s.mu.Unlock()
+	l := s.noAr()
 	a, _, _ := assiste(t, url, "H265r", "opus")
 	b, _, _ := assiste(t, url, "H265r", "opus")
 	espera(t, "vídeo nos dois", 10*time.Second, func() bool { return min(a.video.Load(), b.video.Load()) > 10 })

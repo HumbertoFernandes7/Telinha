@@ -187,9 +187,7 @@ func arredonda(v float64) float64 { return math.Round(v*100) / 100 }
 
 func (s *servidor) estado() estado {
 	r := estado{Limites: estadoLimites{s.cfg.maxEspectadores, s.cfg.totalMbps, s.cfg.liveMbps}}
-	s.mu.Lock()
-	l := s.live
-	s.mu.Unlock()
+	l := s.noAr()
 	if l == nil {
 		return r
 	}
