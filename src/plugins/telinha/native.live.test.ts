@@ -130,9 +130,13 @@ describe("ligacao com o programa", () => {
         assert.equal(sendLive(ev, r.id, { cmd: "keyframe" }), true);
         stopLive(ev, r.id + 1);
         assert.equal(sendLive(ev, r.id, { cmd: "keyframe" }), true, "outro id nao para este");
-        stopLive(ev, r.id);
+        let left = false;
+        const stopped = stopLive(ev, r.id).then(() => left = true);
         assert.deepEqual(await readLive(ev, r.id, 1000), { events: [], ended: true });
         await waitLive(ev, 1);
+        assert.equal(left, false, "a captura do Chromium espera o programa sair");
+        spawned[0].exit(0);
+        await stopped;
     });
 
     test("parar o plugin fecha o programa; stopLive sem id tambem, mesmo abrindo", async t => {
