@@ -24,6 +24,8 @@ import type { ImageCommand, ImagesReport, ImagesStart, LiveImageEvent } from "./
 const GPU_INFO_TIMEOUT_MS = 3000;
 const ANSWER_TIMEOUT_MS = 5000;
 const SLOW_MS = 100;
+/** na 1a live da partida a pagina para ~0,5 s ao desenhar a 1a imagem, e as seguintes esperam: o comeco nao conta como atraso */
+const WARM_UP_MS = 1000;
 /** quanto o que ainda viajava na hora em que a pagina recarregou espera a pagina nova devolver */
 const RELOAD_GRACE_MS = 10_000;
 const HANDLES_RE = /^[1-9]\d{0,18}(,[1-9]\d{0,18}){0,15}$/;
@@ -315,9 +317,8 @@ function onArrived(s: Sent) {
     if (s.arrived) return;
     s.arrived = true;
     const now = performance.now();
-    // a 1a sempre leva ~0,5 s, com o Electron abrindo a primeira textura, e as que sairam nesse meio tempo esperam junto
     s.set.openedAt ??= now;
-    if (s.at < s.set.openedAt) return;
+    if (s.at < s.set.openedAt + WARM_UP_MS) return;
     const ms = Math.round(now - s.at);
     s.report.worstMs = Math.max(s.report.worstMs, ms);
     if (ms <= SLOW_MS) return;

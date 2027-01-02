@@ -574,21 +574,27 @@ describe("a pagina se foi", () => {
 
 // regra e: a pagina travada para a imagem, e nao ha conserto; as contas decidem se este caminho serve
 describe("o atraso", () => {
-    test("a 1a imagem espera o Electron abrir a primeira textura, e as que sairam nesse tempo esperam junto: nada disso e atraso, e ligar de novo recomeca", async t => {
+    // medido no Electron de verdade em 02/01/2027: a 1a chega em 1 ms, e as 5 seguintes esperam ate 445 ms
+    test("a pagina para ao desenhar a 1a imagem, e as do primeiro segundo esperam: nada disso e atraso, e ligar de novo recomeca", async t => {
         const clock = useFakeClock(t);
         const host = liveHost(t);
         for (const round of [0, 1]) {
             sharedTexture.sends.length = 0;
             const { proc, page } = await openImages(t, host);
             await feed(proc, image(1, 0));
-            clock.tick(200);
+            clock.tick(1);
+            got(page, sharedTexture.sends[0]);
             await feed(proc, image(1, 1));
-            clock.tick(300);
-            for (const n of [0, 1]) got(page, sharedTexture.sends[n]);
-            assert.deepEqual([imagesReportMain().delivered, imagesReportMain().worstMs, imagesReportMain().stalls], [2, 0, 0], `${round}`);
+            clock.tick(445);
+            got(page, sharedTexture.sends[1]);
+            clock.tick(554);
             await feed(proc, image(1, 2));
-            clock.tick(101);
+            clock.tick(300);
             got(page, sharedTexture.sends[2]);
+            assert.deepEqual([imagesReportMain().delivered, imagesReportMain().worstMs, imagesReportMain().stalls], [3, 0, 0], `${round}`);
+            await feed(proc, image(1, 3));
+            clock.tick(101);
+            got(page, sharedTexture.sends[3]);
             assert.deepEqual([imagesReportMain().worstMs, imagesReportMain().stalls], [101, 1]);
         }
     });
@@ -604,6 +610,7 @@ describe("o atraso", () => {
         };
         await feed(proc, image(1, 5));
         got(page, sends.shift()!);
+        clock.tick(1000);
         await feed(proc, image(1, 0));
         clock.tick(100);
         receive(0);
@@ -633,6 +640,7 @@ describe("o atraso", () => {
         const { proc, page } = await openImages(t);
         await feed(proc, image(1, 1));
         got(page, sharedTexture.sends[0]);
+        clock.tick(1000);
         await feed(proc, image(1, 0));
         clock.tick(150);
         sharedTexture.sends[1].answer();
