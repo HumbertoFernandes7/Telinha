@@ -492,8 +492,9 @@ describe("a live direta pelo programa", () => {
     // #region a captura do Chromium de reserva
 
     for (const [what, options, size, serves] of [
-        ["tela 16:9 menor que a qualidade", screenOptions, [1280, 720], true],
-        ["tela quase 16:9 (1366x768)", screenOptions, [1366, 768], true],
+        ["tela 16:9 maior que a qualidade", screenOptions, [2560, 1440], true],
+        ["tela quase 16:9 (2732x1536)", screenOptions, [2732, 1536], true],
+        ["tela 16:9 menor que a qualidade (o programa a ampliaria)", screenOptions, [1280, 720], false],
         ["tela ultrawide", screenOptions, [3440, 1440], false],
         ["tela 16:10", screenOptions, [1920, 1200], false],
         ["janela 16:9 que enche", windowOptions, [2560, 1440], true],

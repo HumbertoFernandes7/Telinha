@@ -76,10 +76,10 @@ export async function openDirectProgram(source: CaptureSource, quality: Quality,
     }
 }
 
-/** A imagem tem de encher o quadro 16:9, e sem ampliar uma janela pequena: o Chromium manda essas no tamanho delas. */
-function assertFills({ srcW, srcH, w, h }: Pick<Ready, "srcW" | "srcH" | "w" | "h">, kind: CaptureSource["kind"]) {
+/** A imagem tem de encher o quadro 16:9, e sem ser ampliada: o Chromium manda uma tela ou janela menor no tamanho dela. */
+function assertFills({ srcW, srcH, w, h }: Pick<Ready, "srcW" | "srcH" | "w" | "h">) {
     const scale = Math.min(w / srcW, h / srcH);
-    const fills = Math.max(w - srcW * scale, h - srcH * scale) <= MAX_BAR_PX && (kind === "screen" || scale <= 1);
+    const fills = Math.max(w - srcW * scale, h - srcH * scale) <= MAX_BAR_PX && scale <= 1;
     if (!fills) throw new Fallen(`${srcW}x${srcH} não enche ${w}x${h}`, "program", { srcW, srcH });
 }
 
@@ -102,7 +102,7 @@ export class DirectProgram {
 
     async open(opening: Opening) {
         const { resolution } = splitQuality(this.quality);
-        if (opening.misfit) assertFills({ ...opening.misfit, w: RESOLUTION_WIDTH[resolution], h: resolution }, this.source.kind);
+        if (opening.misfit) assertFills({ ...opening.misfit, w: RESOLUTION_WIDTH[resolution], h: resolution });
         const left = opening.clickedAt + OPEN_MS - performance.now();
         if (left <= 0) throw new Fallen(`já passaram ${OPEN_MS / 1000} s do clique`);
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -166,7 +166,7 @@ export class DirectProgram {
             void readProgram(id, { current: () => this.id === id, event: e => this.onEvent(e), end: reason => this.fell(reason) });
         });
         if (!programGpuServes(ready.gpu)) throw new Fallen(`o programa abriu em ${ready.gpu}`, "pc");
-        if (opening) assertFills(ready, source.kind);
+        if (opening) assertFills(ready);
 
         const even = await startProgramTrack(id);
         if (even === "closed") throw new Fallen("o programa fechou enquanto abria");
