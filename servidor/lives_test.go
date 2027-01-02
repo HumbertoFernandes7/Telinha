@@ -621,8 +621,8 @@ func TestVariasLives(t *testing.T) {
 	espera(t, "o amigo da Ana sair", 3*time.Second, fechada(caio))
 	vendo(t, davi)
 	confere(t, davi, daBia.programa)
-	ana.esperaAvisos("mudou:"+nomeLive, "mudou:"+outraLive, "amigoEntrou:caio", "encerrada:encerrada", "mudou:")
-	bia.esperaAvisos("mudou:"+nomeLive, "mudou:"+outraLive, "amigoEntrou:davi", "mudou:")
+	ana.esperaAvisos("mudou:", "mudou:", "amigoEntrou:caio", "encerrada:encerrada", "mudou:")
+	bia.esperaAvisos("mudou:", "mudou:", "amigoEntrou:davi", "mudou:")
 }
 
 // Quem cabe, um de cada vez, na ordem: cada live e logo os amigos dela. Só o último pode ouvir não, e ele não tira ninguém.

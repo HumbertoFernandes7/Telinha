@@ -120,8 +120,8 @@ Um JSON de até 32 KB: `{"v":1,"n":7,"op":"iniciar",…}`. A resposta repete o `
 Operações: `estado`, `iniciar`, `entrar`, `tirar`, `encerrar`. Sem mensagem de quem transmite por 15 s, a live acaba.
 
 O `estado` fala só da live de quem pergunta: em `live`, a dele, ou vazio se ele não tem e cabe uma. Sem lugar para uma nova, o
-`estado` e o `iniciar` dizem `ocupado`. Com `quem`, a live é da própria conta, em outro PC. Da live de outra pessoa ninguém fica
-sabendo, só de que não cabe mais. O amigo que não cabe ouve `cheio` (lugares) ou `semBanda`.
+`estado` e o `iniciar` dizem `ocupado`. Com `quem`, a live é da própria conta, em outro PC. Da live de outra pessoa não vai o id nem de
+quem é: os outros só sabem que algo mudou, ou que não cabe mais. O amigo que não cabe ouve `cheio` (lugares) ou `semBanda`.
 
 - **Pelo canal** (`telinha-live`, um canal de dados WebRTC): ao abrir, o servidor manda um `oi`; os avisos vêm na hora. Só o
   dono pode `lista`, `liberar`, `remover` e `trocarEndereco`. Quem usa o Telinha vem em partes: com `"mais":true` na resposta, a

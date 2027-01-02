@@ -236,7 +236,7 @@ func TestMensagemTransmite(t *testing.T) {
 	if r.Amigos != 5 || r.TetoKbps != 20000 || r.Rotas[0] != s.mux.LocalAddr().String() {
 		t.Errorf("pronto: %d amigos, teto %d, rotas %d", r.Amigos, r.TetoKbps, len(r.Rotas))
 	}
-	if v := avisos(r); !slices.Equal(v, []string{"mudou:" + nomeLive}) {
+	if v := avisos(r); !slices.Equal(v, []string{"mudou:"}) {
 		t.Errorf("avisos do iniciar: %v", v)
 	}
 	a, e := entra(t, url, "ana")
@@ -280,7 +280,7 @@ func TestMensagemIniciarAssume(t *testing.T) {
 	espera(t, "ana conectar", 10*time.Second, func() bool { return conectados(s) == 1 })
 	r := fala(t, url, "iniciar", pedidoIniciar(campos{"live": "fedcba9876543210"}))
 	// o aviso do fim da antiga nao pode ser lido como se fosse da nova
-	if v := avisos(r); r.Op != "pronto" || !slices.Equal(v, []string{"mudou:fedcba9876543210"}) {
+	if v := avisos(r); r.Op != "pronto" || !slices.Equal(v, []string{"mudou:"}) {
 		t.Errorf("iniciar outra vez: %s %s, avisos %v", r.Op, r.Motivo, v)
 	}
 	espera(t, "ana ser desligada", 3*time.Second, fechada(a))
@@ -555,7 +555,7 @@ func TestMensagemSilencio(t *testing.T) {
 			v = append(v, avisos(fala(t, url, "estado", nil))...)
 			return noEstado(s) == nil && len(v) > 2
 		})
-		if !slices.Equal(v, []string{"mudou:" + nomeLive, "encerrada:semPrograma", "mudou:"}) {
+		if !slices.Equal(v, []string{"mudou:", "encerrada:semPrograma", "mudou:"}) {
 			t.Errorf("avisos: %v", v)
 		}
 	})
@@ -655,7 +655,7 @@ func TestMensagemFimNaoCaiNaFilaDaNova(t *testing.T) {
 	s.mu.Unlock()
 	l.encerra(fimSemPrograma)
 	v := append(avisos(nova), avisos(fala(t, url, "estado", nil))...)
-	if !slices.Equal(v, []string{"mudou:fedcba9876543210"}) {
+	if !slices.Equal(v, []string{"mudou:"}) {
 		t.Errorf("avisos: %v", v)
 	}
 }

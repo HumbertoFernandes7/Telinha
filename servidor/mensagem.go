@@ -277,7 +277,7 @@ func (s *servidor) iniciar(de titular, p pedido, agora time.Time) (campos, error
 		b.avisos = nil // os da live anterior nao podem ser lidos como desta
 		b.mu.Unlock()
 	}
-	s.avisa("mudou", "live", p.Live)
+	s.avisa("mudou", "live", "") // vai a todos os canais, e por isso sem o id
 	return campos{
 		"op": "pronto", "rotas": s.minhasRotas(), "sid": k.sid,
 		"sobe": hex.EncodeToString(k.sobe[:]), "desce": hex.EncodeToString(k.desce[:]),
