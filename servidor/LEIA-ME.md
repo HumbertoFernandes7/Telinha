@@ -79,7 +79,15 @@ Tudo em `banda.go`, conferido uma vez por segundo:
 
 O log diz cada descida do teto, com o motivo, e quem saiu. No `/estado`: `teto_mbps` abaixo de `teto_sem_perda_mbps` é corte
 por perda; `perda_entrada_pct` é a de quem transmite; em cada amigo, `perda_pct`, `reenvio_mbps`, `reenvio_negado` e
-`quadro_negado`. O `saida_mbps` da live soma os reenvios.
+`quadro_negado`. O `saida_mbps` soma os reenvios.
+
+O `/estado` tem os números do aparelho e, em `lives`, uma entrada para cada live no ar (lista vazia: nenhuma). Os `teto_mbps`,
+`perda_entrada_pct` e os amigos são de cada live. Fora da lista: `entrada_mbps` e `saida_mbps` somando todas, `nivel_mbps` (o
+teto sem perda de cada live; 0 sem nenhuma), `lugares` ocupados (cada live ocupa ao menos um) e `acima_do_total` (o que sai passou
+do total).
+
+Cada live ganha um `numero` (1, 2, 3... desde que o servidor ligou), e as linhas dela no log começam com `live 3:`. O `/estado` e o
+log não têm ID do Discord, nome nem IP das pessoas: os amigos são 6 letras sorteadas.
 
 ## Ligado junto com o aparelho
 

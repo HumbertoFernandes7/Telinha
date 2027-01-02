@@ -59,7 +59,8 @@ type servidor struct {
 
 	mu sync.Mutex // entrada e saída de live e de espectador
 	// As que estão no ar, na ordem em que entraram. Como live.lista: trocada inteira, com s.mu, e pode ser lida sem trava.
-	lives atomic.Pointer[[]*live]
+	lives  atomic.Pointer[[]*live]
+	numero int // quantas lives já entraram no ar; com s.mu
 
 	balcao   balcao    // o que as mensagens de quem transmite guardam
 	portaria *portaria // quem chega pelos relays; nil no modo de teste
@@ -107,9 +108,17 @@ func (s *servidor) poeNoAr(l *live) error {
 	if len(s.todas()) > 0 {
 		return errOcupado
 	}
+	s.numero++
+	l.numero = s.numero
 	s.lives.Store(&[]*live{l})
 	s.avisaTetos()
 	return nil
+}
+
+// diz é o registro de uma live, com o número dela: com várias no ar, é o que separa uma da outra. Nunca ID do Discord, nome,
+// IP nem o id da live.
+func (l *live) diz(formato string, v ...any) {
+	log.Printf("live %d: "+formato, append([]any{l.numero}, v...)...)
 }
 
 // entrada e por onde o video chega: o programa de captura (entradaUDP) ou o WHIP (entradaRTC).
@@ -178,6 +187,7 @@ type live struct {
 	video  formato
 	audio  *formato
 	inicio time.Time
+	numero int                       // o dela no registro e no /estado, dado por poeNoAr
 	ouvido atomic.Pointer[time.Time] // a última mensagem de quem transmite; quem confere é a vistoria (canal.go). nil no WHIP
 
 	// A lista é trocada inteira a cada entrada e saída (com s.mu): o repasse lê sem trava, a cada pacote.
@@ -315,7 +325,7 @@ func (s *servidor) transmite(oferta string) (id, resposta string, err error) {
 		resposta = somaFmtp(resposta, audio.pt, "stereo=1", "sprop-stereo=1", "maxaveragebitrate=192000")
 	}
 	go l.mede()
-	log.Printf("live no ar: %s (%s)", video.nome, video.fmtp)
+	l.diz("no ar: %s (%s)", video.nome, video.fmtp)
 	return l.id, resposta, nil
 }
 
@@ -348,7 +358,7 @@ func (s *servidor) inicia(de titular, nome string, rotas []netip.AddrPort, video
 	}
 	go e.roda()
 	go l.mede()
-	log.Printf("live no ar pelo programa de captura: %s (%s)", video.nome, video.fmtp)
+	l.diz("no ar pelo programa de captura: %s (%s)", video.nome, video.fmtp)
 	return l, k, nil
 }
 
@@ -370,7 +380,7 @@ func (l *live) encerra(motivo string) {
 		for _, e := range todos {
 			_ = e.pc.Close()
 		}
-		log.Printf("live encerrada: %s", motivo)
+		l.diz("encerrada: %s", motivo)
 	})
 }
 
@@ -429,7 +439,7 @@ func (s *servidor) entra(l *live, oferta string, quem identidade) (id, resposta 
 		case webrtc.PeerConnectionStateConnected:
 			// só agora ele consegue receber: um quadro completo pedido antes disto se perderia
 			if !e.conectado.Swap(true) {
-				log.Printf("espectador %.6s conectado", e.id)
+				l.diz("espectador %.6s conectado", e.id)
 				if e.amigo != "" {
 					l.avisa("amigoEntrou", "amigo", e.amigo)
 				}
@@ -560,7 +570,7 @@ func (l *live) tira(e *espectador, motivo string) {
 
 // despede registra a saida. O que nao tiver um motivo proprio e, para quem transmite, uma conexao que caiu.
 func (l *live) despede(e *espectador, motivo string) {
-	log.Printf("espectador %.6s saiu: %s", e.id, motivo)
+	l.diz("espectador %.6s saiu: %s", e.id, motivo)
 	if motivo != saiuTirado && motivo != saiuTrocado && motivo != saiuFraca {
 		motivo = saiuCaiu
 	}

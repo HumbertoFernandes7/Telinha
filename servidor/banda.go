@@ -4,7 +4,6 @@ package main
 
 import (
 	"fmt"
-	"log"
 	"math"
 	"slices"
 	"sync/atomic"
@@ -189,7 +188,7 @@ func (l *live) entraDemais(passou time.Duration) bool {
 	if b.uso[0].cabia == 0 || entrou <= passaDoTeto*cabia {
 		return false
 	}
-	log.Printf("quem transmite manda %.1f vezes o teto de %.1f Mbps", entrou/cabia, cheio)
+	l.diz("quem transmite manda %.1f vezes o teto de %.1f Mbps", entrou/cabia, cheio)
 	return true
 }
 
@@ -310,7 +309,7 @@ func (l *live) cuidaDaPerda(agora time.Time) {
 	// calou, nao serve de prova de que os outros estao bem.
 	if bons*2 >= n && agora.Sub(b.comumEm) >= tempoFraco {
 		for _, e := range fracos {
-			log.Printf("espectador %.6s perde mais de %d%% há %v, e os outros não", e.id, perdaFraca, tempoFraco)
+			l.diz("espectador %.6s perde mais de %d%% há %v, e os outros não", e.id, perdaFraca, tempoFraco)
 			l.tira(e, saiuFraca)
 		}
 	}
@@ -320,7 +319,7 @@ func (l *live) baixa(motivo string) {
 	antes := l.tetoMbps()
 	if novo := max(pisoTeto, antes*desceTeto); novo < antes {
 		l.banda.corte.Store(int64(novo * 1e6))
-		log.Printf("teto de %.1f para %.1f Mbps: %s", antes, novo, motivo)
+		l.diz("teto de %.1f para %.1f Mbps: %s", antes, novo, motivo)
 	}
 }
 
@@ -340,7 +339,7 @@ func (l *live) levanta(agora time.Time) {
 	corte = int64(float64(corte) * sobeTeto)
 	if cheio == sozinha && float64(corte) >= cheio*1e6 {
 		corte = 0
-		log.Printf("teto de volta a %.1f Mbps", cheio)
+		l.diz("teto de volta a %.1f Mbps", cheio)
 	}
 	l.banda.corte.Store(corte)
 }

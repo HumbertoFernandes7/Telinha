@@ -134,9 +134,15 @@ func ntp32(t time.Time) uint32 {
 
 // ---- /estado
 
+// estado é o aparelho inteiro, e uma entrada em Lives para cada live no ar. Sem ID do Discord, nome, IP ou id de live.
 type estado struct {
-	Live    *estadoLive   `json:"live"` // null: ninguém transmitindo
-	Limites estadoLimites `json:"limites"`
+	Lives        []estadoLive  `json:"lives"` // na ordem em que entraram; vazia: ninguém transmitindo
+	EntradaMbps  float64       `json:"entrada_mbps"`
+	SaidaMbps    float64       `json:"saida_mbps"`
+	NivelMbps    float64       `json:"nivel_mbps"`     // o teto sem perda de cada live; 0: nenhuma no ar
+	Lugares      int           `json:"lugares"`        // ocupados, dos limites.espectadores: cada live ocupa ao menos um
+	AcimaDoTotal bool          `json:"acima_do_total"` // quem transmite não respeita o teto, ou muito reenvio
+	Limites      estadoLimites `json:"limites"`
 }
 
 type estadoLimites struct {
@@ -146,6 +152,7 @@ type estadoLimites struct {
 }
 
 type estadoLive struct {
+	Numero       int                `json:"numero"` // o mesmo das linhas do registro
 	Codec        string             `json:"codec"`
 	Parametros   string             `json:"parametros"`
 	Som          bool               `json:"som"`
@@ -155,7 +162,6 @@ type estadoLive struct {
 	PerdaEntrada float64            `json:"perda_entrada_pct"` // de quem transmite até aqui, antes dos reenvios
 	TetoMbps     float64            `json:"teto_mbps"`
 	TetoCheio    float64            `json:"teto_sem_perda_mbps"` // maior que o teto_mbps: ele desceu por causa da perda
-	AcimaDoTotal bool               `json:"acima_do_total"`      // quem transmite não respeita o teto, ou muito reenvio
 	Pacotes      uint64             `json:"pacotes"`
 	Perdidos     int64              `json:"perdidos"`
 	Recuperados  int64              `json:"recuperados"`
@@ -186,13 +192,30 @@ type estadoEspectador struct {
 func arredonda(v float64) float64 { return math.Round(v*100) / 100 }
 
 func (s *servidor) estado() estado {
-	r := estado{Limites: estadoLimites{s.cfg.maxEspectadores, s.cfg.totalMbps, s.cfg.liveMbps}}
-	l := s.noAr()
-	if l == nil {
-		return r
+	r := estado{Lives: []estadoLive{}, Limites: estadoLimites{s.cfg.maxEspectadores, s.cfg.totalMbps, s.cfg.liveMbps}}
+	s.mu.Lock() // como noAr: não responde no meio do fim de uma live
+	lives := s.todas()
+	s.mu.Unlock()
+	var entrada, saida float64
+	for _, l := range lives {
+		el := l.estado()
+		entrada += l.entrada.valor()
+		for _, e := range l.espectadores() {
+			saida += e.saida.valor() + e.reenvio.taxa.valor()
+		}
+		r.Lugares += max(1, len(el.Espectadores))
+		r.NivelMbps = el.TetoCheio // por enquanto é o mesmo em todas
+		r.Lives = append(r.Lives, el)
 	}
-	el := &estadoLive{
-		Codec: l.video.nome, Parametros: l.video.fmtp, Som: l.audio != nil, Segundos: int(time.Since(l.inicio).Seconds()),
+	r.AcimaDoTotal = saida > s.cfg.totalMbps*1.05
+	r.EntradaMbps, r.SaidaMbps = arredonda(entrada), arredonda(saida)
+	return r
+}
+
+func (l *live) estado() estadoLive {
+	el := estadoLive{
+		Numero: l.numero,
+		Codec:  l.video.nome, Parametros: l.video.fmtp, Som: l.audio != nil, Segundos: int(time.Since(l.inicio).Seconds()),
 		EntradaMbps: arredonda(l.entrada.valor()), TetoMbps: arredonda(l.tetoMbps()), Pacotes: l.entrada.pacotes.Load(),
 		Perdidos: max(0, l.seq.perdidos.Load()), Recuperados: l.seq.recuperados.Load(), PedidosPLI: l.plis.Load(),
 		PerdaEntrada: arredonda(l.banda.perda()), TetoCheio: arredonda(l.tetoCheio()),
@@ -210,10 +233,8 @@ func (s *servidor) estado() estado {
 		e.medida.mu.Unlock()
 		el.SaidaMbps += e.saida.valor() + e.reenvio.taxa.valor()
 	}
-	el.AcimaDoTotal = el.SaidaMbps > s.cfg.totalMbps*1.05
 	el.SaidaMbps = arredonda(el.SaidaMbps)
-	r.Live = el
-	return r
+	return el
 }
 
 // rota diz como o espectador chega: host é a rede de casa, srflx e prflx são pela internet.

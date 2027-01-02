@@ -1102,7 +1102,7 @@ func TestProgramaRepassa(t *testing.T) {
 	for _, x := range []*amigo{a, b, c} {
 		confere(t, x, f.programa)
 	}
-	if e := s.estado().Live; e.Perdidos != 0 || e.EntradaMbps == 0 {
+	if e := noEstado(s); e.Perdidos != 0 || e.EntradaMbps == 0 {
 		t.Errorf("/estado: %d perdidos, %v Mbps entrando", e.Perdidos, e.EntradaMbps)
 	}
 }
@@ -1122,7 +1122,7 @@ func TestProgramaComPerda(t *testing.T) {
 	go f.transmite()
 	f.espera(t, "3 s de imagem", 10, func() bool { return a.n() > 180 })
 	confere(t, a, f.programa)
-	if e := s.estado().Live; e.Recuperados == 0 {
+	if e := noEstado(s); e.Recuperados == 0 {
 		t.Error("nada foi recuperado")
 	}
 }
@@ -1259,15 +1259,15 @@ func TestProgramaDaTchau(t *testing.T) {
 	f.manda(mTchau, 1)
 	espera(t, "a sessao sair do desvio", time.Second, func() bool { return sessoes(s) == 0 })
 	time.Sleep(200 * time.Millisecond)
-	if v := s.estado().Live; v == nil || len(v.Espectadores) != 1 || a.pc.ConnectionState() != webrtc.PeerConnectionStateConnected {
+	if v := noEstado(s); v == nil || len(v.Espectadores) != 1 || a.pc.ConnectionState() != webrtc.PeerConnectionStateConnected {
 		t.Fatal("o TCHAU derrubou a live")
 	}
 	l.ent.(*entradaUDP).bate(time.Now().Add(semPrograma - time.Second))
-	if s.estado().Live == nil {
+	if noEstado(s) == nil {
 		t.Error("a live acabou antes dos 15 s")
 	}
 	l.ent.(*entradaUDP).bate(time.Now().Add(semPrograma + time.Second))
-	if s.estado().Live != nil {
+	if noEstado(s) != nil {
 		t.Error("a live nao acabou")
 	}
 }

@@ -631,7 +631,7 @@ func TestInteropInteiro(t *testing.T) {
 	if b := seguidas(r, g); b != 0 {
 		t.Errorf("%d saltos no video: %v", b, r)
 	}
-	if e := p.s.estado().Live; e == nil || e.Perdidos != 0 || e.Recuperados != 0 {
+	if e := noEstado(p.s); e == nil || e.Perdidos != 0 || e.Recuperados != 0 {
 		t.Errorf("/estado: %+v", e)
 	}
 	video := p.ponte.ve(&p.ponte.doPC, tipo(mVideo))
@@ -685,7 +685,7 @@ func TestInteropPerda(t *testing.T) {
 	if b := seguidas(r, g); b != 0 {
 		t.Errorf("%d saltos no video", b)
 	}
-	if e := p.s.estado().Live; e.Perdidos != 0 || e.Recuperados == 0 {
+	if e := noEstado(p.s); e.Perdidos != 0 || e.Recuperados == 0 {
 		t.Errorf("perdidos %d, recuperados %d", e.Perdidos, e.Recuperados)
 	}
 	if m := u[len(u)-1].m; m["resent"].(float64) == 0 || m["loss"].(float64) < 0.5 || m["loss"].(float64) > 8 {
@@ -898,7 +898,7 @@ func TestInteropCodificadorOcupado(t *testing.T) {
 	if len(demora) < 10 || demora[len(demora)*3/4] > 50*time.Millisecond {
 		t.Errorf("%d reenvios, e levaram %v", len(demora), demora)
 	}
-	if e := p.s.estado().Live; e == nil || e.Perdidos != 0 {
+	if e := noEstado(p.s); e == nil || e.Perdidos != 0 {
 		t.Errorf("/estado: %+v", e)
 	}
 }
@@ -948,7 +948,7 @@ func TestInteropFilaCheia(t *testing.T) {
 	if b := seguidas(imagens(t, a, g), g); b != 0 {
 		t.Errorf("%d recomecos sem quadro-chave", b)
 	}
-	if e := p.s.estado().Live; e.Perdidos != 0 {
+	if e := noEstado(p.s); e.Perdidos != 0 {
 		t.Errorf("o servidor deu %d pacotes por perdidos", e.Perdidos)
 	}
 }
@@ -970,7 +970,7 @@ func TestInteropTelaParada(t *testing.T) {
 	if b := seguidas(imagens(t, a, g), g); b != 0 {
 		t.Errorf("%d saltos no video", b)
 	}
-	if e := p.s.estado().Live; e.Perdidos != 0 {
+	if e := noEstado(p.s); e.Perdidos != 0 {
 		t.Errorf("%d pacotes perdidos", e.Perdidos)
 	}
 	voltou := map[uint16]time.Time{}

@@ -264,7 +264,7 @@ func TestMensagemTransmite(t *testing.T) {
 	if v := avisos(fim); fim.Op != "ok" || !slices.Equal(v, []string{"encerrada:encerrada", "mudou:"}) {
 		t.Errorf("encerrar: %s, avisos %v", fim.Op, v)
 	}
-	if s.estado().Live != nil {
+	if noEstado(s) != nil {
 		t.Error("a live continua")
 	}
 	if r := fala(t, url, "encerrar", nil); r.Op != "ok" {
@@ -284,7 +284,7 @@ func TestMensagemIniciarAssume(t *testing.T) {
 		t.Errorf("iniciar outra vez: %s %s, avisos %v", r.Op, r.Motivo, v)
 	}
 	espera(t, "ana ser desligada", 3*time.Second, fechada(a))
-	if e := fala(t, url, "estado", nil); e.Live != "fedcba9876543210" || s.estado().Live == nil {
+	if e := fala(t, url, "estado", nil); e.Live != "fedcba9876543210" || noEstado(s) == nil {
 		t.Errorf("estado: %q", e.Live)
 	}
 }
@@ -530,16 +530,16 @@ func TestMensagemSilencio(t *testing.T) {
 		s, url := sobe(t, nil)
 		comPrograma(t, url)
 		time.Sleep(14 * time.Second)
-		if s.estado().Live == nil {
+		if noEstado(s) == nil {
 			t.Fatal("acabou antes de 14 s")
 		}
 		fala(t, url, "estado", nil) // deu sinal: a conta recomeca
 		time.Sleep(14 * time.Second)
-		if s.estado().Live == nil {
+		if noEstado(s) == nil {
 			t.Fatal("acabou mesmo com sinal no meio")
 		}
 		time.Sleep(2 * time.Second)
-		if s.estado().Live != nil {
+		if noEstado(s) != nil {
 			t.Fatal("16 s sem mensagem e a live continua")
 		}
 		if v := avisos(fala(t, url, "estado", nil)); !slices.Equal(v, []string{"encerrada:semCanal", "mudou:"}) {
@@ -553,7 +553,7 @@ func TestMensagemSilencio(t *testing.T) {
 		espera(t, "a live acabar", semPrograma+3*time.Second, func() bool {
 			time.Sleep(time.Second)
 			v = append(v, avisos(fala(t, url, "estado", nil))...)
-			return s.estado().Live == nil && len(v) > 2
+			return noEstado(s) == nil && len(v) > 2
 		})
 		if !slices.Equal(v, []string{"mudou:" + nomeLive, "encerrada:semPrograma", "mudou:"}) {
 			t.Errorf("avisos: %v", v)

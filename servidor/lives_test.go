@@ -3,15 +3,22 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"log"
+	"math"
 	"net"
+	"net/http"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/pion/ice/v4"
+	"github.com/pion/webrtc/v4"
 )
 
 // O limite ainda é de uma live. Estes testes põem duas direto na lista, para ver que cada uma responde por si.
@@ -180,6 +187,145 @@ func TestVariasAvisaTodas(t *testing.T) {
 	}
 }
 
+// O /estado traz todas as lives, cada uma com o seu número, e as somas do aparelho. Nada nele diz quem é quem.
+func TestVariasEstado(t *testing.T) {
+	t.Parallel()
+	s, url := sobe(t, func(c *config) { c.pesoEntrada = 0.5 })
+	ana, bia := liveDeMentira(s, idAna, nomeLive), liveDeMentira(s, idBia, outraLive)
+	// uma de cada vez pela porta, que é quem numera; depois as duas juntas na lista
+	for _, l := range []*live{ana, bia} {
+		s.mu.Lock()
+		s.lives.Store(nil)
+		err := s.poeNoAr(l)
+		s.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.lives.Store(&[]*live{ana, bia})
+	poe := func(l *live, conectado bool, mbps, reenvio float64) {
+		pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pc.Close() })
+		e := &espectador{identidade: identidade{amigo: "caio", quem: idDono, impressao: "impressao"}, id: novoID(), pc: pc}
+		e.conectado.Store(conectado)
+		e.saida.mbps.Store(math.Float64bits(mbps))
+		e.reenvio.taxa.mbps.Store(math.Float64bits(reenvio))
+		lista := append(slices.Clone(l.espectadores()), e)
+		l.lista.Store(&lista)
+	}
+	ana.entrada.mbps.Store(math.Float64bits(12))
+	bia.entrada.mbps.Store(math.Float64bits(7))
+	poe(bia, true, 25, 1)
+	poe(bia, false, 0, 0)
+
+	pega := func() (e estado, corpo string) {
+		t.Helper()
+		codigo, corpo, _ := pede(t, "GET", url+"/estado", tokenTeste, "")
+		if err := json.Unmarshal([]byte(corpo), &e); codigo != http.StatusOK || err != nil {
+			t.Fatalf("/estado: %d %v %s", codigo, err, corpo)
+		}
+		return e, corpo
+	}
+	e, corpo := pega()
+	if len(e.Lives) != 2 || e.Lives[0].Numero != 1 || e.Lives[1].Numero != 2 || len(e.Lives[0].Espectadores) != 0 || len(e.Lives[1].Espectadores) != 2 {
+		t.Fatalf("as lives: %s", corpo)
+	}
+	// Ana sem ninguém ocupa um lugar, e a Bia os dois dela, conectados ou não. Na banda só conta quem conectou.
+	if e.Lugares != 3 || e.NivelMbps != 16.36 || e.EntradaMbps != 19 || e.SaidaMbps != 26 || e.Lives[1].SaidaMbps != 26 || e.AcimaDoTotal {
+		t.Errorf("o aparelho: %s", corpo)
+	}
+	// cada uma cabe sozinha no total, e as duas juntas não
+	poe(ana, true, 22, 0)
+	if e, corpo = pega(); e.SaidaMbps != 48 || !e.AcimaDoTotal || e.Lives[0].SaidaMbps != 22 {
+		t.Errorf("acima do total: %s", corpo)
+	}
+	for _, segredo := range []string{idAna, idBia, idDono, nomeLive, outraLive, "caio", "impressao", `"live":`} {
+		if strings.Contains(corpo, segredo) {
+			t.Errorf("o /estado traz %q: %s", segredo, corpo)
+		}
+	}
+}
+
+// registroGuardado recebe o log enquanto o servidor ainda escreve nele.
+type registroGuardado struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (r *registroGuardado) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.b.Write(p)
+}
+
+func (r *registroGuardado) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.b.String()
+}
+
+// Toda linha de uma live começa com o número dela. Sem t.Parallel: o log é um só para o programa todo.
+func TestVariasRegistro(t *testing.T) {
+	var saida registroGuardado
+	antes := log.Writer()
+	log.SetOutput(&saida)
+	t.Cleanup(func() { log.SetOutput(antes) })
+	s, url := sobe(t, nil)
+
+	l, _, err := s.inicia(titular{}, nomeLive, nil, h265Programa, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entra(t, url, "caio")
+	espera(t, "o amigo conectar", 10*time.Second, func() bool { return l.conectados() == 1 })
+	fala(t, url, "tirar", campos{"amigo": "caio"})
+	l.encerra(fimEncerrada)
+	transmite(t, url, "H265", 5*time.Millisecond)
+
+	// as da banda, numa terceira
+	c := novaCasa(t, 3)
+	c.l.numero = 3
+	c.l.baixa("teste")
+	c.l.banda.corte.Store(19.5e6)
+	c.l.levanta(c.agora)
+	agora := c.agora
+	for i, e := range c.l.espectadores() {
+		e.medida.relatoEm, e.medida.janelaEm, e.medida.deviam, e.medida.altos = agora, agora.Add(-time.Second), 1000, 0
+		if i == 0 {
+			e.medida.faltam, e.medida.altos, e.medida.fracaDesde = 200, 1, agora.Add(-tempoFraco)
+		}
+	}
+	c.l.cuidaDaPerda(agora)
+	c.l.entrada.mbps.Store(math.Float64bits(100))
+	for range 3 {
+		c.l.entraDemais(time.Second)
+	}
+
+	texto := saida.String()
+	for _, quer := range []string{
+		"live 1: no ar pelo programa de captura: H265", "live 1: espectador ", " conectado", " saiu: tirado", "live 1: encerrada: encerrada",
+		"live 2: no ar: H265", "live 3: teto de 13.6 para 10.9 Mbps: teste", "live 3: teto de volta a 13.6", "live 3: espectador ",
+		" perde mais de 15%", "live 3: quem transmite manda",
+	} {
+		if !strings.Contains(texto, quer) {
+			t.Errorf("falta %q no log:\n%s", quer, texto)
+		}
+	}
+	for _, linha := range strings.Split(texto, "\n") {
+		if strings.Contains(linha, "espectador ") && !strings.Contains(linha, "live ") {
+			t.Errorf("linha sem o número da live: %q", linha)
+		}
+	}
+	for _, segredo := range []string{nomeLive, "caio", "conta-caio"} {
+		if strings.Contains(texto, segredo) {
+			t.Errorf("o log traz %q:\n%s", segredo, texto)
+		}
+	}
+}
+
 func acabou(l *live) bool {
 	select {
 	case <-l.fim:
@@ -202,12 +348,13 @@ func TestVariasRespostaNoFim(t *testing.T) {
 		s.mu.Unlock()
 		time.Sleep(time.Millisecond)
 	}
-	situacao, dela := make(chan any, 1), make(chan *live, 1)
+	situacao, dela, noEstado := make(chan any, 1), make(chan *live, 1), make(chan estado, 1)
 	go func() { situacao <- s.situacao(titular{"bia", ""})["live"] }()
 	go func() { dela <- s.liveDe(l.titular) }()
+	go func() { noEstado <- s.estado() }()
 	time.Sleep(100 * time.Millisecond)
-	if len(situacao) > 0 || len(dela) > 0 {
-		t.Errorf("no meio do fim, respondeu: estado %v, liveDe %v", len(situacao) > 0, len(dela) > 0)
+	if len(situacao) > 0 || len(dela) > 0 || len(noEstado) > 0 {
+		t.Errorf("no meio do fim, respondeu: estado %v, liveDe %v, /estado %v", len(situacao) > 0, len(dela) > 0, len(noEstado) > 0)
 	}
 	s.balcao.mu.Unlock()
 	if r := <-situacao; r != "" {
@@ -215,6 +362,9 @@ func TestVariasRespostaNoFim(t *testing.T) {
 	}
 	if <-dela != nil {
 		t.Error("liveDe ainda acha a que acabou")
+	}
+	if e := <-noEstado; len(e.Lives) != 0 {
+		t.Errorf("o /estado depois do fim: %d lives", len(e.Lives))
 	}
 }
 

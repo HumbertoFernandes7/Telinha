@@ -505,7 +505,7 @@ func TestBandaPerdaNaEntrada(t *testing.T) {
 
 	c := novaCasa(t, 1)
 	c.segundo(12, 12, 0)
-	if e := c.s.estado().Live; e.PerdaEntrada < 11.5 || e.PerdaEntrada > 12 || e.TetoMbps != 16 || e.TetoCheio != 20 {
+	if e := noEstado(c.s); e.PerdaEntrada < 11.5 || e.PerdaEntrada > 12 || e.TetoMbps != 16 || e.TetoCheio != 20 {
 		t.Errorf("/estado: %v%% de perda, teto %v de %v", e.PerdaEntrada, e.TetoMbps, e.TetoCheio)
 	}
 }
@@ -1310,7 +1310,7 @@ func TestBandaInternetFraca(t *testing.T) {
 		if r.TetoKbps != 20000 {
 			t.Errorf("o teto foi para %d por causa dele", r.TetoKbps)
 		}
-		if e := s.estado().Live; len(v) == 0 && time.Since(inicio) > 5*time.Second && (e.Espectadores[1].PerdaPct < 15 || e.Espectadores[1].ReenvioMbps == 0) {
+		if e := noEstado(s); len(v) == 0 && time.Since(inicio) > 5*time.Second && (e.Espectadores[1].PerdaPct < 15 || e.Espectadores[1].ReenvioMbps == 0) {
 			t.Errorf("/estado do fraco: %+v", e.Espectadores[1])
 		}
 		return len(v) > 0
